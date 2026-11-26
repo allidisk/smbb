@@ -1,9 +1,10 @@
-// Unit tests for ROM import. No ROM data needed: everything here is synthetic.
+// Unit tests for ROM import and the FDS disk format. No ROM data needed: everything here is synthetic.
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "nes/fds.hpp"
 #include "rom/importer.hpp"
 #include "rom/sha1.hpp"
 
@@ -95,7 +96,33 @@ static void test_db_lookup() {
     CHECK(smo::find_ignored_by_sha1("832abcfce0e4a6f8e215fd8a71803836a179862d") != nullptr);
 }
 
+// FDS save path: .fds side -> raw gapped disk (what the drive emulation reads and
+// writes) -> back to .fds must be lossless.
+static void test_fds_raw_roundtrip() {
+    std::vector<uint8_t> side(65500, 0);
+    size_t p = 0;
+    side[p] = 1;  // disk info block (56 bytes)
+    std::memcpy(&side[p + 1], "*NINTENDO-HVC*", 14);
+    p += 56;
+    side[p] = 2;  // file count
+    side[p + 1] = 1;
+    p += 2;
+    side[p] = 3;  // file header: size 5 at offset 13
+    side[p + 13] = 5;
+    side[p + 14] = 0;
+    p += 16;
+    side[p] = 4;  // file data
+    for (int i = 0; i < 5; ++i) side[p + 1 + size_t(i)] = uint8_t(0xA0 + i);
+
+    const auto raw = smo::nes::fds_side_to_raw(side.data(), side.size());
+    CHECK(raw.size() >= 65500);
+    std::vector<uint8_t> back;
+    CHECK(smo::nes::fds_raw_to_side(raw, back));
+    CHECK(back == side);
+}
+
 int main() {
+    test_fds_raw_roundtrip();
     test_sha1_vectors();
     test_ines_header_stripped();
     test_ines_trainer_stripped();

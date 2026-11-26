@@ -24,7 +24,13 @@ void Input::handle_event(const SDL_Event& e, std::vector<MenuAction>& out) {
                 case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: case SDLK_Z:
                     if (!e.key.repeat) out.push_back(MenuAction::Confirm);
                     break;
-                case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_X:
+                case SDLK_ESCAPE:
+                    if (!e.key.repeat) {
+                        out.push_back(MenuAction::Back);
+                        out.push_back(MenuAction::Pause);
+                    }
+                    break;
+                case SDLK_BACKSPACE: case SDLK_X:
                     if (!e.key.repeat) out.push_back(MenuAction::Back);
                     break;
                 default: break;
@@ -60,6 +66,9 @@ void Input::handle_event(const SDL_Event& e, std::vector<MenuAction>& out) {
                 case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_BACK:
                     out.push_back(MenuAction::Back);
                     break;
+                case SDL_GAMEPAD_BUTTON_GUIDE:
+                    out.push_back(MenuAction::Pause);
+                    break;
                 default: break;
             }
             break;
@@ -83,6 +92,49 @@ void Input::handle_event(const SDL_Event& e, std::vector<MenuAction>& out) {
         }
         default: break;
     }
+}
+
+uint8_t Input::poll_nes_buttons() const {
+    uint8_t b = 0;
+    int n = 0;
+    const bool* k = SDL_GetKeyboardState(&n);
+    auto key = [&](SDL_Scancode s) { return int(s) < n && k[s]; };
+    if (key(SDL_SCANCODE_X) || key(SDL_SCANCODE_K)) b |= 0x01;              // A
+    if (key(SDL_SCANCODE_Z) || key(SDL_SCANCODE_J)) b |= 0x02;              // B
+    if (key(SDL_SCANCODE_RSHIFT) || key(SDL_SCANCODE_TAB)) b |= 0x04;       // Select
+    if (key(SDL_SCANCODE_RETURN) || key(SDL_SCANCODE_KP_ENTER)) b |= 0x08;  // Start
+    if (key(SDL_SCANCODE_UP) || key(SDL_SCANCODE_W)) b |= 0x10;
+    if (key(SDL_SCANCODE_DOWN) || key(SDL_SCANCODE_S)) b |= 0x20;
+    if (key(SDL_SCANCODE_LEFT) || key(SDL_SCANCODE_A)) b |= 0x40;
+    if (key(SDL_SCANCODE_RIGHT) || key(SDL_SCANCODE_D)) b |= 0x80;
+
+    for (const auto& p : pads_) {
+        SDL_Gamepad* g = p.handle;
+        auto btn = [&](SDL_GamepadButton x) { return SDL_GetGamepadButton(g, x); };
+        if (btn(SDL_GAMEPAD_BUTTON_SOUTH) || btn(SDL_GAMEPAD_BUTTON_EAST)) b |= 0x01;
+        if (btn(SDL_GAMEPAD_BUTTON_WEST) || btn(SDL_GAMEPAD_BUTTON_NORTH)) b |= 0x02;
+        if (btn(SDL_GAMEPAD_BUTTON_BACK)) b |= 0x04;
+        if (btn(SDL_GAMEPAD_BUTTON_START)) b |= 0x08;
+        const int lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX);
+        const int ly = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
+        constexpr int kDead = 16000;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_UP) || ly < -kDead) b |= 0x10;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ly > kDead) b |= 0x20;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -kDead) b |= 0x40;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > kDead) b |= 0x80;
+    }
+    // A real D-pad can't press opposite directions at once; some games glitch if it happens.
+    if ((b & 0x30) == 0x30) b &= uint8_t(~0x30);
+    if ((b & 0xC0) == 0xC0) b &= uint8_t(~0xC0);
+    return b;
+}
+
+bool Input::pause_combo_held() const {
+    for (const auto& p : pads_)
+        if (SDL_GetGamepadButton(p.handle, SDL_GAMEPAD_BUTTON_BACK) &&
+            SDL_GetGamepadButton(p.handle, SDL_GAMEPAD_BUTTON_START))
+            return true;
+    return false;
 }
 
 }  // namespace smo

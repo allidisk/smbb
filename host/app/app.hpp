@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "app/audio.hpp"
+#include "app/classic_session.hpp"
 #include "app/input.hpp"
 #include "app/logo.hpp"
 #include "app/text.hpp"
@@ -19,11 +20,12 @@ struct AppOptions {
     int screenshot_delay_ms = 0;                  // wait this long before the screenshot
     // splash (default) | main | romcheck | story | classic | remix | freeplay
     // splash1 / splash2 = show that splash card frozen fully visible (for screenshots)
+    // play:smb1 | play:smb2j | play:smb2u | play:smb3 = start a Classic game directly
     std::string start_screen = "splash";
     int window_w = 1280, window_h = 720;
 };
 
-enum class Screen { Splash, MainMenu, RomCheck, ModeInfo };
+enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing };
 enum class Mode { Story, Classic, Remix, Freeplay };
 
 class App {
@@ -38,6 +40,10 @@ private:
     void toggle_fullscreen();
     void update_view_size();
 
+    void start_classic(GameId game);
+    void stop_classic();
+    void update_display_hz();
+
     void advance_splash();
     void update_splash();
 
@@ -48,6 +54,8 @@ private:
     void draw_rom_check();
     void draw_mode_info();
     void draw_footer_status();
+    void draw_classic_select();
+    void draw_pause();
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
@@ -62,6 +70,15 @@ private:
 
     std::vector<std::filesystem::path> rom_dirs_;
     RomSet roms_;
+
+    ClassicSession classic_;
+    std::filesystem::path save_dir_;
+    double display_hz_ = 60.0;
+    int classic_index_ = 0;
+    bool paused_ = false;
+    int pause_index_ = 0;
+    bool pause_combo_prev_ = false;
+    std::string message_;  // last error to show on the Classic select screen
 
     Screen screen_ = Screen::MainMenu;
     int splash_card_ = 0;           // 0 = Flintdisk presents, 1 = Nintendo EPD

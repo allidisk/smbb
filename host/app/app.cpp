@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "app/view.hpp"
+#include "classic/nes_carts.hpp"
 
 namespace fs = std::filesystem;
 
@@ -138,13 +139,25 @@ int App::run(const AppOptions& opts) {
     std::vector<MenuAction> actions;
     const bool screenshot = !opts.screenshot_path.empty();
     const uint64_t start_ms = SDL_GetTicks();
+    uint64_t last_counter = SDL_GetPerformanceCounter();
+    const double counter_hz = double(SDL_GetPerformanceFrequency());
 
     while (running_) {
+        const uint64_t now = SDL_GetPerformanceCounter();
+        const double dt = double(now - last_counter) / counter_hz;
+        last_counter = now;
+
         SDL_Event e;
         actions.clear();
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) running_ = false;
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) update_view_size();
+            if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) update_display_hz();
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && screen_ == Screen::Playing && !paused_) {
+                paused_ = true;  // don't keep playing (or lose a life) while the window is in the background
+                pause_index_ = 0;
+                classic_.set_paused(true);
+            }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
                 (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
                 toggle_fullscreen();
@@ -162,8 +175,18 @@ int App::run(const AppOptions& opts) {
             }
             input_.handle_event(e, actions);
         }
+        // Gamepad pause combo (Back + Start), on the press edge.
+        const bool combo = input_.pause_combo_held();
+        if (combo && !pause_combo_prev_ && screen_ == Screen::Playing) actions.push_back(MenuAction::Pause);
+        pause_combo_prev_ = combo;
+
         for (MenuAction a : actions) on_action(a);
         if (screen_ == Screen::Splash) update_splash();
+        if (screen_ == Screen::Playing && !paused_) {
+            // While the combo is held, don't also send Select+Start to the game.
+            const uint8_t buttons = combo ? 0 : input_.poll_nes_buttons();
+            classic_.update(dt, display_hz_, buttons);
+        }
 
         render();
 
@@ -219,14 +242,16 @@ bool App::init(const AppOptions& opts) {
     if (!splash_.init(renderer_, smo_font_pretendo)) return false;
     audio_.init();  // optional
     update_view_size();
+    update_display_hz();
 
+    const char* base = SDL_GetBasePath();
+    const fs::path exe_dir = base ? fs::path(base) : fs::current_path();
     if (opts.rom_dirs.empty()) {
-        const char* base = SDL_GetBasePath();
-        fs::path exe_dir = base ? fs::path(base) : fs::current_path();
         rom_dirs_ = default_search_dirs(exe_dir, fs::current_path());
     } else {
         rom_dirs_ = opts.rom_dirs;
     }
+    save_dir_ = exe_dir / "saves";  // portable: saves live next to the exe
     rescan_roms();
 
     splash_start_ms_ = SDL_GetTicks();
@@ -238,13 +263,19 @@ bool App::init(const AppOptions& opts) {
     }
     else if (opts.start_screen == "romcheck") screen_ = Screen::RomCheck;
     else if (opts.start_screen == "story") { screen_ = Screen::ModeInfo; mode_ = Mode::Story; }
-    else if (opts.start_screen == "classic") { screen_ = Screen::ModeInfo; mode_ = Mode::Classic; }
+    else if (opts.start_screen == "classic") { screen_ = Screen::ClassicSelect; }
+    else if (opts.start_screen.rfind("play:", 0) == 0) {
+        const std::string key = opts.start_screen.substr(5);
+        for (const auto& k : known_roms())
+            if (key == k.key && is_nes_game(k.id)) start_classic(k.id);
+    }
     else if (opts.start_screen == "remix") { screen_ = Screen::ModeInfo; mode_ = Mode::Remix; }
     else if (opts.start_screen == "freeplay") { screen_ = Screen::ModeInfo; mode_ = Mode::Freeplay; }
     return true;
 }
 
 void App::shutdown() {
+    classic_.stop();  // writes any pending save
     input_.shutdown();
     audio_.shutdown();
     logo_.shutdown();
@@ -274,6 +305,32 @@ void App::update_view_size() {
     view_w_ = view::width_for_window(w, h);
 }
 
+void App::update_display_hz() {
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window_));
+    display_hz_ = (mode && mode->refresh_rate > 0) ? double(mode->refresh_rate) : 60.0;
+    SDL_Log("Display refresh: %.3f Hz", display_hz_);
+}
+
+void App::start_classic(GameId game) {
+    std::string err;
+    if (!classic_.start(renderer_, roms_, game, save_dir_, &err)) {
+        message_ = std::string("Could not start: ") + err;
+        SDL_Log("%s", message_.c_str());
+        screen_ = Screen::ClassicSelect;
+        return;
+    }
+    message_.clear();
+    paused_ = false;
+    pause_index_ = 0;
+    screen_ = Screen::Playing;
+}
+
+void App::stop_classic() {
+    classic_.stop();
+    paused_ = false;
+    screen_ = Screen::ClassicSelect;
+}
+
 // ---------------------------------------------------------------------------
 
 void App::advance_splash() {
@@ -299,7 +356,10 @@ void App::on_action(MenuAction a) {
                 audio_.ui_move();
             } else if (a == MenuAction::Confirm) {
                 audio_.ui_confirm();
-                if (menu_index_ <= 3) {
+                if (menu_index_ == 1) {
+                    screen_ = Screen::ClassicSelect;
+                    message_.clear();
+                } else if (menu_index_ <= 3) {
                     mode_ = Mode(menu_index_);
                     screen_ = Screen::ModeInfo;
                 } else if (menu_index_ == 4) {
@@ -312,6 +372,60 @@ void App::on_action(MenuAction a) {
                     menu_index_ = kMainCount - 1;  // jump to QUIT
                     audio_.ui_move();
                 }
+            }
+            break;
+
+        case Screen::ClassicSelect: {
+            constexpr int kGames = int(GameId::FdsBios);  // the five games
+            if (a == MenuAction::Up || a == MenuAction::Down) {
+                const int d = (a == MenuAction::Up) ? -1 : 1;
+                classic_index_ = (classic_index_ + d + kGames) % kGames;
+                message_.clear();
+                audio_.ui_move();
+            } else if (a == MenuAction::Confirm) {
+                const GameId g = GameId(classic_index_);
+                if (!is_nes_game(g)) {
+                    audio_.ui_back();
+                    message_ = "Super Mario World joins Classic Mode in M2.";
+                } else if (!roms_.has(g)) {
+                    audio_.ui_back();
+                    message_ = "This game's ROM wasn't found. See ROM Check.";
+                } else {
+                    audio_.ui_confirm();
+                    start_classic(g);
+                }
+            } else if (a == MenuAction::Back) {
+                audio_.ui_back();
+                screen_ = Screen::MainMenu;
+            }
+            break;
+        }
+
+        case Screen::Playing:
+            if (!paused_) {
+                if (a == MenuAction::Pause) {
+                    paused_ = true;
+                    pause_index_ = 0;
+                    classic_.set_paused(true);
+                    audio_.ui_confirm();
+                }
+                break;
+            }
+            if (a == MenuAction::Up || a == MenuAction::Down) {
+                const int d = (a == MenuAction::Up) ? -1 : 1;
+                pause_index_ = (pause_index_ + d + 3) % 3;
+                audio_.ui_move();
+            } else if (a == MenuAction::Back || a == MenuAction::Pause ||
+                       (a == MenuAction::Confirm && pause_index_ == 0)) {
+                paused_ = false;
+                classic_.set_paused(false);
+            } else if (a == MenuAction::Confirm && pause_index_ == 1) {
+                classic_.reset();
+                paused_ = false;
+                classic_.set_paused(false);
+            } else if (a == MenuAction::Confirm && pause_index_ == 2) {
+                audio_.ui_back();
+                stop_classic();
             }
             break;
 
@@ -341,27 +455,103 @@ void App::on_action(MenuAction a) {
 // ---------------------------------------------------------------------------
 
 void App::render() {
-    // Draw the UI at internal resolution...
+    const bool playing = screen_ == Screen::Playing;
+
+    // Draw the UI at internal resolution. While a game runs, the UI layer is
+    // transparent except for the pause menu, and goes over the game picture.
     SDL_SetRenderTarget(renderer_, target_);
-    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+    if (playing) SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 0);
+    else SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
-    if (screen_ != Screen::Splash) draw_background();
+    if (screen_ != Screen::Splash && !playing) draw_background();
     switch (screen_) {
         case Screen::Splash: draw_splash(); break;
         case Screen::MainMenu: draw_main_menu(); break;
         case Screen::RomCheck: draw_rom_check(); break;
         case Screen::ModeInfo: draw_mode_info(); break;
+        case Screen::ClassicSelect: draw_classic_select(); break;
+        case Screen::Playing: if (paused_) draw_pause(); break;
     }
 
-    // ...then scale it to the window with black bars where the aspect ratio doesn't match.
+    // Scale to the window with black bars where the aspect ratio doesn't match.
     SDL_SetRenderTarget(renderer_, nullptr);
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     int ww = 0, wh = 0;
     SDL_GetCurrentRenderOutputSize(renderer_, &ww, &wh);
-    SDL_FRect src{0, 0, float(view_w_), float(view::kHeight)};
-    SDL_FRect dst = view::fit_rect(ww, wh, view_w_, view::kHeight);
-    SDL_RenderTexture(renderer_, target_, &src, &dst);
+    if (playing) classic_.draw(renderer_, ww, wh);
+    if (!playing || paused_) {
+        SDL_SetTextureBlendMode(target_, playing ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+        SDL_FRect src{0, 0, float(view_w_), float(view::kHeight)};
+        SDL_FRect dst = view::fit_rect(ww, wh, view_w_, view::kHeight);
+        SDL_RenderTexture(renderer_, target_, &src, &dst);
+    }
+}
+
+void App::draw_classic_select() {
+    const float cx = view_w_ * 0.5f;
+    logo_.draw_centered(cx, 8, "CLASSIC MODE", 24, LogoStyle::Gold);
+    font_.draw_centered(renderer_, cx, 40, "The originals, exactly as they played.", kGrey);
+
+    struct Entry {
+        GameId id;
+        const char* title;
+        const char* about;
+    };
+    static constexpr Entry kGames[] = {
+        {GameId::SMB1, "SUPER MARIO BROS.", "1985 - NES"},
+        {GameId::LostLevels, "THE LOST LEVELS", "1986 - Famicom Disk System"},
+        {GameId::SMB2USA, "SUPER MARIO BROS. 2", "1988 - NES"},
+        {GameId::SMB3, "SUPER MARIO BROS. 3", "1988 - NES"},
+        {GameId::SMW, "SUPER MARIO WORLD", "1990 - Super NES"},
+    };
+
+    const float panel_w = 250, top = 62, step = 16;
+    fill_rect(renderer_, cx - panel_w / 2, top - 6, panel_w, step * 5 + 8, Color{8, 8, 24, 170});
+    for (int i = 0; i < 5; ++i) {
+        const Entry& g = kGames[i];
+        const bool sel = i == classic_index_;
+        const bool avail = is_nes_game(g.id) && roms_.has(g.id);
+        const float y = top + i * step;
+        const float x = cx - panel_w / 2 + 26;
+        if (sel) fill_rect(renderer_, cx - panel_w / 2, y - 4, panel_w, step, Color{60, 64, 120, 200});
+        font_.draw(renderer_, x, y, g.title, sel ? kWhite : (avail ? kGrey : kDim));
+        if (!is_nes_game(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("M2"), y, "M2", kDim);
+        else if (!roms_.has(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("--"), y, "--", kRed);
+        if (sel && (frame_ / 20) % 3 != 2) font_.draw(renderer_, x - 14, y, ">", kGold);
+    }
+
+    float y = top + step * 5 + 12;
+    font_.draw_centered(renderer_, cx, y, kGames[classic_index_].about, kGrey);
+    y += 14;
+    if (!message_.empty()) {
+        for (auto& line : Font::wrap(message_, size_t((view_w_ - 24) / Font::kCell))) {
+            font_.draw_centered(renderer_, cx, y, line, kRed);
+            y += 10;
+        }
+    }
+
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
+    font_.draw(renderer_, 8, fy, "CONFIRM: PLAY", kGrey);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK: MENU")), fy, "BACK: MENU", kGrey);
+}
+
+void App::draw_pause() {
+    const float cx = view_w_ * 0.5f, cy = view::kHeight * 0.5f;
+    const float w = 176, h = 92;
+    fill_rect(renderer_, 0, 0, float(view_w_), float(view::kHeight), Color{0, 0, 0, 120});
+    fill_rect(renderer_, cx - w / 2, cy - h / 2, w, h, Color{12, 12, 34, 235});
+    fill_rect(renderer_, cx - w / 2, cy - h / 2, w, 2, kGold);
+    logo_.draw_centered(cx, cy - h / 2 + 6, "PAUSED", 20, LogoStyle::Gold);
+    static constexpr const char* kItems[] = {"RESUME", "RESET", "QUIT TO MENU"};
+    for (int i = 0; i < 3; ++i) {
+        const float y = cy - 8 + i * 14;
+        const bool sel = i == pause_index_;
+        const float x = cx - 52;
+        font_.draw(renderer_, x, y, kItems[i], sel ? kWhite : kGrey);
+        if (sel) font_.draw(renderer_, x - 14, y, ">", kGold);
+    }
 }
 
 void App::draw_splash() {

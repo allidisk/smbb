@@ -351,8 +351,9 @@ Super Mario All-Stars/
 ├── PLAN.md
 ├── ROMs/                     (gitignored; user supplies)
 ├── CMakeLists.txt
-├── host/                     menus, modes, renderer, audio, input, saves
-├── runtime/nes/              CPU state, PPU, APU, mappers, FDS
+├── host/                     menus, modes, renderer, audio, input, saves (host/classic: ROM -> core glue)
+├── nes/                      NES + FDS emulator core (Classic Mode; reference for the recompiler)
+├── runtime/nes/              recomp runtime (shares the PPU/APU/mappers with nes/)
 ├── runtime/snes/             PPU, DMA, SPC700+DSP
 ├── tools/recomp6502/         NES recompiler
 ├── tools/recomp65816/        SNES recompiler

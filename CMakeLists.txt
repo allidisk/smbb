@@ -88,6 +88,27 @@ target_link_libraries(smo_rom PRIVATE miniz)
 smo_target_defaults(smo_rom)
 
 # ---------------------------------------------------------------------------
+# smo_nes: NES / Famicom Disk System emulator core (Classic Mode, and the
+# reference the recompiler is checked against)
+# ---------------------------------------------------------------------------
+add_library(smo_nes STATIC
+  nes/cpu.cpp
+  nes/ppu.cpp
+  nes/apu.cpp
+  nes/mappers.cpp
+  nes/fds.cpp
+  nes/nes.cpp)
+target_include_directories(smo_nes PUBLIC ${CMAKE_SOURCE_DIR})
+smo_target_defaults(smo_nes)
+target_compile_options(smo_nes PRIVATE -O2)
+
+# smo_classic: glue between verified ROMs and the emulator cores
+add_library(smo_classic STATIC host/classic/nes_carts.cpp)
+target_include_directories(smo_classic PUBLIC host)
+target_link_libraries(smo_classic PUBLIC smo_rom smo_nes)
+smo_target_defaults(smo_classic)
+
+# ---------------------------------------------------------------------------
 # Main application
 # ---------------------------------------------------------------------------
 add_executable(SuperMarioOrigins WIN32
@@ -98,16 +119,17 @@ add_executable(SuperMarioOrigins WIN32
   host/app/text.cpp
   host/app/view.cpp
   host/app/logo.cpp
+  host/app/classic_session.cpp
   ${SMO_EMBEDDED_SOURCES})
 target_include_directories(SuperMarioOrigins PRIVATE host ${stb_SOURCE_DIR})
-target_link_libraries(SuperMarioOrigins PRIVATE smo_rom SDL3::SDL3-static)
+target_link_libraries(SuperMarioOrigins PRIVATE smo_classic SDL3::SDL3-static)
 smo_target_defaults(SuperMarioOrigins)
 
 # ---------------------------------------------------------------------------
 # smo-tool: console companion (ROM check now; recompiler/verifier helpers later)
 # ---------------------------------------------------------------------------
 add_executable(smo-tool tools/smo-tool/main.cpp)
-target_link_libraries(smo-tool PRIVATE smo_rom)
+target_link_libraries(smo-tool PRIVATE smo_classic miniz)
 smo_target_defaults(smo-tool)
 
 # ---------------------------------------------------------------------------
@@ -115,6 +137,12 @@ smo_target_defaults(smo-tool)
 # ---------------------------------------------------------------------------
 enable_testing()
 add_executable(smo-tests tests/test_rom.cpp)
-target_link_libraries(smo-tests PRIVATE smo_rom)
+target_link_libraries(smo-tests PRIVATE smo_rom smo_nes)
 smo_target_defaults(smo-tests)
 add_test(NAME rom_unit COMMAND smo-tests)
+
+# Accuracy test ROMs (downloaded into build/_deps/nes-test-roms; skipped if absent)
+set(SMO_TEST_ROMS ${CMAKE_BINARY_DIR}/_deps/nes-test-roms)
+if(EXISTS ${SMO_TEST_ROMS})
+  include(${CMAKE_SOURCE_DIR}/tests/nes_test_roms.cmake)
+endif()

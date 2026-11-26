@@ -5,6 +5,7 @@
 #include "classic/nes_carts.hpp"
 #include "nes/nes.hpp"
 #include "runtime/nes/runner.hpp"
+#include "runtime/snes/runner.hpp"
 
 namespace fs = std::filesystem;
 
@@ -19,7 +20,7 @@ extern const Module kModule_smb2j;
 namespace smbg {
 
 std::unique_ptr<ClassicCore> make_snes_core(const RomSet& roms, GameId game, const fs::path& save_dir,
-                                            std::string* error);  // snes_core.cpp
+                                            bool recompiled, std::string* error);  // snes_core.cpp
 
 namespace {
 
@@ -144,12 +145,15 @@ std::unique_ptr<ClassicCore> make_nes_vault_core(const std::vector<uint8_t>& ine
     return core;
 }
 
-bool has_recompilation(GameId game) { return recompilation_for(game) != nullptr; }
+bool has_recompilation(GameId game) {
+    if (game == GameId::SMW) return rt816::module_functions(rt816::kModule_smw) > 0;
+    return recompilation_for(game) != nullptr;
+}
 const rt::Module* recompiled_module(GameId game) { return recompilation_for(game); }
 
 std::unique_ptr<ClassicCore> make_classic_core(const RomSet& roms, GameId game, const fs::path& save_dir,
                                                bool recompiled, std::string* error) {
-    if (game == GameId::SMW) return make_snes_core(roms, game, save_dir, error);
+    if (game == GameId::SMW) return make_snes_core(roms, game, save_dir, recompiled, error);
     if (!is_nes_game(game)) {
         if (error) *error = "not a playable game";
         return nullptr;

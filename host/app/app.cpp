@@ -25,7 +25,7 @@ constexpr Color kGreen{96, 220, 120};
 constexpr Color kRed{240, 88, 72};
 
 // Shown in the menu footer: the milestone this build belongs to.
-constexpr const char* kBuildLabel = "M4";
+constexpr const char* kBuildLabel = "M5";
 
 // Menu motion, in real time (not frames) so it looks the same at 60, 144 or 180 Hz.
 constexpr uint64_t kBackgroundMsPerPixel = 125;  // background grid drift: 8 px per second
@@ -38,8 +38,8 @@ struct ClassicEntry {
     bool recompiled;
 };
 
-// Classic Mode's game list. The last entry (M3 test) only appears once the build has
-// produced the SMB1 recompilation from your ROM.
+// Classic Mode's game list. The RECOMPILED test entries only appear once the build has
+// produced each recompilation from your ROM.
 std::vector<ClassicEntry> classic_entries() {
     std::vector<ClassicEntry> v = {
         {GameId::SMB1, "SUPER MARIO BROS.", "1985 - NES", false},
@@ -57,6 +57,8 @@ std::vector<ClassicEntry> classic_entries() {
         v.push_back({GameId::SMB2USA, "SMB2 RECOMPILED", "Test build: the static recompilation", true});
     if (has_recompilation(GameId::SMB3))
         v.push_back({GameId::SMB3, "SMB3 RECOMPILED", "Test build: the static recompilation", true});
+    if (has_recompilation(GameId::SMW))
+        v.push_back({GameId::SMW, "SMW RECOMPILED", "Test build: the static recompilation", true});
     return v;
 }
 
@@ -329,6 +331,7 @@ bool App::init(const AppOptions& opts) {
         if (key == "smb2j-recomp") start_classic(GameId::LostLevels, true);
         if (key == "smb2u-recomp") start_classic(GameId::SMB2USA, true);
         if (key == "smb3-recomp") start_classic(GameId::SMB3, true);
+        if (key == "smw-recomp") start_classic(GameId::SMW, true);
     }
     else if (opts.start_screen == "remix") { screen_ = Screen::ModeInfo; mode_ = Mode::Remix; }
     else if (opts.start_screen == "freeplay") { screen_ = Screen::ModeInfo; mode_ = Mode::Freeplay; }
@@ -687,7 +690,7 @@ void App::draw_classic_select() {
     const int count = int(kGames.size());
     if (classic_index_ >= count) classic_index_ = 0;
 
-    // Up to 9 entries: tighten the spacing when the recompiled test entries are present.
+    // Up to 10 entries: tighten the spacing when the recompiled test entries are present.
     const float panel_w = 250, top = count > 6 ? 56.0f : 58.0f, step = count > 6 ? 14.0f : 16.0f;
     fill_rect(renderer_, cx - panel_w / 2, top - 6, panel_w, step * float(count) + 8, Color{8, 8, 24, 170});
     for (int i = 0; i < count; ++i) {

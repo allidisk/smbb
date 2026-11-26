@@ -49,3 +49,100 @@ target_compile_definitions(smbg_bsnes PRIVATE
 target_compile_options(smbg_bsnes PRIVATE
   -O3 -fno-strict-aliasing -fwrapv -Wno-everything -Wno-multichar -Wno-narrowing)
 target_link_libraries(smbg_bsnes PUBLIC ws2_32 ole32)
+
+# ---------------------------------------------------------------------------
+# Hooks for the recompiled Super Mario World (M5): small, marker-guarded patches to
+# the downloaded source, applied once at configure time.
+#  - CPU::smbgHook replaces CPU::main() while a recompiled game runs (the recompiled code
+#    then runs on the CPU's own coroutine and calls bsnes's instruction routines).
+#  - CPU::smbgService() is exactly what main() does when it isn't running an instruction
+#    (WAI/STP, NMI/IRQ/reset entry), so compiled code takes interrupts at the same points.
+#  - CPU::smbgTrace is called before each instruction bsnes interprets (coverage, debugging).
+#  - Coroutine stacks grow from 32 KiB to 1 MiB for the recompiled call chains.
+function(smbg_patch_bsnes file marker from to)
+  file(READ "${file}" _txt)
+  string(FIND "${_txt}" "${marker}" _have)
+  if(_have EQUAL -1)
+    string(FIND "${_txt}" "${from}" _at)
+    if(_at EQUAL -1)
+      message(FATAL_ERROR "bsnes patch: pattern not found in ${file}")
+    endif()
+    string(REPLACE "${from}" "${to}" _txt "${_txt}")
+    file(WRITE "${file}" "${_txt}")
+  endif()
+endfunction()
+
+smbg_patch_bsnes(${_b}/sfc/cpu/cpu.hpp "smbgHook"
+  [=[  auto main() -> void;
+]=]
+  [=[  auto main() -> void;
+  //smbg (Super Mario Beginnings): recompiled-code hooks
+  static inline void (*smbgHook)() = nullptr;
+  static inline void (*smbgTrace)() = nullptr;
+  auto smbgService() -> int;  //0: run an instruction; 1: entered an interrupt handler; 2: other
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/cpu/cpu.cpp "smbgHook"
+  [=[auto CPU::main() -> void {
+  if(r.wai) return instructionWait();
+  if(r.stp) return instructionStop();
+  if(!status.interruptPending) return instruction();
+]=]
+  [=[auto CPU::smbgService() -> int {
+  if(r.wai) { instructionWait(); return 2; }
+  if(r.stp) { instructionStop(); return 2; }
+  if(!status.interruptPending) return 0;
+  if(status.nmiPending) {
+    status.nmiPending = 0;
+    r.vector = r.e ? 0xfffa : 0xffea;
+    interrupt();
+    return 1;
+  }
+  if(status.irqPending) {
+    status.irqPending = 0;
+    r.vector = r.e ? 0xfffe : 0xffee;
+    interrupt();
+    return 1;
+  }
+  if(status.resetPending) {
+    status.resetPending = 0;
+    for(uint repeat : range(22)) step<6,0>();
+    r.vector = 0xfffc;
+    interrupt();
+    return 1;
+  }
+  status.interruptPending = 0;
+  return 2;
+}
+
+auto CPU::main() -> void {
+  if(smbgHook) return smbgHook();
+  if(r.wai) return instructionWait();
+  if(r.stp) return instructionStop();
+  if(!status.interruptPending) { if(smbgTrace) smbgTrace(); return instruction(); }
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/sfc.hpp "128_KiB"
+  [=[enum : uint { Size = 4_KiB * sizeof(void*) };]=]
+  [=[enum : uint { Size = 128_KiB * sizeof(void*) };  //smbg: 1 MiB for recompiled call chains]=])
+
+# bsnes internals for the SNES runtime and the generated SMW code: same headers, defines
+# and language level as the library itself (struct layouts must match).
+add_library(smbg_bsnes_internal INTERFACE)
+target_include_directories(smbg_bsnes_internal SYSTEM INTERFACE ${_b} ${bsnes_core_SOURCE_DIR})
+target_compile_definitions(smbg_bsnes_internal INTERFACE
+  BUILD_PERFORMANCE GB_INTERNAL GB_DISABLE_DEBUGGER GB_DISABLE_CHEATS _GNU_SOURCE GB_VERSION="1.0.2")
+target_compile_options(smbg_bsnes_internal INTERFACE -fno-strict-aliasing -fwrapv -Wno-multichar -Wno-narrowing)
+target_link_libraries(smbg_bsnes_internal INTERFACE smbg_bsnes)
+
+# The libretro front-end queues audio in fixed-size batches and never clears the queue, so
+# samples from a previous game load leak into the next one. Start every load empty (this
+# also makes back-to-back runs comparable sample for sample).
+smbg_patch_bsnes(${_b}/target-libretro/libretro.cpp "smbg: fresh audio"
+  [=[RETRO_API bool retro_load_game(const retro_game_info *game)
+{
+]=]
+  [=[RETRO_API bool retro_load_game(const retro_game_info *game)
+{
+	audio_buffer_index = 0;  //smbg: fresh audio queue for every load
+]=])

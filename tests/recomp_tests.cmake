@@ -25,3 +25,12 @@ foreach(game smb1 smb2j smb2u smb3 smw)
   add_test(NAME savestate_${game} COMMAND smbg-tool state-test ${game})
   set_tests_properties(savestate_${game} PROPERTIES LABELS savestate)
 endforeach()
+
+# Super Mario World (M5): the recompiled code on bsnes's hardware against bsnes's own CPU,
+# every frame (picture, audio, work RAM, video RAM), with nothing left to the interpreter.
+add_test(NAME recomp_smw_attract COMMAND smbg-tool verify-smw --frames 6000 --strict)
+set_tests_properties(recomp_smw_attract PROPERTIES LABELS recomp SKIP_RETURN_CODE 77)
+foreach(movie smw_yi1_bot_run smw_yi2_bot_run)
+  add_test(NAME recomp_${movie} COMMAND smbg-tool verify-smw --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov --strict)
+  set_tests_properties(recomp_${movie} PROPERTIES LABELS recomp SKIP_RETURN_CODE 77)
+endforeach()

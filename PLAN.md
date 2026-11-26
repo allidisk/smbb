@@ -108,7 +108,7 @@ SuperMarioBeginnings.exe
 ├── Runtimes
 │   ├── nes_rt: 2A03 CPU state, PPU (scanline renderer + widescreen extension),
 │   │           APU, mappers 0/4, FDS (RAM adapter + HLE BIOS + FDS audio channel)
-│   └── snes_rt: PPU (Mode 1/7, widescreen), DMA/HDMA, SPC700 + DSP (emulated, see below)
+│   └── snes_rt: bsnes itself (PPU incl. Mode 7, DMA/HDMA, SPC700 + DSP); the recompiled CPU runs on it (M5)
 │
 └── Classic cores (true emulation)
     ├── NES core (cycle-accurate)
@@ -148,7 +148,7 @@ Story, Remix and Freeplay only talk to games through this interface plus a small
 | **Code in RAM** (FDS overlays, rare self-modifying code) | FDS: recompile each disk file at its load address, and dispatch on which overlay is loaded (`f_SM2DATA2_C470`). BIOS calls go to HLE. Any other RAM execution goes to the interpreter and gets flagged. |
 | **Timing-dependent tricks**: sprite-0 hit, mid-frame scroll splits, MMC3 IRQ status bars | The runtime PPU tracks a CPU cycle count. The generated code adds instruction cycle costs per basic block, so PPU events (sprite 0, IRQ) fire at the right scanline. |
 | **SNES 65816 M/X flags** (8/16-bit registers) | Track flag state per basic block during tracing. Emit specialized code per flag combination, and split blocks wherever the state is ambiguous. |
-| **SPC700 audio** (SMW) | Not recompiled. The sound CPU runs as an **emulated SPC700 + DSP** inside `snes_rt`. It's isolated, cheap, and has to be bit-exact for the music to sound right. |
+| **SPC700 audio** (SMW) | Not recompiled. The sound CPU runs as an **emulated SPC700 + DSP** inside `snes_rt` (bsnes's SMP/DSP). It's isolated, cheap, and has to be bit-exact for the music to sound right. |
 
 ### 4.2 Recompiler tool
 
@@ -574,7 +574,7 @@ Super Mario All-Stars/
 ├── host/                     menus, modes, renderer, audio, input, saves (host/classic: ROM -> core glue)
 ├── nes/                      NES + FDS emulator core (Classic Mode; reference for the recompiler)
 ├── runtime/nes/              recomp runtime (shares the PPU/APU/mappers with nes/)
-├── runtime/snes/             PPU, DMA, SPC700+DSP
+├── runtime/snes/             65816 runtime: runs recompiled code on bsnes's hardware
 ├── tools/recomp6502/         NES recompiler
 ├── tools/recomp65816/        SNES recompiler
 ├── tools/extract/            sprite/tile/palette/level extractors
@@ -634,6 +634,10 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 
 ### M5 — 65816 recompiler + SMW recomp
 - M/X flag tracking, `snes_rt` (PPU incl. Mode 7 for the Bowser fight and Iggy/Larry, HDMA, SPC700/DSP).
+- **How it was built (decision row 22):** `snes_rt` is bsnes itself, not a second SNES. The recompiled code runs on bsnes's CPU coroutine in place of its interpreter. Each instruction calls bsnes's own routine for that opcode, picked at compile time for the known M/X state, so bus cycles and timing match by construction. The recompiler compiles the control flow and the flag state.
+  - **Verifier:** `smbg-tool verify-smw` compares picture, audio, work RAM and video RAM every frame. `--diff` compares every instruction address and the beam position it started at.
+  - **Status:** built. 1,094 functions, identical to bsnes on the attract demo and two bot runs, with zero ROM fallbacks (see `docs/milestones/M5.md`).
+  - **Coverage:** entry points come from bsnes's own trace: indirect-jump targets, code after PLP/XCE, flag-changing returns, and NMI/IRQ in each M/X state.
 - Verify against the SNES core. snesrev/smw is a reference for tricky routines.
 - 🛑 **Test:** SMW playable as a recomp. **All 5 recomps done.**
 
@@ -742,3 +746,4 @@ All original questions are answered. New questions get added here as milestones 
 | 19 | The Lost Levels in Story Mode | Removed from the main story (SMB1 → SMB2 → SMB3 → SMW). It becomes a self-contained **bonus adventure** unlocked by finishing SMB1 in Story, with its own cutscenes L0–L2 (§5.1a, §6.2) |
 | 20 | Extras menu | **VAULT**: every game in ROMs/Bonus, emulated as-is (NES, SNES, plus new GB/GBC and GBA cores). **MANUALS**: PDFs in EXTRAS/Manuals, credited to vimm.net (§5.6) |
 | 21 | Jukebox | **JUKEBOX** in Extras: pick a game, see every song; a song unlocks only after it has played in-game for 1 s, in any mode. Played by the game's own sound code, not recordings. Muted music still counts (easy to flip). Phase 1: the five main games + new world themes; phase 2: Vault games (§5.6) |
+| 22 | SNES runtime for the SMW recomp | bsnes is the hardware: recompiled control flow calling bsnes's own per-opcode routines (exact by construction); no second PPU/SPC implementation. Recompiled SMW has no save states (native call stack), like the NES recomps (§8 M5) |

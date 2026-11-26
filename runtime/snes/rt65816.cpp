@@ -1,0 +1,165 @@
+#include "runtime/snes/rt65816.hpp"
+
+namespace smbg::rt816 {
+
+Rt g_rt;
+
+void dispatch(Rt& rt) {
+    if (Fn f = rt.module ? rt.module->lookup(rt.key_now()) : nullptr) {
+        [[clang::musttail]] return f(rt);
+    }
+    rt.fallback();
+}
+
+bool Rt::service() {
+    const uint32_t expect = uint32_t(c->r.pc.d);
+    for (;;) {
+        const int k = c->smbgService();
+        if (k == 0) return false;
+        if (k != 1) continue;
+        // Entered an NMI/IRQ handler. Before its first instruction, CPU::main() runs once
+        // more: that clears the pending flag (which changes the timing of an instruction
+        // like SEI) or takes another interrupt first. Do the same, then run the handler;
+        // its RTI should come back to `expect`.
+        if (service()) {
+            if (ret_target != expect) return true;
+            unwinding = false;
+            continue;
+        }
+        if (on_fallback && !(module && module->lookup(key_now()))) on_fallback(*this, key_now());
+        dispatch(*this);
+        if (unwinding) {
+            if (ret_target != expect) return true;
+            unwinding = false;
+        }
+    }
+}
+
+// Is pc in ROM? (LoROM: $8000-$FFFF of banks other than $7E/$7F.) Code anywhere else
+// lives in RAM and only exists once the game has written it.
+static bool in_rom(uint32_t pc) { return (pc & 0x8000) && ((pc >> 16) & 0x7F) < 0x7E; }
+
+void Rt::fallback() {
+    if (in_rom(uint32_t(c->r.pc.d))) ++fallbacks;
+    else ++ram_runs;
+    if (on_fallback) on_fallback(*this, key_now());
+    interpret();
+}
+
+// Unknown code: bsnes's own interpreter, one instruction at a time, with the same
+// interrupt handling as CPU::main(), until a return pops above the entry stack depth.
+void Rt::interpret() {
+    const uint16_t entry_s = uint16_t(c->r.s.w);
+    for (;;) {
+        while (int k = c->smbgService()) {
+            if (k == 1 && on_fallback) on_fallback(*this, key_now());
+        }
+        const uint8_t op = c->readDisassembler(uint32_t(c->r.pc.d));  // peek: no bus cycle
+        if (tracing) trace_pc(uint32_t(c->r.pc.d));
+        c->instruction();
+        switch (op) {
+            case 0x60: case 0x6B: case 0x40:  // RTS RTL RTI
+                if (int16_t(uint16_t(c->r.s.w) - entry_s) > 0) {
+                    // Back to compiled code: take a pending interrupt at this boundary first,
+                    // exactly like SMBG_RETURN (compiled code doesn't poll on arrival).
+                    if (!(c->interruptPending() && service())) {
+                        unwinding = true;
+                        ret_target = uint32_t(c->r.pc.d);
+                    }
+                    return;
+                }
+                break;
+            // Where these lead are places compiled code dispatches to: log them, so one
+            // run discovers whole chains of entry points for the recompiler.
+            case 0x6C: case 0x7C: case 0xDC:  // JMP (a)  JMP (a,x)  JML [a]
+            case 0xFC:                        // JSR (a,x)
+            case 0x28: case 0xFB:             // PLP  XCE (flags known only at run time)
+                if (on_fallback) on_fallback(*this, key_now());
+                break;
+            default: break;
+        }
+    }
+}
+
+void hook_main() {
+    Rt& rt = g_rt;
+    rt.c = &SuperFamicom::cpu;
+    rt.unwinding = false;
+    for (;;) {
+        while (rt.c->smbgService()) {}  // reset entry, WAI/STP, interrupts at the top level
+        dispatch(rt);
+        // Returned (or unwound) past every C frame: just continue at the new PC.
+        rt.unwinding = false;
+    }
+}
+
+}  // namespace smbg::rt816
+
+// ---- runner.hpp ------------------------------------------------------------------
+#include <algorithm>
+
+#include "runtime/snes/runner.hpp"
+
+namespace smbg::rt816 {
+namespace {
+std::vector<uint32_t> g_missing;
+void log_missing(Rt&, uint32_t k) {
+    if (std::find(g_missing.begin(), g_missing.end(), k) == g_missing.end()) g_missing.push_back(k);
+}
+bool g_tracing = false;
+std::vector<uint32_t>* g_stream = nullptr;
+void (*g_ref_fn)(uint32_t, void*) = nullptr;
+void* g_ref_ctx = nullptr;
+void ref_trace() {
+    const auto& r = SuperFamicom::cpu.r;
+    g_ref_fn(make_key(uint32_t(r.pc.d), r.e, r.p.m, r.p.x), g_ref_ctx);
+}
+}  // namespace
+
+uint32_t beam_position() { return uint32_t(SuperFamicom::cpu.vcounter()) << 16 | uint32_t(SuperFamicom::cpu.hcounter()); }
+
+int module_functions(const Module& m) { return m.lookup ? m.function_count : 0; }
+
+void install(const Module* m) {
+    // (Uninstalling keeps the statistics, so tools can read them after the game unloads.)
+    if (m) {
+        const uint64_t fb = g_rt.fallbacks, rr = g_rt.ram_runs;
+        g_rt = Rt{};
+        g_rt.fallbacks = fb;
+        g_rt.ram_runs = rr;
+        g_rt.module = m;
+        g_rt.c = &SuperFamicom::cpu;
+        g_rt.on_fallback = &log_missing;
+        g_rt.tracing = g_tracing;
+        g_rt.stream = g_stream;
+    }
+    SuperFamicom::CPU::smbgHook = m ? &hook_main : nullptr;
+}
+bool installed() { return SuperFamicom::CPU::smbgHook != nullptr; }
+
+uint64_t fallbacks() { return g_rt.fallbacks; }
+uint64_t ram_runs() { return g_rt.ram_runs; }
+const std::vector<uint32_t>& missing_entries() { return g_missing; }
+void clear_stats() {
+    g_rt.fallbacks = 0;
+    g_rt.ram_runs = 0;
+    g_missing.clear();
+}
+
+void set_tracing(bool on, std::vector<uint32_t>* stream) {
+    g_rt.tracing = g_tracing = on;
+    g_rt.stream = g_stream = stream;
+}
+std::vector<uint32_t> last_trace() {
+    std::vector<uint32_t> v;
+    for (int i = 0; i < 256; ++i) v.push_back(g_rt.trace[uint8_t(g_rt.trace_pos + i)]);
+    return v;
+}
+
+void set_reference_tracer(void (*fn)(uint32_t, void*), void* ctx) {
+    g_ref_fn = fn;
+    g_ref_ctx = ctx;
+    SuperFamicom::CPU::smbgTrace = fn ? &ref_trace : nullptr;
+}
+
+}  // namespace smbg::rt816

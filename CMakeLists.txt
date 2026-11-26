@@ -120,7 +120,7 @@ add_library(smbg_classic STATIC
   host/classic/gba_core.cpp)
 target_include_directories(smbg_classic PUBLIC host)
 target_link_libraries(smbg_classic PRIVATE miniz)
-target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_mgba smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
+target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_mgba smbg_recomp_smw smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
 smbg_target_defaults(smbg_classic)
 
 # ---------------------------------------------------------------------------
@@ -157,6 +157,42 @@ smbg_recompile(smb1)
 smbg_recompile(smb2u)
 smbg_recompile(smb3)
 smbg_recompile(smb2j)
+
+# Super Mario World (M5): 65816 recompiler and its runtime. The runtime and the generated
+# code use bsnes's internal headers (bsnes is the hardware the recompiled code runs on),
+# so they build at bsnes's language level.
+add_executable(recomp65816 tools/recomp65816/main.cpp)
+target_link_libraries(recomp65816 PRIVATE smbg_rom)
+target_include_directories(recomp65816 PRIVATE ${CMAKE_SOURCE_DIR})
+smbg_target_defaults(recomp65816)
+
+add_library(smbg_rt_snes STATIC runtime/snes/rt65816.cpp)
+target_include_directories(smbg_rt_snes PUBLIC ${CMAKE_SOURCE_DIR})
+target_link_libraries(smbg_rt_snes PUBLIC smbg_bsnes_internal)
+set_target_properties(smbg_rt_snes PROPERTIES CXX_STANDARD 17)
+target_compile_options(smbg_rt_snes PRIVATE -O2)
+
+set(SMBG_SMW_CHUNKS 8)
+set(_smw_gen_dir ${CMAKE_BINARY_DIR}/generated/smw)
+set(_smw_gen ${_smw_gen_dir}/smw_module.cpp)
+math(EXPR _last "${SMBG_SMW_CHUNKS} - 1")
+foreach(i RANGE ${_last})
+  list(APPEND _smw_gen ${_smw_gen_dir}/smw_${i}.cpp)
+endforeach()
+add_custom_command(
+  OUTPUT  ${_smw_gen} ${_smw_gen_dir}/smw_fns.hpp
+  COMMAND recomp65816
+          --config ${CMAKE_SOURCE_DIR}/games/smw/recomp.cfg
+          --config ${CMAKE_SOURCE_DIR}/games/smw/entries.cfg
+          --out-dir ${_smw_gen_dir} --chunks ${SMBG_SMW_CHUNKS}
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  DEPENDS recomp65816 ${CMAKE_SOURCE_DIR}/games/smw/recomp.cfg ${CMAKE_SOURCE_DIR}/games/smw/entries.cfg
+  COMMENT "Recompiling Super Mario World from your ROM")
+add_library(smbg_recomp_smw STATIC ${_smw_gen})
+target_include_directories(smbg_recomp_smw PRIVATE ${_smw_gen_dir})
+target_link_libraries(smbg_recomp_smw PUBLIC smbg_rt_snes)
+set_target_properties(smbg_recomp_smw PROPERTIES CXX_STANDARD 17)
+target_compile_options(smbg_recomp_smw PRIVATE -O1 -Wno-unused-label)
 
 # ---------------------------------------------------------------------------
 # Main application

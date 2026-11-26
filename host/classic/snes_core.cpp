@@ -11,6 +11,7 @@
 
 #include "classic/core.hpp"
 #include "libretro.h"
+#include "runtime/snes/runner.hpp"
 
 namespace fs = std::filesystem;
 
@@ -57,16 +58,32 @@ public:
             flush_save();
             retro_unload_game();
         }
+        if (recompiled_) rt816::install(nullptr);
         if (g_active == this) g_active = nullptr;
     }
 
-    bool init(const RomSet& roms, GameId game, const fs::path& save_dir, std::string* error) {
+    // `recompiled`: run the static recompilation (games/smw) on bsnes's hardware instead of
+    // bsnes's own CPU interpreter.
+    bool init(const RomSet& roms, GameId game, const fs::path& save_dir, bool recompiled, std::string* error) {
         const LoadedRom* rom = roms.get(game);
         if (!rom) {
             if (error) *error = "ROM not found";
             return false;
         }
-        return init_rom(rom->data, "smw", save_dir, false, error);
+        if (recompiled) {
+            if (rt816::module_functions(rt816::kModule_smw) == 0) {
+                if (error) *error = "no recompilation of Super Mario World was built";
+                return false;
+            }
+            rt816::install(&rt816::kModule_smw);  // read by bsnes's CPU when the game powers on
+            recompiled_ = true;
+        }
+        const bool ok = init_rom(rom->data, "smw", save_dir, false, error);
+        if (!ok && recompiled_) {
+            rt816::install(nullptr);
+            recompiled_ = false;
+        }
+        return ok;
     }
 
     // Any Super NES game. `key` names the private ROM copy and the battery save (<key>.srm).
@@ -163,7 +180,7 @@ public:
         if (f.write(reinterpret_cast<const char*>(p), std::streamsize(n))) last_sram_.assign(p, p + n);
     }
 
-    bool supports_states() const override { return true; }
+    bool supports_states() const override { return !recompiled_; }  // recompiled: state includes a native call stack
     bool save_state() override {
         const size_t n = retro_serialize_size();
         if (!n) return false;
@@ -304,6 +321,7 @@ private:
     fs::path srm_path_;
     bool loaded_ = false;
     bool vault_ = false;  // see init_rom
+    bool recompiled_ = false;
     double fps_ = 60.0988;
     int rate_ = 48000;
     uint16_t buttons_ = 0;
@@ -327,9 +345,9 @@ std::unique_ptr<ClassicCore> make_snes_vault_core(const std::vector<uint8_t>& ro
 }
 
 std::unique_ptr<ClassicCore> make_snes_core(const RomSet& roms, GameId game, const fs::path& save_dir,
-                                            std::string* error) {
+                                            bool recompiled, std::string* error) {
     auto core = std::make_unique<SnesCore>();
-    if (!core->init(roms, game, save_dir, error)) return nullptr;
+    if (!core->init(roms, game, save_dir, recompiled, error)) return nullptr;
     return core;
 }
 

@@ -18,6 +18,10 @@
 //         --coverage <file>        write an executed-code bitmap (1 bit per PRG byte / RAM byte)
 //         --roms <dir>             ROM search folder
 //
+//   smbg-tool verify-smw [--frames N] [--press spec | --movie file] [--add-entries games/smw/entries.cfg]
+//       Run Super Mario World on bsnes, then recompiled, and compare every frame (picture,
+//       audio, work RAM, video RAM). Collects the entry points only indirect jumps reach.
+//
 //   smbg-tool bench-vault <index|title words> [--frames N] [--press spec] [--window N] [--png <file>] [--png-every N <prefix>]
 //       Time a Vault game headless: per-frame cost, the slowest windows, and how many
 //       frames miss the 60 fps budget. --png saves the frame at the slowest window.
@@ -39,6 +43,8 @@
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
 #include "classic/vault.hpp"
+#include "libretro.h"
+#include "runtime/snes/runner.hpp"
 #include "miniz.h"
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
@@ -761,6 +767,275 @@ int cmd_state_test(int argc, char** argv) {
     return 0;
 }
 
+// ---- verify-smw: the recompiled Super Mario World against bsnes -----------------------
+namespace smw_verify {
+
+// SMW's LoROM layout (for reading opcodes while collecting entry points).
+int32_t lorom_offset(uint32_t pc, size_t size) {
+    const uint32_t bank = (pc >> 16) & 0xFF, a = pc & 0xFFFF;
+    if (a < 0x8000 || (bank & 0x7F) >= 0x7E) return -1;
+    const uint32_t off = ((bank & 0x7F) << 15) | (a & 0x7FFF);
+    return off < size ? int32_t(off) : -1;
+}
+
+// Collects, from bsnes's own instruction stream, every place that compiled code can only
+// reach through a runtime lookup: targets of indirect jumps/calls, code after PLP/XCE
+// (flags known only at run time), and NMI/IRQ handler entries in each M/X state.
+struct Collector {
+    const std::vector<uint8_t>* rom = nullptr;
+    uint32_t nmi = 0, irq = 0;
+    uint8_t prev_op = 0xEA;
+    std::set<uint32_t> entries;
+    uint64_t instructions = 0;
+    std::vector<uint32_t>* stream = nullptr;
+    uint32_t prev_flags = 0;
+    std::vector<uint32_t> calls;  // shadow stack: flags at each JSR/JSL
+    static void cb(uint32_t key, void* ctx) {
+        auto* s = static_cast<Collector*>(ctx);
+        ++s->instructions;
+        const uint32_t pc = key & 0xFFFFFF;
+        if (s->stream) {
+            s->stream->push_back(pc);
+            s->stream->push_back(smbg::rt816::beam_position());
+        }
+        const int32_t off = lorom_offset(pc, s->rom->size());
+        const bool dyn = s->prev_op == 0x6C || s->prev_op == 0x7C || s->prev_op == 0xDC || s->prev_op == 0xFC ||
+                         s->prev_op == 0x28 || s->prev_op == 0xFB || s->prev_op == 0x00 || s->prev_op == 0x02;
+        bool ret_changed = false;
+        if (s->prev_op == 0x20 || s->prev_op == 0x22 || s->prev_op == 0xFC) {
+            if (s->calls.size() < 4096) s->calls.push_back(s->prev_flags);
+        } else if ((s->prev_op == 0x60 || s->prev_op == 0x6B) && !s->calls.empty()) {
+            ret_changed = (key & 0x7000000u) != s->calls.back();
+            s->calls.pop_back();
+        }
+        if (off >= 0 && (dyn || ret_changed || pc == s->nmi || pc == s->irq)) s->entries.insert(key);
+        s->prev_flags = key & 0x7000000u;
+        s->prev_op = off >= 0 ? (*s->rom)[size_t(off)] : 0xEA;
+    }
+};
+
+struct FrameHash {
+    uint64_t video = 0, audio = 0, wram = 0, vram = 0;
+    bool operator==(const FrameHash& o) const {
+        return video == o.video && audio == o.audio && wram == o.wram && vram == o.vram;
+    }
+};
+
+uint64_t fnv(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
+    const auto* b = static_cast<const uint8_t*>(p);
+    for (size_t i = 0; i < n; ++i) {
+        h ^= b[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+FrameHash hash_frame(smbg::ClassicCore& core) {
+    FrameHash f;
+    f.video = hash_video(core.video());
+    f.audio = fnv(core.audio().data(), core.audio().size() * sizeof(float));
+    size_t n = 0;
+    const uint8_t* w = core.system_ram(&n);
+    f.wram = fnv(w, n);
+    if (void* v = retro_get_memory_data(RETRO_MEMORY_VIDEO_RAM)) f.vram = fnv(v, retro_get_memory_size(RETRO_MEMORY_VIDEO_RAM));
+    return f;
+}
+
+std::string flags_name(uint32_t key) {
+    if (key >> 26 & 1) return "e";
+    return std::string("m") + ((key >> 25 & 1) ? "8" : "16") + "x" + ((key >> 24 & 1) ? "8" : "16");
+}
+
+}  // namespace smw_verify
+
+int cmd_verify_smw(int argc, char** argv) {
+    using namespace smw_verify;
+    int frames = 3600;
+    std::string press_spec, movie_path, add_entries;
+    std::vector<fs::path> dirs;
+    bool reference_only = false, self_check = false, diff = false, strict = false;
+    std::string save_movie;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--frames" && next) frames = std::atoi(argv[++i]);
+        else if (a == "--press" && next) press_spec = argv[++i];
+        else if (a == "--movie" && next) movie_path = argv[++i];
+        else if (a == "--add-entries" && next) add_entries = argv[++i];
+        else if (a == "--reference-only") reference_only = true;
+        else if (a == "--self-check") self_check = true;  // compare bsnes against itself
+        else if (a == "--diff") diff = true;  // find the first instruction where the runs part ways
+        else if (a == "--strict") strict = true;  // also fail on any interpreter fallback
+        else if (a == "--save-movie" && next) save_movie = argv[++i];
+        else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
+        else {
+            std::fprintf(stderr, "verify-smw: unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+    if (dirs.empty()) dirs = smbg::default_search_dirs(fs::current_path(), fs::current_path());
+    const smbg::RomSet roms = smbg::import_roms(dirs);
+    const smbg::LoadedRom* rom = roms.get(smbg::GameId::SMW);
+    if (!rom) {
+        std::fprintf(stderr, "verify-smw: Super Mario World ROM not found (skipped)\n");
+        return 77;
+    }
+
+    // Input: a movie (Classic Mode recordings) or a press spec.
+    std::vector<smbg::MovieFrame> input;
+    if (!movie_path.empty()) {
+        smbg::Movie mv;
+        std::string err;
+        if (!mv.load(movie_path, &err)) {
+            std::fprintf(stderr, "verify-smw: %s\n", err.c_str());
+            return 2;
+        }
+        input = mv.frames;
+        if (frames <= 0 || size_t(frames) > input.size()) frames = int(input.size());
+    } else {
+        std::vector<Press> presses;
+        if (!press_spec.empty() && !parse_presses(press_spec, presses, true)) {
+            std::fprintf(stderr, "verify-smw: bad --press spec\n");
+            return 2;
+        }
+        input.resize(size_t(frames));
+        for (int f = 0; f < frames; ++f)
+            for (const auto& p : presses)
+                if (f >= p.start && f < p.start + p.length) input[size_t(f)].buttons |= p.button;
+    }
+    input.resize(size_t(frames));
+    if (!save_movie.empty()) {
+        smbg::Movie mv;
+        mv.game_key = "smw";
+        mv.frames = input;
+        if (mv.save(save_movie)) std::printf("verify-smw: wrote %zu-frame movie to %s\n", input.size(), save_movie.c_str());
+    }
+    const fs::path save_dir = fs::temp_directory_path() / "smbg-verify-saves";
+    std::error_code ec;
+    fs::remove_all(save_dir, ec);  // both runs start without a battery save
+
+    auto run = [&](bool recompiled, std::vector<FrameHash>* out, const std::vector<FrameHash>* expect,
+                   int* mismatch_frame) -> bool {
+        fs::remove_all(save_dir, ec);
+        std::string err;
+        auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir, recompiled, &err);
+        if (!core) {
+            std::fprintf(stderr, "verify-smw: %s\n", err.c_str());
+            return false;
+        }
+        core->power();
+        for (int f = 0; f < frames; ++f) {
+            if (input[size_t(f)].flags & smbg::MovieFrame::kReset) core->reset();
+            core->set_buttons(input[size_t(f)].buttons);
+            core->run_frame();
+            const FrameHash h = hash_frame(*core);
+            core->audio().clear();
+            if (out) out->push_back(h);
+            if (expect && !(h == (*expect)[size_t(f)])) {
+                const FrameHash& e = (*expect)[size_t(f)];
+                std::printf("verify-smw: MISMATCH at frame %d:%s%s%s%s\n", f, h.video != e.video ? " picture" : "",
+                            h.audio != e.audio ? " audio" : "", h.wram != e.wram ? " work-RAM" : "",
+                            h.vram != e.vram ? " video-RAM" : "");
+                *mismatch_frame = f;
+                return true;
+            }
+        }
+        return true;
+    };
+
+    // Pass 1: bsnes's own CPU, collecting dynamic entry points along the way.
+    Collector col;
+    col.rom = &rom->data;
+    std::vector<uint32_t> ref_stream, rc_stream;
+    if (diff) col.stream = &ref_stream;
+    auto rd16 = [&](uint32_t a) { return uint32_t(rom->data[a & 0x7FFF] | rom->data[(a + 1) & 0x7FFF] << 8); };
+    col.nmi = rd16(0xFFEA);
+    col.irq = rd16(0xFFEE);
+    smbg::rt816::set_reference_tracer(&Collector::cb, &col);
+    std::vector<FrameHash> ref;
+    const bool ok_ref = run(false, &ref, nullptr, nullptr);
+    smbg::rt816::set_reference_tracer(nullptr, nullptr);
+    if (!ok_ref) return 2;
+    std::printf("verify-smw: reference: %d frames, %llu instructions, %zu dynamic entry points\n", frames,
+                (unsigned long long)col.instructions, col.entries.size());
+
+    std::set<uint32_t> found = col.entries;
+    int mismatch = -1;
+    bool compared = false;
+    if (!reference_only && (self_check || smbg::has_recompilation(smbg::GameId::SMW))) {
+        smbg::rt816::clear_stats();
+        smbg::rt816::set_tracing(true, diff ? &rc_stream : nullptr);
+        if (!run(!self_check, nullptr, &ref, &mismatch)) return 2;
+        smbg::rt816::set_tracing(false);
+        if (diff) {
+            size_t i = 0;
+            const size_t n = std::min(ref_stream.size(), rc_stream.size());
+            while (i < n && ref_stream[i] == rc_stream[i]) ++i;
+            std::printf("verify-smw: instruction streams: %zu reference, %zu recompiled; first difference at #%zu\n",
+                        ref_stream.size(), rc_stream.size(), i);
+            // Pairs: address, beam position (scanline:dot) when the instruction started.
+            i &= ~size_t(1);
+            const size_t lo = i > 24 ? i - 24 : 0;
+            for (const auto* sv : {&ref_stream, &rc_stream}) {
+                std::printf(sv == &ref_stream ? "  reference :" : "  recompiled:");
+                for (size_t j = lo; j + 1 < std::min(i + 8, sv->size()); j += 2)
+                    std::printf(j == i ? " [%06X@%u:%u]" : " %06X@%u:%u", (*sv)[j], (*sv)[j + 1] >> 16, (*sv)[j + 1] & 0xFFFF);
+                std::printf("\n");
+            }
+        }
+        compared = true;
+        const auto& miss = smbg::rt816::missing_entries();
+        std::printf("verify-smw: recompiled: %s; %llu fallbacks to the interpreter, %llu runs of code in RAM "
+                    "(interpreted on purpose), %zu distinct entry points missing\n",
+                    mismatch < 0 ? "IDENTICAL every frame (picture, audio, work RAM, video RAM)" : "differs",
+                    (unsigned long long)smbg::rt816::fallbacks(), (unsigned long long)smbg::rt816::ram_runs(),
+                    miss.size());
+        for (size_t i = 0; i < miss.size() && i < 12; ++i)
+            std::printf("  missing: %06X %s%s\n", miss[i] & 0xFFFFFF, flags_name(miss[i]).c_str(),
+                        lorom_offset(miss[i] & 0xFFFFFF, rom->data.size()) < 0 ? " (not in ROM: code in RAM)" : "");
+        for (uint32_t k : miss)
+            if (lorom_offset(k & 0xFFFFFF, rom->data.size()) >= 0) found.insert(k);
+        if (mismatch >= 0) {
+            std::printf("  last recompiled instructions before the end of that frame:\n   ");
+            const auto t = smbg::rt816::last_trace();
+            for (size_t i = t.size() - 24; i < t.size(); ++i) std::printf(" %06X", t[i] & 0xFFFFFF);
+            std::printf("\n");
+        }
+    } else if (!reference_only) {
+        std::printf("verify-smw: no recompilation built yet (only collecting entry points)\n");
+    }
+
+    if (!add_entries.empty()) {
+        // Merge with what's already there (keep the file sorted and free of duplicates).
+        std::set<std::string> lines;
+        {
+            std::ifstream in(add_entries);
+            std::string l;
+            while (std::getline(in, l))
+                if (l.rfind("entry ", 0) == 0) lines.insert(l);
+        }
+        const size_t before = lines.size();
+        for (uint32_t k : found) {
+            char b[64];
+            std::snprintf(b, sizeof b, "entry %06X %s", k & 0xFFFFFF, flags_name(k).c_str());
+            lines.insert(b);
+        }
+        std::ofstream o(add_entries, std::ios::trunc);
+        o << "# Entry points found by running the game (smbg-tool verify-smw --add-entries).\n"
+             "# One per line: entry <addr> <flags>\n";
+        for (const auto& l : lines) o << l << "\n";
+        std::printf("verify-smw: %s: %zu entry points (%zu new)\n", add_entries.c_str(), lines.size(),
+                    lines.size() - before);
+    }
+    if (!compared) return (reference_only || !add_entries.empty()) ? 0 : 77;
+    if (mismatch >= 0) return 1;
+    if (strict && smbg::rt816::fallbacks() > 0) {
+        std::printf("verify-smw: FAIL (--strict): code ran on the interpreter\n");
+        return 1;
+    }
+    return 0;
+}
+
 int cmd_bench_vault(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string which = argv[2];
@@ -863,5 +1138,6 @@ int main(int argc, char** argv) {
     if (cmd == "test-rom") return cmd_test_rom(argc, argv);
     if (cmd == "run") return cmd_run(argc, argv);
     if (cmd == "bench-vault") return cmd_bench_vault(argc, argv);
+    if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
     return usage();
 }

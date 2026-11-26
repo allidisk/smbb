@@ -1,0 +1,475 @@
+# Super Mario Origins — Project Plan
+
+> A "Sonic Origins"-style collection of the five classic 2D Mario games, built as **static recompilations** of the original ROMs and packaged into one Windows executable with Story, Classic, Remix and Freeplay modes.
+>
+> Working title only — see Open Questions.
+
+---
+
+## 0. TL;DR
+
+- **One host app** (C++20, SDL3) holds the menus, save data, settings, cutscenes and mode logic.
+- **Five game modules**, each a static recompilation of the 6502 (NES) or 65816 (SNES) machine code into C, linked against a small hardware runtime (PPU/APU/mapper for NES; PPU/DMA/SPC700 for SNES).
+- **Classic Mode** runs a real cycle-accurate emulator core, not the recomp. This is the only way to keep *every* glitch: arbitrary code execution, wrong warps, credits warps, and so on (reasons in §4.3).
+- **Story Mode** runs the recomps with enhancements layered on top: widescreen, high refresh rate, QoL. The five games are joined by sprite-based, dialogue-free cutscenes.
+- **No ROM data ships in the executable.** On first launch the app asks for the user's ROMs, checks their hashes, and pulls all code and graphics from them at runtime.
+- **11 milestones**, each ending at a **🛑 STOP** for you to test.
+
+---
+
+## 1. What's in `ROMs/`
+
+| # | Game | File (inside zip) | Platform / Mapper | Size | SHA-1 (headerless file as extracted) |
+|---|------|------|------|------|------|
+| 1 | Super Mario Bros. | `Super Mario Bros. (World).nes` | NES / NROM (0) | 40,976 | `33d23c2f2cfa4c9efec87f7bc1321ce3ce6c89bd` |
+| 2 | The Lost Levels **(target)** | `Super Mario Bros. 2 (Japan) (En).fds` | Famicom Disk System, 1 side, no fwNES header | 65,500 | `20e50128742162ee47561db9e82b2836399c880c` |
+| — | The Lost Levels (bootleg, not used) | `(1986) Super Mario Bros. 2; The Lost Levels (Japan).nes` | NES / Mapper 40 | 73,744 | `06322468e0986eb3e1a44fb0a6f23f6838a7ab2c` |
+| 3 | Super Mario Bros. 2 (USA) Rev 1 | `Super Mario Bros. 2 (USA) (Rev 1).nes` | NES / MMC3 (4) | 262,160 | `0dde824764daba70217e6167d01f202fb1666cb0` |
+| 4 | Super Mario Bros. 3 (USA) Rev 1 | `Super Mario Bros. 3 (USA) (Rev 1).nes` | NES / MMC3 (4) | 393,232 | `a25d2dcbf6ec3634a84318bfe2cfe28d5331d815` |
+| 5 | Super Mario World (USA) | `Super Mario World (USA).sfc` | SNES / LoROM, no copier header | 524,288 | `6b47bb75d16514b6a476aa0c73a683a2a4c18765` |
+
+(The hashes cover the whole file, iNES header included. The real verifier will hash PRG/CHR without the header so that re-headered dumps also pass.)
+
+### ✅ The Lost Levels: decided, FDS original
+
+The FDS disk is the target for both Classic and the recomp. The Mapper 40 bootleg stays in `ROMs/` but the importer ignores it. If the FDS dump is missing, the importer says so; it does not fall back to the bootleg.
+
+Contents of the disk (read from the file):
+
+| # | File | Load address | Size | What it is |
+|---|------|------|------|------|
+| 0 | `KYODAKU-` | $2800 (nametable) | 224 | Nintendo license screen |
+| 1 | `SM2CHAR1` | CHR $0000 | 8,192 | Graphics |
+| 2 | `SM2CHAR2` | CHR $0760 | 64 | Graphics patch |
+| 3 | `SM2MAIN` | $6000 | 32,768 | Main program (Worlds 1–4) |
+| 4 | `SM2DATA2` | $C470 | 3,631 | Worlds 5–8 data and code overlay |
+| 5 | `SM2DATA3` | $C5D0 | 3,279 | Ending / World 9 overlay |
+| 6 | `SM2DATA4` | $C2B4 | 3,916 | Worlds A–D overlay |
+| 7 | `SM2SAVE` | $D29F | 1 | Save byte (the "games beaten" star counter) |
+
+What this means:
+- **The recomp compiles each overlay separately at its load address.** Files 4–6 all load into the same $C2B4–$D1FF window, so the runtime tracks which overlay is loaded and calls the matching compiled code.
+- **The FDS BIOS has to exist in some form.** Disk games call routines in the Famicom's BIOS (`disksys.rom`) to load files and handle the disk side.
+  - **Recomp: high-level emulation (HLE).** The runtime implements those BIOS calls itself ("load SM2DATA2" copies those bytes into RAM). No disk delays and no BIOS file needed.
+  - **Classic Mode: the real BIOS.** Your `disksys.rom` is provided: 8,192 bytes, SHA-1 `57fe1bdee955bb48d357e463ccbf129496930b62`, which matches the known-good dump, with reset vector $EE24 / NMI $E18B / IRQ $E1C7. Classic gets the real boot screen, license screen and disk-load pauses. The HLE BIOS stays as a fallback in case the file goes missing.
+  - The importer looks for `disksys.rom` in `ROMs/` and in the project root, where it is now.
+- **Saving:** writes to `SM2SAVE` go to a save file next to the app's other saves. The ROM is never written to.
+
+### Title screen: "SUPER MARIO BROS. 2", twice
+
+You raised this. Both the FDS disk and SMB2 USA display "SUPER MARIO BROS. 2" on their title screens. The plan:
+
+- **Menus and Freeplay label it "The Lost Levels" everywhere.**
+- **Story, Remix and Freeplay patch the title screen.** In SMB1 and the Lost Levels, the title logo is a block of background tiles that the game writes to the nametable from a data table in the program. The patch layer replaces that table with tiles that read **"THE LOST LEVELS"**, built from the game's own font and logo tiles, so it looks native. Story Mode skips most title screens anyway, but the logo shows during the C1 cutscene transition, so it matters there.
+- **Classic Mode always shows the original "SUPER MARIO BROS. 2" logo.** No option (decided).
+
+---
+
+## 2. Prior art (we stand on a lot of shoulders)
+
+| Game | Disassembly / RE work | Existing C port / recomp |
+|---|---|---|
+| SMB1 | doppelganger's fully commented disassembly (`smbdis.asm`), 6502disassembly.com | MitchellSternke/SuperMarioBros-C (6502 → C++ translation), nathsou/smb (static recomp to C), nukep/smb-vanilla-port (SMB1 + Lost Levels decompilation), andrewrk/jamulator (LLVM recomp) |
+| Lost Levels | doppelganger's SMB2J disassembly (FDS) | nukep/smb-vanilla-port |
+| SMB2 USA | Xkeeper0/smb2 "Discombobulated" (byte-perfect rebuild), pepperpow/smb2 | — |
+| SMB3 | captainsouthbird/smb3 (byte-perfect, US PRG1 target) | — |
+| SMW | SMWCentral's full RAM/ROM maps and disassemblies | **snesrev/smw**: full C reimplementation, checked against an emulator every frame |
+| Generic | — | mstan's **nesrecomp** framework (6502 → C at build time plus a PPU/APU/mapper runner) and **snesrecomp** (65816 → C) |
+
+**Important ROM revision mismatches:**
+- Southbird's SMB3 disassembly targets **PRG1**, and we have **Rev 1 = PRG1**. ✅
+- Xkeeper's SMB2 builds the US release. We need to confirm it's **Rev 1 (PRG1)**, or diff it against our ROM.
+- snesrev/smw targets the USA SMW ROM. ✅
+
+**How we use prior art:** the disassemblies are *annotation sources* for our own recompiler. They tell us where the code is, where the data is, where the jump tables are, and what the RAM addresses mean. We do **not** copy the projects. We'll check every license before borrowing code (snesrev and some others are MIT; some disassemblies have no license). Our recompiler produces the C code, so each module comes out of one consistent pipeline.
+
+---
+
+## 3. Architecture
+
+```
+SuperMarioOrigins.exe
+├── Host (C++20, SDL3)
+│   ├── Boot / ROM import & SHA verification
+│   ├── Menus, settings, saves, achievements/medals
+│   ├── Renderer: native-res framebuffer → scaler/shaders → window (Vulkan/D3D11/GL via SDL_GPU)
+│   ├── Audio mixer (game audio + menu/cutscene audio)
+│   ├── Input (keyboard, XInput/SDL gamepads, rebinding)
+│   ├── Mode controllers: Story / Classic / Remix / Freeplay
+│   └── Cutscene engine (timeline scripts + sprite rips from ROM)
+│
+├── Game modules (one per game, same interface)
+│   ├── smb1_recomp   ─┐
+│   ├── smb2j_recomp   │  Generated C from our recompiler
+│   ├── smb2u_recomp   │  + hand-written "patch layer" (enhancements, remix hooks)
+│   ├── smb3_recomp    │
+│   └── smw_recomp    ─┘
+│
+├── Runtimes
+│   ├── nes_rt: 2A03 CPU state, PPU (scanline renderer + widescreen extension),
+│   │           APU, mappers 0/4, FDS (RAM adapter + HLE BIOS + FDS audio channel)
+│   └── snes_rt: PPU (Mode 1/7, widescreen), DMA/HDMA, SPC700 + DSP (emulated, see below)
+│
+└── Classic cores (true emulation)
+    ├── NES core (cycle-accurate)
+    └── SNES core (cycle-accurate enough for SMW glitches)
+```
+
+### 3.1 Common game-module interface
+
+```c
+struct GameModule {
+  const char* id;                    // "smb1", "smb3", ...
+  bool  (*load)(const RomImage*);    // verify + map ROM
+  void  (*reset)(GameState*);
+  void  (*run_frame)(GameState*, const InputFrame*);   // one 60 Hz logic tick
+  void  (*render)(GameState*, RenderTarget*, RenderOpts*); // native or widescreen
+  void  (*audio)(GameState*, int16_t* out, int frames);
+  // Hooks used by Story/Remix/Freeplay:
+  void  (*enter_level)(GameState*, LevelId, const PlayerLoadout*);
+  EventMask (*poll_events)(GameState*);  // level clear, death, game beaten, boss defeated…
+  size_t (*save_state)(GameState*, void*); bool (*load_state)(GameState*, const void*, size_t);
+};
+```
+
+Story, Remix and Freeplay only talk to games through this interface plus a small per-game "RAM schema" (named addresses such as `player_x` and `powerup_state`).
+
+---
+
+## 4. The recompilers
+
+### 4.1 Why static recompilation is hard (and how we handle it)
+
+| Problem | Solution |
+|---|---|
+| **Code vs. data**: ROMs mix the two freely | Seed from the disassemblies' labels, plus recursive-descent tracing from the reset/NMI/IRQ vectors, plus a **runtime coverage pass**: run the game in our own emulator, log every PC that executes, and feed it back to the tracer. |
+| **Indirect jumps**: `JMP (addr)`, RTS-tricks (push address, then `RTS`), SMB1's `JumpEngine` table dispatch | Recognize known patterns (JumpEngine, RTS-dispatch) and pull targets from the tables. Unknown targets drop to a **fallback interpreter** that logs the address so we can add it. Each game ships with **zero fallbacks hit** during the full test suite. |
+| **Bank switching** (MMC3) | Recompile per (bank, address) pair. Calls into switchable windows dispatch on the current bank register. Generated function names: `f_b0C_A123`. |
+| **Code in RAM** (FDS overlays, rare self-modifying code) | FDS: recompile each disk file at its load address, and dispatch on which overlay is loaded (`f_SM2DATA2_C470`). BIOS calls go to HLE. Any other RAM execution goes to the interpreter and gets flagged. |
+| **Timing-dependent tricks**: sprite-0 hit, mid-frame scroll splits, MMC3 IRQ status bars | The runtime PPU tracks a CPU cycle count. The generated code adds instruction cycle costs per basic block, so PPU events (sprite 0, IRQ) fire at the right scanline. |
+| **SNES 65816 M/X flags** (8/16-bit registers) | Track flag state per basic block during tracing. Emit specialized code per flag combination, and split blocks wherever the state is ambiguous. |
+| **SPC700 audio** (SMW) | Not recompiled. The sound CPU runs as an **emulated SPC700 + DSP** inside `snes_rt`. It's isolated, cheap, and has to be bit-exact for the music to sound right. |
+
+### 4.2 Recompiler tool
+
+- Written in **C++20**, in this repo (`tools/recomp6502`, `tools/recomp65816`). It shares the CPU decode tables with the runtime.
+- Input: ROM, a per-game **TOML config** (entry points, jump tables, data ranges, bank layout, function names imported from the disassemblies), and coverage logs.
+- Output: `generated/<game>/*.c`, one file per bank. It builds as part of CMake **on your machine, from your ROM**, so no generated code containing Nintendo code is ever committed or shipped.
+- **Verification harness (the snesrev approach):** a `--verify` build runs the recomp and a reference emulator side by side, feeds both the same input each frame, and compares all of RAM, PPU state and VRAM. The first mismatch prints the frame, address and recent call trace. This is how we know each recomp is exact.
+- **Input-movie tests:** we replay TAS-style input files (user-recorded or written by us) through the verifier as CI-style regression tests. Each game gets a full-completion movie.
+
+### 4.3 Why Classic Mode uses real emulation
+
+A recomp that passes lockstep verification on normal play is exact *for code we traced*. But some famous glitches execute data as code or jump into the middle of instructions:
+- SMB1: Minus World is fine (pure logic). The "glitch worlds" and arbitrary code execution are not.
+- SMB3: wrong warp and the Lost Levels-style credits warp through ACE.
+- SMW: credits warp, arbitrary code execution through Yoshi / item swap, the "Null Sprite" glitches.
+
+Those can't exist in a recompiled binary. **Classic Mode therefore uses true emulator cores** (NES + SNES), which are guaranteed faithful. Classic Mode also gets the real hardware's sprite flicker, slowdown and lag frames.
+
+Options for the cores:
+1. **Write our own** (NES: a few weeks; SNES: much more, though SMW only needs a subset of the hardware).
+2. **Embed an existing accurate core.** Mesen2 (GPL-3) and bsnes (GPL-3) are the gold standards. This makes the whole executable GPL, which is fine for a personal or open-source project.
+3. Hybrid: our own NES core (which we need anyway for coverage and verification) plus an embedded SNES core.
+
+**✅ Decided: option 3.** Our own NES core, plus an embedded GPL SNES core for SMW. The project is GPL-3 as a result. We pick between bsnes and Mesen2's SNES core at M2, based on which embeds more cleanly.
+
+---
+
+## 5. Modes
+
+### 5.1 Story Mode
+
+**Flow:** Opening cutscene → SMB1 → cutscene → Lost Levels (Worlds 1–8) → cutscene → SMB2 → cutscene → SMB3 → cutscene → SMW (beat Bowser) → finale cutscene → collection credits. Optional bonus content: Lost Levels World 9 and A–D, and the SMW 96-exit epilogue.
+
+- Each game starts at its real start. It ends when we detect that game's final event (e.g. SMB1's Peach rescue at 8-4). The game's own ending plays, then our cutscene.
+- Autosave at every level or map node. Story progress is saved separately from Classic.
+
+**Lives (decided): toggle, infinite by default.**
+- **Infinite (default):** no lives counter and no game overs. A death restarts you the way that game normally does after losing a life.
+- **Every 1-Up item becomes coins while infinite lives are on**, since a 1-Up would be useless:
+  - A 1-Up Mushroom coming out of a block becomes a **multi-coin block** (in SMB1, Lost Levels and SMB3, which already have multi-coin blocks).
+  - Other 1-Up sources become coins where there's no block to swap: SMB2's 1-Up mushrooms in Subspace and in grass, SMB3's Toad House and roulette 1-Ups, SMW's 1-Up mushrooms, 3-Up moons and Yoshi-coin bonus. Each is mapped to a coin payout in that game's own style. Exact mapping per game is decided at M6.
+  - The 100-coin 1-Up is skipped while infinite lives are on.
+- **Original:** each game's own lives and game-over rules, with its normal 1-Ups.
+
+**Power-up carry-over (decided): optional toggle, off by default.** When on, the power-up you finish a game with maps into the next game's closest equivalent (Fire → Fire, Raccoon → Cape, ...). The mapping table is written at M8.
+
+**Story Mode level select (new).** Once you've reached a level in Story, you can revisit it from a level select. This is also where the bonus content lives:
+- **Lost Levels:** normal Story goes from World 8 straight to the SMB2 cutscene. Once 8-4 is beaten, a **"World 9"** entry appears in the level select. Beating World 9 unlocks World A, beating A unlocks B, then C and D, the same way any other world unlocks. This replaces the original "beat the game 8 times without warping" requirement, in Story Mode only.
+- **SMW:** Story's finale plays after Bowser. Clearing all 96 exits unlocks the **bonus epilogue cutscene (C6)**.
+
+**Enhancements (Story Mode only):**
+
+| Feature | How |
+|---|---|
+| **Widescreen: 16:9 and 16:10, ultrawide locked to 16:10** | **Decided:** 16:9 screens get 16:9 and 16:10 screens get 16:10. **Anything wider (21:9, 32:9 ultrawide) is locked to 16:10 with black bars on the sides. Never stretched, never wider.** The same rule covers windowed mode at odd window shapes. Screens narrower than 16:10 (4:3) letterbox. Native height stays (240/224). Width is extended: 16:10 at 240 lines = **384 px** and 16:9 = **427 px** for NES. SNES at 224 lines: 358 / 398 px. Patches are written and tested against the widest case (16:9). The runtime PPU renders extra columns from the nametable/tilemap data. That alone isn't enough, because each game only decodes level data and spawns enemies just past the 256-px edge. Per-game **patch layer** fixes: (1) decode level columns further ahead and behind, (2) shift the spawn/despawn boundaries outward so enemies don't pop in on screen, (3) lock camera behavior where the level ends (SMB1 flagpole, castle walls, SMB3 auto-scrollers), (4) the HUD stays centered or pinned to the edges. SNES SMW has the most community groundwork (Vitor Vilela's wide-snes found most of the issues). |
+| **120 / 144 / 240 Hz+** | Game logic stays at a **fixed 60.0988 Hz (NES) / 60.0988 Hz (SNES)** tick, so physics and timing stay identical. Rendering is **interpolated**: each tick we record every sprite's and scroll layer's position, and at render time we draw the in-between state. The hard part is telling "moved" from "teleported/respawned/changed animation". We pair OAM entries frame to frame by object slot (from each game's object tables, not raw OAM), and snap when the delta exceeds a threshold. Sub-pixel positions come from the games' own sub-pixel RAM where they exist. Unlimited FPS with VRR support. |
+| **No sprite flicker / no 8-sprites-per-line limit** | Runtime PPU option. |
+| **No slowdown** (optional) | The recomp runs as fast as the logic allows. SNES SMW slowdown can be turned off. |
+| **Rewind, quick save/load** | The module's save state, plus a ring buffer. |
+| **Rebinding + modern controller layout** | Run button, plus "hold to run" toggle. |
+| **Audio** | Original sound through the emulated APU/SPC, with optional stereo panning for NES (Origins-style) and an optional higher-quality resampler. Separate music and sound-effect volume sliders. |
+| **Music and sound effects play independently (on by default)** | On the real hardware, a sound effect *takes over* one of the music's channels: Mario's jump in SMB1 cuts out a music voice, and SMW's sound effects steal music voices. The fix runs music and effects on **separate virtual sound chips** and mixes them, so neither can interrupt the other. **NES (all four):** each game's sound engine runs **twice per frame** with two separate copies of its sound RAM, one fed only music requests and one fed only sound-effect requests. Each copy writes to its own emulated APU (plus the FDS sound channel for the Lost Levels). The music copy gets a small patch so it never sees an "effect is using this channel" flag, which is what normally makes it go silent. Sound RAM ranges, request queues and those flags come from the disassemblies. **SNES (SMW):** two SPC700 + DSP instances. The game talks to the sound chip through four ports, and SMW uses one port for music and the others for effects, so the music instance only gets music-port writes and the effects instance only gets effect-port writes. Where a game uses silence on purpose (SMB1's pause, SMB3's P-switch and star themes taking over the music), the music copy still follows those commands, so only *accidental* channel stealing goes away. Applies in Story, Remix and Freeplay. Classic stays original. |
+| **Original vs. "All-Stars-style" display options** | CRT/sharp-pixel shaders, integer scaling, borders for 4:3 mode. |
+| **Per-game fixes (optional toggles)** | E.g. SMB2's "hold B to pluck faster". |
+
+### 5.2 Classic Mode
+
+- Choose a game and play it in the emulator core, exactly as the cartridge plays. 4:3, original timing (60.0988 Hz with proper frame pacing), flicker, lag, glitches.
+- Allowed extras (all off by default): save states, rewind, shaders, rebinding.
+- Lost Levels runs from the FDS disk with the real BIOS and its original title logo. Disk-load pauses are kept by default and can be skipped.
+
+### 5.3 Remix Mode
+
+**✅ All four pillars are in:** crossover power-ups, missions and challenges, remixed levels, and character select (character select is part of Pillar A below).
+
+**Pillar A — Crossover power-ups.** Give a player in any game any power-up from any game, implemented in the patch layer:
+
+| Power-up | Source | Behaviour to port |
+|---|---|---|
+| Fire Flower | SMB1/3/SMW | Already in 4 of 5 (SMB2 needs it) |
+| Super Leaf / Raccoon | SMB3 | Tail swipe, flight meter, slow fall |
+| Tanooki Suit | SMB3 | Raccoon + statue |
+| Frog / Hammer Suit | SMB3 | Swim physics / hammer throw |
+| Cape | SMW | Spin attack, flight, glide |
+| Yoshi | SMW | Mount, tongue, flutter |
+| Pluck & throw | SMB2 | Pick up vegetables, enemies and blocks |
+| Character select | SMB2 | Play any game as Mario / Luigi / Toad / Peach with their SMB2 physics (Peach float, Toad speed, Luigi jump) |
+| Poison Mushroom | Lost Levels | Remix hazard |
+| Super Star | all | — |
+
+Each one needs a sprite set in each target game's art style. Some combinations, like Cape physics in SMB1, are real per-game engineering, so we start with the 3–4 most fun ones and grow the list.
+
+**Remix sprites: placeholders now, your art later.**
+- While a power-up is being built it uses **placeholder sprites**: plain colored boxes with a 2-letter code ("CP" = cape, "LF" = leaf, ...) and the right frame size and animation count, so the gameplay can be tested before any art exists.
+- All Remix art lives in **`assets/remix/<target-game>/<powerup>/`**, e.g. `assets/remix/smb1/cape/`. Each folder holds:
+  - `sheet.png`: the sprite sheet (frames in a grid, index or RGBA PNG).
+  - `sheet.json`: frame size, frame list per animation (`idle`, `walk`, `run`, `jump`, `fly`, `spin`, ...), hitbox and origin. Generated alongside the placeholder, so you only redraw the PNG.
+  - `README.md`: every frame the code expects, with notes on what each one is for.
+- **Palette rules per target game** so your art looks native: NES targets are checked against each game's 3-colors-plus-transparent-per-8×8 rule and the NES master palette. The loader warns, but still loads, if a sheet breaks the rule. SNES/SMW targets get 15 colors plus transparent per palette row.
+- **Hot reload:** save the PNG and the running game picks it up, no rebuild.
+- `tools/remix-sprites` regenerates any missing placeholder sheets, and writes a status list of which sprites are still placeholders and which are your art.
+- This is your original art, so unlike ROM data it can be committed and shipped.
+
+**Pillar B — Missions / Challenges** (Sonic Origins' "Missions"). Around 10 per game, e.g.:
+- "Clear 1-1 without jumping on anything."
+- "Collect 100 coins in 4-1 before the flag."
+- "Beat SMB2's Mouser using only Toad."
+- "Clear SMB3's World 1 airship with the P-Wing taken away."
+- "SMW: reach the goal in Donut Plains 1 riding the same Yoshi."
+Each one has a medal tier (bronze/silver/gold by time or score).
+
+**Pillar C — Remixed levels:**
+- **Mirror Mode** (flip levels horizontally, mostly a rendering and level-data transform).
+- **Crossover Levels**: SMB1 levels rebuilt in SMB3's engine and vice versa, through level-format converters. Start with SMB1 ↔ Lost Levels, which is easy because both use the same format. SMB1 → SMB3 is a large but very cool stretch goal.
+- **Randomizer** (level order, enemies, power-ups, with seeds).
+- **Boss Rush** across all five games.
+
+**Pillar D — Meta:**
+- **Coin/medal economy**: earn coins in all modes and spend them in a **Museum** (sound test fed from the ROMs' music engines, sprite viewer, level map viewer). Like Sonic Origins' Museum, but everything comes from the ROM. No outside art.
+- Speedrun timer with splits, plus ghost racing in Freeplay.
+
+### 5.4 Freeplay Mode
+
+- A grid of every level from all 5 games: SMB1 32 levels, Lost Levels 52 (with A–D), SMB2 20, SMB3's world maps plus each level, and SMW's 96 exits (by level, with secret exits tracked).
+- Options per level: starting power-up (only that game's own power-ups unless Remix is unlocked), character (SMB2), Story enhancements on/off, Classic accurate mode on/off.
+- Implementation: each module's `enter_level()` writes that game's RAM the way the level-load routine expects (world/level/area IDs, player state) and then jumps into its level-init routine. We find those routines in the disassemblies.
+- **Unlocking (decided): unlock by playing.** A level opens in Freeplay once you've reached it in Story or Classic. Lost Levels World 9 and A–D open as you unlock them in Story or reach them in Classic.
+  - Classic needs some way to tell which level you're on: the host reads each game's world/level RAM while the emulator runs.
+  - SMW secret-exit levels unlock when you've found the route there.
+  - A debug "unlock all" setting exists for development and testing.
+- Best times and medals per level.
+
+---
+
+## 6. Cutscenes
+
+### 6.1 Engine
+
+- **Data-driven timelines** (`cutscenes/*.json`): actors, sprite sets, paths, tweens, camera, palette effects, music cues, transitions.
+- **Assets come only from your ROMs at runtime.** An extractor (built per game) decodes CHR tiles, palettes and metasprite definitions using each game's own sprite-assembly tables. Every Mario, Toad, Bowser, Wart and Yoshi on screen is the game's real sprite data, put together at load time. Background scenery is also assembled from ROM tile and metatile data.
+- **Music:** each cutscene uses an existing track from the game it belongs to, played by that game's own sound engine (e.g. SMB1's castle theme, SMB3's world map). No new copyrighted music.
+- Rendered at native resolution, and widescreen-aware.
+- Skippable, and re-watchable from the Museum.
+
+### 6.2 Storyboards (approved; C6 epilogue added)
+
+Rule from the brief: **no dialogue, no text**. Story beats are carried by pantomime, emotes (the "!" / heart / Zzz bubbles that exist in the ROMs' tile sets, or simple drawn emotes) and staging.
+
+**C0 — Opening (SMB1 style)**
+1. Calm Mushroom Kingdom: castle, hills, Toads walking, Peach waving from the balcony.
+2. The sky darkens (palette fade to the castle palette). Koopa Troopas and Goombas march in from the right.
+3. Bowser arrives in a Koopa Clown Car-style entrance. ⚠️ That's SMB3/SMW-only, so here he just stomps in from the right, breathing fire.
+4. Toads flee. Bowser waves, and Toads turn into **brick and ? blocks** (SMB1's actual backstory).
+5. Bowser grabs Peach and walks off right. Bowser's castle appears in the distance.
+6. Mario runs in from the left, sees the empty balcony, does a determined jump, runs off right. → **Hard cut to 1-1**.
+
+**C1 — SMB1 → Lost Levels (same engine, "it's not over")**
+1. After 8-4, Peach and Mario stand in the castle. Peach gives Mario a mushroom. ⚠️ **It's purple** (the Poison Mushroom, a Lost Levels tile).
+2. Mario looks at it, then out the window. Bowser's silhouette rises again in the distance, with lightning.
+3. Mario drops into a pipe. **Transition:** the frame hard-cuts while he's in the pipe, and when he comes back out, the palette and scenery are the Lost Levels set (darker hills, Lost Levels title font on the ground block). Same sprites, harder world. The joke is that only the palette changed. That's true to these two games, and the poison mushroom bouncing after him into the pipe is the "warning".
+
+**C2 — Lost Levels → SMB2 (the dream)**
+1. After Lost Levels' ending, Mario walks home at night (night palette) and goes to bed. "Zzz" bubble.
+2. The dream: a long staircase leads to a door. Mario (still SMB1/Lost Levels sprite) climbs.
+3. **Transition:** he opens the door, and the door is drawn with SMB2's door tile. He steps through, the screen pans, and he steps out the other side as the **SMB2 sprite**, in Subcon with SMB2's tile set. Luigi, Toad and Peach (SMB2 sprites) appear behind him: party joins.
+4. Subcon's residents are trapped. A shadowy Wart blows bubbles off-screen and the Subcon fairies are caught in jars. Hard cut to SMB2 World 1-1 falling-in intro (SMB2 already begins with a fall from the door. We match that, nice).
+
+**C3 — SMB2 → SMB3 (the curtain)**
+1. Plays after SMB2's own "Mario wakes up" ending. Mario (SMB2 sprite) yawns and walks out of the bedroom.
+2. **Transition:** the screen is framed by **SMB3's stage curtain** (SMB3's opening is literally a stage play). The curtain drops over SMB2 Mario, and when it rises again he's **SMB3 Mario** on the SMB3 stage floor.
+3. Story setup: the 7 kings of the Mushroom World with their wands. The Koopalings swoop in on airships, steal the wands, and the kings turn into animals (dog, spider, etc., as in SMB3). Peach sends Mario and Luigi off. Curtain falls. → SMB3 World 1 map.
+
+**C4 — SMB3 → SMW (the vacation)**
+1. After SMB3's ending, Mario, Luigi and Peach wave goodbye from the castle.
+2. They board a **SMB3 airship** (friendly this time, Mario at the wheel) and fly off.
+3. **Transition:** the airship flies across a big ocean. The camera scrolls, and the art style changes mid-scroll from NES to SNES (SMB3 ocean tiles become SMW's Yoshi's Island overworld water). The ship lands, and they step out as **SMW sprites**.
+4. Peach wanders off to look at a flower. Mario and Luigi turn, and she's gone. Footprints and a shadow suggest Kamek or the Koopalings.
+5. Mario finds a giant spotted egg in a tree. It hatches: **Yoshi**. Yoshi points toward the castle where the other eggs are trapped. Mario hops on. → SMW's Yoshi's House.
+
+**C5 — Finale**
+1. After SMW's ending, all five Marios (one per game's sprite, from NES SMB1 to SNES SMW) appear side by side on a hill, with Luigi, Peach, Toad and Yoshi.
+2. Fireworks. Pan to the sky → collection credits (your name, the project, and tool and library credits, plus a "made from your ROMs" thank-you).
+
+**C6 — Bonus Epilogue (SMW style; unlocked by clearing all 96 exits)**
+1. **Yoshi's Island, morning.** Mario, Luigi and Peach have a picnic outside Yoshi's House. Baby Yoshis in all four colors (red, blue, yellow, green) hop around, and grow into adult Yoshis one by one with a little sparkle.
+2. **Cut to the Valley of Bowser, in ruins.** Bowser's Koopa Clown Car sputters out of the rubble, smoking and dented. He's furious, and the seven Koopalings climb out after him one by one, dazed.
+3. Bowser points angrily into the distance. The Koopalings argue: one shoves another and they all fall over. Bowser facepalms, which reads fine without dialogue. They limp off right in a line, the Clown Car wobbling behind them. *Teases the cycle continuing.*
+4. **Back at the picnic.** Mario spots a green warp pipe that wasn't there before, at the edge of the clearing. He walks up and peers in.
+5. **The look back.** The camera pushes into the pipe and the screen cycles through the art styles in reverse, a few frames each: SMW → SMB3 → SMB2 → Lost Levels → SMB1. It shows the matching Mario sprite each time, like the pipe is a tunnel back through his history.
+6. **Final shot:** the screen settles on the very first frame of SMB1 World 1-1. Little NES Mario stands at the start, with the hill and the first ? block. He turns to face the camera and the image holds. Fade to black, then the "Story Mode: 100%" completion badge.
+- Music: SMW's ending and Yoshi's Island tracks for beats 1–4, the SMB1 overworld intro for the final shot.
+- Unlocks a "Completionist" medal and the C6 entry in the Museum.
+
+---
+
+## 7. Repo layout
+
+```
+Super Mario All-Stars/
+├── PLAN.md
+├── ROMs/                     (gitignored; user supplies)
+├── CMakeLists.txt
+├── host/                     menus, modes, renderer, audio, input, saves
+├── runtime/nes/              CPU state, PPU, APU, mappers, FDS
+├── runtime/snes/             PPU, DMA, SPC700+DSP
+├── tools/recomp6502/         NES recompiler
+├── tools/recomp65816/        SNES recompiler
+├── tools/extract/            sprite/tile/palette/level extractors
+├── games/<id>/config.toml    recomp configs (entry points, tables, names)
+├── games/<id>/patches/       hand-written enhancement & remix code (no Nintendo code)
+├── cutscenes/                timeline JSON
+├── assets/remix/             Remix power-up sprite sheets (placeholders → your art; hot-reloaded)
+├── assets/ui/                original menu/UI art
+├── classic/                  emulator cores
+├── tests/movies/             input movies for verification
+└── generated/                (gitignored) recompiler output, built from your ROM
+```
+
+**Target: Windows only (decided).** We still use SDL3, so a port later wouldn't be a rewrite, but we don't test or build for other platforms.
+
+**Toolchain found on this machine:** git, CMake, Ninja, LLVM-MinGW clang/gcc, Node.js. **No Python and no MSVC.** Plan: C++20 with clang (LLVM-MinGW) plus SDL3, fetched by CMake. All tools in C++ so there are no extra runtimes. (Python would be nice for quick scripts. Optional.)
+
+**Sharing with a friend:** the release folder contains no ROM data. Your friend needs their own ROM files and BIOS dump, which the importer checks the same way.
+
+---
+
+## 8. Milestones (🛑 = stop for your testing)
+
+Rough sizes assume focused sessions. Recompiler and widescreen work are the riskiest, so they come early.
+
+### M0 — Foundation
+- git repo, CMake + Ninja + clang, SDL3, CI-style build script.
+- Host shell: window, input, audio out, main menu stub with the 4 mode buttons.
+- ROM importer: reads `.zip`/`.nes`/`.sfc`/`.fds`, strips headers, checks SHA-1, reports what's missing or wrong.
+- 🛑 **Test:** the app launches, the menu shows, and it finds your 5 ROMs (or tells you what's wrong with each).
+
+### M1 — NES emulator core (needed for Classic *and* for the recomp tooling)
+- Cycle-accurate 6502, PPU, APU, mappers 0 and 4, FDS (RAM adapter, disk drive timing, FDS audio, real or HLE BIOS).
+- Coverage logger and RAM-diff hooks.
+- Test ROM suites (blargg, etc.) pass.
+- 🛑 **Test:** Classic Mode plays SMB1, Lost Levels, SMB2 and SMB3 in the emulator. Check feel, input lag, audio.
+
+### M2 — SNES core for Classic
+- Embed or adapt an accurate SNES core (pending your answer), with the same front-end hooks.
+- 🛑 **Test:** Classic Mode plays SMW. **Classic Mode is now complete for all 5.**
+
+### M3 — 6502 recompiler + SMB1 recomp
+- Recompiler, `nes_rt`, SMB1 config from doppelganger's disassembly, lockstep verifier.
+- A full 8-4 playthrough movie verifies with zero RAM diffs and zero interpreter fallbacks.
+- 🛑 **Test:** play recompiled SMB1 at native res. It should feel identical to Classic. Try to break it.
+
+### M4 — Lost Levels, SMB2, SMB3 recomps
+- FDS overlay support (per-overlay compile, HLE BIOS, `SM2SAVE` saving) and MMC3 support (bank dispatch, IRQ timing) in the recompiler.
+- Configs from the SMB2J, Xkeeper and Southbird disassemblies. All verify.
+- 🛑 **Test:** all four NES games playable as recomps.
+
+### M5 — 65816 recompiler + SMW recomp
+- M/X flag tracking, `snes_rt` (PPU incl. Mode 7 for the Bowser fight and Iggy/Larry, HDMA, SPC700/DSP).
+- Verify against the SNES core. snesrev/smw is a reference for tricky routines.
+- 🛑 **Test:** SMW playable as a recomp. **All 5 recomps done.**
+
+### M6 — Story Mode enhancements, part 1 (high refresh rate + QoL)
+- Fixed-tick and interpolated renderer for all 5 games. No-flicker, rewind, save states, settings menu.
+- Independent music and sound effects for all 5 games. Infinite-lives toggle with the 1-Up → coin swaps.
+- 🛑 **Test:** 120/144/240 Hz smoothness. Look hardest for interpolation artifacts (teleports, scrolling seams). Listen for music dropouts during heavy sound-effect moments: jumping, stomping, coins, pipes.
+
+### M7 — Story Mode enhancements, part 2 (widescreen)
+- Widescreen PPU rendering plus per-game patches (level decode, spawn edges, camera limits, HUD). One game at a time: SMB1 → Lost Levels → SMB3 → SMW → SMB2 (SMB2's vertical levels and screen-based enemy logic are the weirdest).
+- 🛑 **Test:** widescreen in each game. Look for pop-in, broken scroll stops, enemies acting differently.
+
+### M8 — Cutscene engine + Story Mode flow
+- ROM sprite/tile extractors, timeline engine, the C0–C5 cutscenes, game-to-game handoff, Story saves.
+- 🛑 **Test:** a full Story Mode run (debug "skip to end of game" shortcuts help). Feedback on cutscene staging.
+
+### M9 — Freeplay Mode
+- `enter_level` for all 5 games, the level grid UI, records, unlock rules.
+- 🛑 **Test:** jump into a sample of levels from every game and check the state is right (power-ups, timer, music).
+
+### M10 — Remix Mode
+- Missions (first batch), Mirror Mode, Boss Rush, a first set of crossover power-ups (proposal: Cape, Super Leaf, Pluck, character select), Randomizer.
+- Every crossover power-up ships with placeholder sheets in `assets/remix/`, plus the frame list for each.
+- 🛑 **Test:** Remix content. Pick which crossover power-ups to expand next. You get the list of placeholder sheets to replace with your art.
+
+### M11 — Polish & packaging
+- Museum, medals/coins, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static), installer optional.
+- 🛑 **Final test.**
+
+---
+
+## 9. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Hidden indirect jumps / data-as-code | Recomp crashes or diverges | Interpreter fallback with logging, coverage runs, lockstep verifier, movie tests |
+| Widescreen breaks game logic (enemies spawning early or acting off-screen) | Story Mode plays differently | Patch per game; option to fall back to "pillarboxed 4:3 with enhanced borders" per game |
+| Interpolation artifacts | Visual glitches at high FPS | Object-slot tracking, teleport threshold, per-game exception lists |
+| SMB2 USA's odd engine (vertical areas, sub-space, PPU tricks) | Delays | Saved for last within each phase |
+| FDS overlays share one address window | Wrong code runs after a disk load | Runtime tracks the loaded overlay; the verifier compares it every frame |
+| Scope (this is enormous) | Burnout or a never-finished project | Milestones each deliver something playable. Classic Mode is done by M2, so the collection is usable early. |
+| Legal | — | Personal use, user-supplied ROMs, nothing of Nintendo's committed or shipped, no Nintendo trademarks in the final branding (see Q1) |
+
+---
+
+## 10. Decisions log
+
+All original questions are answered. New questions get added here as milestones raise them.
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Name / branding | Private project; the Mario name stays. "Super Mario Origins" is still a working title. |
+| 2 | Lost Levels source | FDS disk (bootleg ignored) |
+| 3 | SNES core for Classic | Embed a GPL core (project is GPL-3) |
+| 4 | Story Mode lives | Toggle, infinite by default; 1-Ups become coins / multi-coin blocks while infinite (§5.1) |
+| 5 | Power-up carry-over | Optional toggle, off by default |
+| 6 | Lost Levels World 9 / A–D | Bonus content in the Story level select; World 9 opens after 8-4, then A→B→C→D in order |
+| 7 | SMW endpoint | Finale after Bowser; 96 exits unlock the bonus epilogue C6 |
+| 8 | Freeplay unlocks | Unlock by playing (Story or Classic) |
+| 9 | Cutscenes | Approved as drafted, plus the C6 epilogue storyboard |
+| 10 | Platforms | Windows only |
+| 11 | Widescreen | 16:9 and 16:10; ultrawide locked to 16:10 with black bars |
+| 12 | Remix priorities | All four pillars: crossover power-ups, missions, remixed levels, character select |
+| 13 | FDS BIOS | Provided and verified; Classic uses the real BIOS |
+| 14 | Lost Levels title in Classic | Original logo |
+| 15 | Music vs. sound effects | Separate audio: sound effects never cut music channels, in enhanced modes (§5.1) |

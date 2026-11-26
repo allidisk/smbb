@@ -1,0 +1,18 @@
+# Build output
+/build/
+/generated/
+
+# Nintendo data: never commit (user-supplied)
+/ROMs/
+*.nes
+*.fds
+*.sfc
+*.smc
+disksys.rom
+
+# Local settings and saves
+/saves/
+.claude/settings.local.json
+
+# Original font downloads (the copies in assets/fonts are what the build uses)
+/Font/

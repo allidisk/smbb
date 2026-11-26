@@ -184,12 +184,22 @@ Extras scan_extras(const std::vector<fs::path>& roots) {
         std::error_code ec;
         x.manuals.push_back(Manual{f.stem().string(), f, uint64_t(fs::file_size(f, ec))});
     });
-    // Main games first (collection order), then the rest alphabetically.
+    // Main games first (collection order), then the Vault games in Vault order, then anything else
+    // alphabetically. Titles are compared squashed (lowercase letters and digits only).
     const std::vector<std::string> kMainOrder = {"supermariobros", "lostlevels", "supermariobros2", "supermariobros3",
                                                  "supermarioworld"};
+    const std::vector<std::string> kVaultOrder = {
+        "mariobros",      "drmario",       "supermariokart",           "supermarioworld2yoshisisland",
+        "supermarioland", "supermarioland26goldencoins", "wariolandsupermarioland3", "wariolandii",
+        "warioland3",     "warioland4"};
+    auto index_in = [](const std::vector<std::string>& order, const std::string& title) {
+        const auto it = std::find(order.begin(), order.end(), squash(title));
+        return it == order.end() ? -1 : int(it - order.begin());
+    };
     auto rank = [&](const Manual& m) {
-        const auto it = std::find(kMainOrder.begin(), kMainOrder.end(), squash(m.title));
-        return it == kMainOrder.end() ? 100 : int(it - kMainOrder.begin());
+        if (const int i = index_in(kMainOrder, m.title); i >= 0) return i;
+        if (const int i = index_in(kVaultOrder, m.title); i >= 0) return 50 + i;
+        return 100;
     };
     std::stable_sort(x.manuals.begin(), x.manuals.end(), [&](const Manual& a, const Manual& b) {
         const int ra = rank(a), rb = rank(b);
@@ -214,8 +224,14 @@ Extras scan_extras(const std::vector<fs::path>& roots) {
             if (squash(x.manuals[m].title) == squash(g.title)) g.manual = int(m);
         x.vault.push_back(std::move(g));
     });
-    std::sort(x.vault.begin(), x.vault.end(), [](const VaultGame& a, const VaultGame& b) {
-        return lower(a.title) < lower(b.title);
+    // Your chosen order; games not in the list go last, alphabetically.
+    auto vault_rank = [&](const VaultGame& g) {
+        const int i = index_in(kVaultOrder, g.title);
+        return i >= 0 ? i : 100;
+    };
+    std::stable_sort(x.vault.begin(), x.vault.end(), [&](const VaultGame& a, const VaultGame& b) {
+        const int ra = vault_rank(a), rb = vault_rank(b);
+        return ra != rb ? ra < rb : lower(a.title) < lower(b.title);
     });
     return x;
 }

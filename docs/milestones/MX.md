@@ -49,6 +49,6 @@ The main menu has a new **EXTRAS** entry. It holds the **Vault**, where the bonu
 5. Press M on a Classic Mode entry and on a Vault game.
 
 ## Known limits
-- **List order:** sorting is alphabetical, so *Wario Land II* comes after *Wario Land 4*.
+- **Yoshi's Island:** it has slight slowdowns. The fix is planned for the next session (see PLAN.md, MX).
 - **Palette:** Game Boy palette options (grey, Super Game Boy colours) aren't built yet. It's always the original green for now.
 - **Missing BIOS:** a GB, GBC or GBA game whose BIOS file is missing shows a message saying which file it needs, instead of starting.

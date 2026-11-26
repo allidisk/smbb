@@ -626,6 +626,16 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
   - mGBA for Game Boy Advance: Wario Land 4.
   - GB palette options and GBA BIOS handling.
 - **Built:** both phases, except the GB palette options. Every system boots through the real BIOS from `ROMs\BIOS`. mGBA 0.10.5 is built as a library (`cmake/mgba.cmake`). Notes: `docs/milestones/MX.md`.
+- **Vault order (your choice):** Mario Bros., Dr. Mario, Super Mario Kart, Yoshi's Island, Super Mario Land, Super Mario Land 2, Wario Land, Wario Land II, Wario Land 3, Wario Land 4. Games not on the list go last, alphabetically. The manuals for these games follow the same order, after the main-game manuals.
+- **⏭ Next session: Yoshi's Island slowdown.** You saw slight performance issues; Super FX 2 emulation is the likely cause, but this isn't confirmed.
+  1. **Measure:** time bsnes per frame in heavy scenes (the intro, the title screen, 1-1 and rotating platforms), with and without the Super FX running.
+  2. **Find the cause:** CPU cost of the Super FX itself, or the frame pacing and audio sync in the session loop. If it's the session, check whether frames are dropped or late.
+  3. **Try fixes in this order:**
+     - Use bsnes's fast PPU for Vault games, if it isn't already on.
+     - Build bsnes with full optimization (`-O3`; check that LTO and native flags reach `smbg_bsnes`).
+     - Run the emulator on its own thread, separate from rendering.
+     - Last resort: bsnes's Super FX overclock option. It changes how the game behaves, so it would be opt-in only.
+  4. **Done when:** Yoshi's Island holds full speed with no audio crackle in those scenes on your PC.
 - 🛑 **Test:** play each Vault game for a few minutes, and page through a few manuals, including the 54 MB one.
 
 ### M11 — Polish & packaging

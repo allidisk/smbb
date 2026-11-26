@@ -16,3 +16,6 @@ disksys.rom
 
 # Original font downloads (the copies in assets/fonts are what the build uses)
 /Font/
+
+# Lossless music originals (the Ogg Vorbis conversions next to them are committed)
+*.flac

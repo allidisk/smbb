@@ -281,6 +281,65 @@ Each one has a medal tier (bronze/silver/gold by time or score).
   - A debug "unlock all" setting exists for development and testing.
 - Best times and medals per level.
 
+### 5.5 New world themes for SMB1 and The Lost Levels (Super Mario Maker 2 art and music)
+
+SMB1 only has four looks: overworld, underground, underwater and castle. You added Super Mario Maker 2's **SMB1-style** theme tiles and music so worlds can look and sound different. The Lost Levels reuses SMB1's art, so the same pack covers it too.
+
+**Decided:**
+- **One theme per world** in Story Mode, using the table below. Underground, underwater and castle levels keep their original look.
+- **Visual and music only.** Levels play exactly like the originals: no slippery snow or other Mario Maker gameplay effects, in Story or Remix.
+- **Used in Story Mode and Remix Mode.** Classic Mode stays 100% original.
+
+**Assets (in `assets/`):**
+
+| Asset | File | Notes |
+|---|---|---|
+| Tilesets | `tilesets/smb1/tiles.png` | Day and night versions of Ground, Underground, Underwater, Desert, Snow, Sky, Forest, Ghost House, Airship and Castle |
+| Airship music | `mus/smb1/airship.ogg` | 146 s |
+| Athletic music | `mus/smb1/athletic.ogg` | Mario Maker uses this for the Sky theme |
+| Desert music | `mus/smb1/desert.ogg` | |
+| Forest music | `mus/smb1/jungle.ogg` | |
+| Snow music | `mus/smb1/snow.ogg` | |
+| Bonus music | `mus/smb1/bonus.ogg` | For bonus rooms and Coin Heaven |
+| Boss music | `mus/smb1/boss.ogg` | For the Bowser fight at the end of x-4 |
+
+The music was converted from your 134 MB of 24-bit FLAC to Ogg Vorbis quality 6 (~190 kbps, transparent): 16 MB total, the same sample rates and tags. The FLAC originals stay on disk but are excluded from git.
+
+**Missing:** there's no **Ghost House** track, so the Ghost House theme isn't in the table yet. Add `ghosthouse` music if you want it used.
+
+**Draft theme table (Story Mode). Edit freely.** Worlds that are night in the original keep night.
+
+| World | SMB1 | The Lost Levels |
+|---|---|---|
+| 1 | Ground (original look and music) | Ground (original) |
+| 2 | Forest | Desert |
+| 3 | Snow (night) | Snow (night) |
+| 4 | Desert | Forest |
+| 5 | Sky | Sky |
+| 6 | Forest (night) | Desert (night) |
+| 7 | Desert (night) | Snow |
+| 8 | Airship | Airship |
+| 9 | — | Forest (night) |
+| A / B / C / D | — | Sky (night) / Airship (night) / Snow / Desert |
+
+In every world:
+- Underground, underwater and castle levels keep their originals.
+- Bowser's room plays the boss track.
+- Bonus rooms and Coin Heaven play the bonus track.
+
+**How it works (built in M8, Story Mode content):**
+- **Tiles:** SMB1 builds each screen from its own 16×16 block IDs, which are kept in RAM. A theme is a PNG atlas plus a `theme.json` that maps each SMB1 block ID (ground, brick, ? block, pipe, tree, hill, cloud...) to a cell in the atlas.
+  - Story Mode's renderer draws themed blocks over the normal background layer. The art can use full color, because it isn't limited by NES palettes.
+  - Enemies and items keep their original sprites. Sky color comes from the theme.
+  - The game logic never sees any of this, which is why the gameplay can't change.
+- **Lost Levels:** same pack, plus mappings for its extra blocks (poison mushroom block, wind area scenery, the alternate tree style).
+- **Music:** in a themed level, the game's own overworld/athletic track is silenced and the theme's Ogg track plays instead, decoded with `stb_vorbis` (already in the build). Everything else stays the game's own sound: sound effects, the star theme, the death, flagpole and castle jingles, and the hurry-up fanfare. That works because music and sound effects already run separately (§5.1).
+  - After hurry-up the theme track plays faster, like the original. Whether that's a tempo-only speed-up or tempo and pitch gets decided by ear at M8.
+- **Loop points:** the rips play the loop about twice and then fade out. `smo-tool find-loop` will locate the seamless loop point in each track, by matching the waveform where the music repeats, and store it in `mus/smb1/loops.json`. You can fine-tune the values by hand.
+- **Remix Mode (M10):**
+  - Pick any theme for any SMB1 or Lost Levels level, or turn on Theme Randomizer.
+  - The themes are available to SMB1-style crossover levels.
+
 ---
 
 ## 6. Cutscenes
@@ -363,6 +422,7 @@ Super Mario All-Stars/
 ├── cutscenes/                timeline JSON
 ├── assets/remix/             Remix power-up sprite sheets (placeholders → your art; hot-reloaded)
 ├── assets/ui/                original menu/UI art
+├── assets/tilesets/, mus/    SMB1-style world themes from Super Mario Maker 2 (§5.5)
 ├── classic/                  emulator cores
 ├── tests/movies/             input movies for verification
 └── generated/                (gitignored) recompiler output, built from your ROM
@@ -422,6 +482,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 
 ### M8 — Cutscene engine + Story Mode flow
 - ROM sprite/tile extractors, timeline engine, the C0–C5 cutscenes, game-to-game handoff, Story saves.
+- SMB1 / Lost Levels world themes (§5.5): theme renderer, block-ID mapping for each theme, Ogg music player with loop points, the per-world theme table.
 - 🛑 **Test:** a full Story Mode run (debug "skip to end of game" shortcuts help). Feedback on cutscene staging.
 
 ### M9 — Freeplay Mode
@@ -430,6 +491,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 
 ### M10 — Remix Mode
 - Missions (first batch), Mirror Mode, Boss Rush, a first set of crossover power-ups (proposal: Cape, Super Leaf, Pluck, character select), Randomizer.
+- Theme picker and Theme Randomizer for SMB1 / Lost Levels levels (§5.5).
 - Every crossover power-up ships with placeholder sheets in `assets/remix/`, plus the frame list for each.
 - 🛑 **Test:** Remix content. Pick which crossover power-ups to expand next. You get the list of placeholder sheets to replace with your art.
 
@@ -474,3 +536,6 @@ All original questions are answered. New questions get added here as milestones 
 | 13 | FDS BIOS | Provided and verified; Classic uses the real BIOS |
 | 14 | Lost Levels title in Classic | Original logo |
 | 15 | Music vs. sound effects | Separate audio: sound effects never cut music channels, in enhanced modes (§5.1) |
+| 16 | SMB1 / Lost Levels world themes | Super Mario Maker 2 SMB1-style tiles and music, one theme per world, in Story and Remix (§5.5) |
+| 17 | Theme gameplay effects | None: visual and music only |
+| 18 | Theme assets in git | Music converted to Ogg Vorbis q6 (16 MB) and committed; FLAC originals kept local |

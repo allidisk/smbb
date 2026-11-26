@@ -153,10 +153,18 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
     const int k = int(std::lround(display_hz / hz));
     const bool locked = k >= 1 && std::fabs(display_hz / k - hz) < 0.75;
     if (locked) {
-        if (++vsync_count_ >= k) {
-            vsync_count_ = 0;
+        // Count the refreshes that actually passed: if one was missed (a slow frame, a
+        // window drag), catch up on the game frames instead of losing them. At most 3,
+        // so a real stall doesn't fast-forward.
+        const int ticks = std::clamp(int(std::lround(dt * display_hz)), 1, 3 * k);
+        vsync_count_ += ticks;
+        int ran = 0;
+        while (vsync_count_ >= k && ran < 3) {
+            vsync_count_ -= k;
             run_one_frame(buttons);
+            ++ran;
         }
+        if (vsync_count_ >= k) vsync_count_ = 0;
     } else {
         acc_ += dt;
         if (acc_ > 0.25) acc_ = 1.0 / hz;  // back from a stall: don't fast-forward

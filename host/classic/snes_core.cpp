@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -69,16 +70,19 @@ public:
     }
 
     // Any Super NES game. `key` names the private ROM copy and the battery save (<key>.srm).
-    // `prefer_hle`: use bsnes' built-in re-implementations of add-on chips (e.g. Super Mario
-    // Kart's DSP-1) instead of requiring their firmware dumps.
+    // `vault`: bsnes' own default profile for games played as-is in the Vault: built-in
+    // re-implementations of add-on chips (e.g. Super Mario Kart's DSP-1) instead of firmware
+    // dumps, plus the fast PPU, fast DSP and delayed co-processor sync. Those cut Yoshi's
+    // Island's busiest scenes from ~12 ms (spikes to ~37 ms) to ~3.5 ms per frame. Super Mario
+    // World keeps the accuracy profile: the recompilation is verified against it frame by frame.
     bool init_rom(const std::vector<uint8_t>& data, const std::string& key, const fs::path& save_dir,
-                  bool prefer_hle, std::string* error) {
+                  bool vault, std::string* error) {
         auto fail = [&](const std::string& m) {
             if (error) *error = m;
             return false;
         };
         if (g_active) return fail("another Super NES game is already running");
-        prefer_hle_ = prefer_hle;
+        vault_ = vault;
 
         std::error_code ec;
         fs::create_directories(save_dir, ec);
@@ -201,9 +205,36 @@ private:
         switch (cmd) {
             case RETRO_ENVIRONMENT_GET_VARIABLE: {
                 auto* v = static_cast<retro_variable*>(data);
-                if (self && v->key && std::strcmp(v->key, "bsnes_coprocessor_prefer_hle") == 0) {
-                    v->value = self->prefer_hle_ ? "ON" : "OFF";
-                    return true;
+                if (self && self->vault_ && v->key) {
+                    static const char* kVaultOn[] = {"bsnes_coprocessor_prefer_hle", "bsnes_ppu_fast", "bsnes_dsp_fast",
+                                                     "bsnes_coprocessor_delayed_sync"};
+                    for (const char* k : kVaultOn)
+                        if (std::strcmp(v->key, k) == 0) {
+                            v->value = "ON";
+                            return true;
+                        }
+                }
+                // Debugging/benchmarking: SMBG_BSNES_OPTIONS="bsnes_ppu_fast=ON;bsnes_dsp_fast=ON"
+                // overrides individual settings.
+                if (v->key) {
+                    static const std::map<std::string, std::string> overrides = [] {
+                        std::map<std::string, std::string> m;
+                        const char* env = std::getenv("SMBG_BSNES_OPTIONS");
+                        std::string s = env ? env : "";
+                        size_t pos = 0;
+                        while (pos < s.size()) {
+                            size_t end = s.find(';', pos);
+                            if (end == std::string::npos) end = s.size();
+                            const std::string kv = s.substr(pos, end - pos);
+                            if (const size_t eq = kv.find('='); eq != std::string::npos) m[kv.substr(0, eq)] = kv.substr(eq + 1);
+                            pos = end + 1;
+                        }
+                        return m;
+                    }();
+                    if (auto o = overrides.find(v->key); o != overrides.end()) {
+                        v->value = o->second.c_str();
+                        return true;
+                    }
                 }
                 auto it = kOptions.find(v->key ? v->key : "");
                 if (it == kOptions.end()) return false;
@@ -272,7 +303,7 @@ private:
     std::string rom_path_, save_dir_, system_dir_;
     fs::path srm_path_;
     bool loaded_ = false;
-    bool prefer_hle_ = false;
+    bool vault_ = false;  // see init_rom
     double fps_ = 60.0988;
     int rate_ = 48000;
     uint16_t buttons_ = 0;

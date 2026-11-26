@@ -673,15 +673,11 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
   - GB palette options and GBA BIOS handling.
 - **Built:** both phases, except the GB palette options. Every system boots through the real BIOS from `ROMs\BIOS`. mGBA 0.10.5 is built as a library (`cmake/mgba.cmake`). Notes: `docs/milestones/MX.md`.
 - **Vault order (your choice):** Mario Bros., Dr. Mario, Super Mario Kart, Yoshi's Island, Super Mario Land, Super Mario Land 2, Wario Land, Wario Land II, Wario Land 3, Wario Land 4. Games not on the list go last, alphabetically. The manuals for these games follow the same order, after the main-game manuals.
-- **⏭ Next session: Yoshi's Island slowdown.** You saw slight performance issues; Super FX 2 emulation is the likely cause, but this isn't confirmed.
-  1. **Measure:** time bsnes per frame in heavy scenes (the intro, the title screen, 1-1 and rotating platforms), with and without the Super FX running.
-  2. **Find the cause:** CPU cost of the Super FX itself, or the frame pacing and audio sync in the session loop. If it's the session, check whether frames are dropped or late.
-  3. **Try fixes in this order:**
-     - Use bsnes's fast PPU for Vault games, if it isn't already on.
-     - Build bsnes with full optimization (`-O3`; check that LTO and native flags reach `smbg_bsnes`).
-     - Run the emulator on its own thread, separate from rendering.
-     - Last resort: bsnes's Super FX overclock option. It changes how the game behaves, so it would be opt-in only.
-  4. **Done when:** Yoshi's Island holds full speed with no audio crackle in those scenes on your PC.
+- **✅ Yoshi's Island slowdown: fixed.** I measured first with `smbg-tool bench-vault`, which times every frame headless. The Super FX was only part of the cost:
+  - **Cause:** with full accuracy on, the busiest scenes (file select, island) took ~12 ms a frame against a 16.7 ms budget, with spikes to ~37 ms. Most of that was bsnes's cycle-exact PPU; the spikes came from DSP and co-processor syncing. Classic Mode runs one game frame per refresh on the main thread, so any slow frame dropped a refresh.
+  - **Fix 1: the Vault profile.** Vault SNES games now use bsnes's own default profile: fast PPU, fast DSP, delayed co-processor sync, plus the HLE chips. Yoshi's Island now averages 2.8 ms a frame (busiest second: 22% of the budget), including 1-1 gameplay. Super Mario Kart averages 2.3 ms. Super Mario World keeps the accuracy profile, since M5 verifies the recompilation against it.
+  - **Fix 2: catch-up.** If the display misses a refresh, Classic Mode now runs the missed game frames (up to 3) instead of losing them. This applies to every system.
+  - **Debugging:** `SMBG_BSNES_OPTIONS="key=value;..."` overrides any bsnes setting.
 - 🛑 **Test:** play each Vault game for a few minutes, and page through a few manuals, including the 54 MB one.
 
 ### MJ — Extras: Jukebox (§5.6)

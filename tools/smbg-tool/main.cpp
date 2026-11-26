@@ -17,7 +17,13 @@
 //         --ram <file>             dump the 2 KB of CPU RAM after the run
 //         --coverage <file>        write an executed-code bitmap (1 bit per PRG byte / RAM byte)
 //         --roms <dir>             ROM search folder
+//
+//   smbg-tool bench-vault <index|title words> [--frames N] [--press spec] [--window N] [--png <file>] [--png-every N <prefix>]
+//       Time a Vault game headless: per-frame cost, the slowest windows, and how many
+//       frames miss the 60 fps budget. --png saves the frame at the slowest window.
+//       Saves go to a temp folder, never to saves/.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +38,7 @@
 #include "classic/movie.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
+#include "classic/vault.hpp"
 #include "miniz.h"
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
@@ -754,6 +761,99 @@ int cmd_state_test(int argc, char** argv) {
     return 0;
 }
 
+int cmd_bench_vault(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string which = argv[2];
+    int frames = 3600, window = 60, png_every = 0;
+    std::string press_spec, png, png_prefix;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--frames" && next) frames = std::atoi(argv[++i]);
+        else if (a == "--press" && next) press_spec = argv[++i];
+        else if (a == "--window" && next) window = std::max(1, std::atoi(argv[++i]));
+        else if (a == "--png" && next) png = argv[++i];
+        else if (a == "--png-every" && i + 2 < argc) { png_every = std::atoi(argv[++i]); png_prefix = argv[++i]; }
+    }
+    std::vector<Press> presses;
+    if (!press_spec.empty() && !parse_presses(press_spec, presses, true)) {
+        std::fprintf(stderr, "bad --press spec\n");
+        return 2;
+    }
+    std::error_code ec;
+    const fs::path exe_dir = fs::absolute(argv[0], ec).parent_path();
+    const smbg::Extras x = smbg::scan_extras({fs::current_path(ec), exe_dir, exe_dir.parent_path()});
+    const smbg::VaultGame* g = nullptr;
+    char* end = nullptr;
+    const long idx = std::strtol(which.c_str(), &end, 10);
+    if (end && *end == 0 && idx >= 0 && size_t(idx) < x.vault.size()) g = &x.vault[size_t(idx)];
+    auto lower = [](std::string t) { for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c))); return t; };
+    for (const auto& v : x.vault)
+        if (!g && lower(v.title).find(lower(which)) != std::string::npos) g = &v;
+    if (!g) {
+        std::fprintf(stderr, "no Vault game matches '%s'\n", which.c_str());
+        return 2;
+    }
+    std::string err;
+    auto core = smbg::make_vault_core(*g, x.bios, fs::temp_directory_path(ec) / "smbg-bench-saves", &err);
+    if (!core) {
+        std::fprintf(stderr, "%s: %s\n", g->title.c_str(), err.c_str());
+        return 1;
+    }
+    core->power();
+    const double budget_ms = 1000.0 / core->frame_hz();
+    std::vector<double> ms(static_cast<size_t>(frames));
+    using clk = std::chrono::steady_clock;
+    for (int f = 0; f < frames; ++f) {
+        uint16_t b = 0;
+        for (const auto& p : presses)
+            if (f >= p.start && f < p.start + p.length) b |= p.button;
+        core->set_buttons(b);
+        const auto t0 = clk::now();
+        core->run_frame();
+        ms[size_t(f)] = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+        core->audio().clear();
+        if (png_every > 0 && f % png_every == 0)
+            write_png_video(png_prefix + "_" + std::to_string(f) + ".png", core->video());
+    }
+    std::vector<double> sorted = ms;
+    std::sort(sorted.begin(), sorted.end());
+    double sum = 0;
+    for (double v : ms) sum += v;
+    const int over = int(std::count_if(ms.begin(), ms.end(), [&](double v) { return v > budget_ms; }));
+    std::printf("%s: %d frames, budget %.2f ms\n", g->title.c_str(), frames, budget_ms);
+    std::printf("  avg %.2f ms  median %.2f  p99 %.2f  max %.2f   over budget: %d frames (%.1f%%)\n", sum / frames,
+                sorted[sorted.size() / 2], sorted[size_t(sorted.size() * 0.99)], sorted.back(), over,
+                100.0 * over / frames);
+    // Windows, slowest first.
+    std::vector<std::pair<double, int>> wins;
+    for (int w = 0; w + window <= frames; w += window) {
+        double t = 0;
+        for (int f = w; f < w + window; ++f) t += ms[size_t(f)];
+        wins.push_back({t / window, w});
+    }
+    std::sort(wins.rbegin(), wins.rend());
+    std::printf("  slowest %d-frame windows:\n", window);
+    for (size_t i = 0; i < std::min<size_t>(8, wins.size()); ++i)
+        std::printf("    frames %5d-%5d  avg %.2f ms (%.0f%% of budget)\n", wins[i].second, wins[i].second + window - 1,
+                    wins[i].first, 100.0 * wins[i].first / budget_ms);
+    if (!png.empty() && !wins.empty()) {
+        // Replay to the slowest window and save that picture.
+        core->power();
+        const int target = wins[0].second + window / 2;
+        for (int f = 0; f <= target; ++f) {
+            uint16_t b = 0;
+            for (const auto& p : presses)
+                if (f >= p.start && f < p.start + p.length) b |= p.button;
+            core->set_buttons(b);
+            core->run_frame();
+            core->audio().clear();
+        }
+        if (write_png_video(png, core->video())) std::printf("  saved frame %d to %s\n", target, png.c_str());
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return usage();
     const std::string cmd = argv[1];
@@ -762,5 +862,6 @@ int main(int argc, char** argv) {
     if (cmd == "check-roms") return cmd_check_roms(argc, argv);
     if (cmd == "test-rom") return cmd_test_rom(argc, argv);
     if (cmd == "run") return cmd_run(argc, argv);
+    if (cmd == "bench-vault") return cmd_bench_vault(argc, argv);
     return usage();
 }

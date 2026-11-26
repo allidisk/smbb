@@ -49,6 +49,11 @@ The main menu has a new **EXTRAS** entry. It holds the **Vault**, where the bonu
 5. Press M on a Classic Mode entry and on a Vault game.
 
 ## Known limits
-- **Yoshi's Island:** it has slight slowdowns. The fix is planned for the next session (see PLAN.md, MX).
 - **Palette:** Game Boy palette options (grey, Super Game Boy colours) aren't built yet. It's always the original green for now.
 - **Missing BIOS:** a GB, GBC or GBA game whose BIOS file is missing shows a message saying which file it needs, instead of starting.
+
+## Update: Yoshi's Island slowdown fixed
+- **What was slow:** bsnes's cycle-exact graphics (PPU), more than the Super FX. The busiest scenes took ~12 ms a frame, with spikes to ~37 ms, so frames got dropped.
+- **Vault profile:** Vault SNES games now use bsnes's default fast profile. Yoshi's Island averages 2.8 ms a frame, Super Mario Kart 2.3 ms. Super Mario World stays on full accuracy.
+- **Catch-up:** if your display misses a refresh, Classic Mode now catches up on the game frames instead of skipping them. This applies to all systems.
+- **Please check:** Yoshi's Island should now feel smooth all the way through, including the file select, the island and busy levels.

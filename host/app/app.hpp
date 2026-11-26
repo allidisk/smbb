@@ -49,7 +49,7 @@ private:
 
     void render();
     void draw_splash();
-    void draw_background();
+    void draw_background(const SDL_FRect& area);  // full window resolution, under the UI canvas
     void draw_main_menu();
     void draw_rom_check();
     void draw_mode_info();

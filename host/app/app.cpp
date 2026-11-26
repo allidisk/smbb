@@ -27,6 +27,12 @@ constexpr Color kRed{240, 88, 72};
 // Shown in the menu footer: the milestone this build belongs to.
 constexpr const char* kBuildLabel = "M2";
 
+// Menu motion, in real time (not frames) so it looks the same at 60, 144 or 180 Hz.
+constexpr uint64_t kBackgroundMsPerPixel = 125;  // background grid drift: 8 px per second
+constexpr uint64_t kCursorBlinkMs = 333;         // cursor blink: on 2 beats, off 1
+
+bool cursor_visible() { return (SDL_GetTicks() / kCursorBlinkMs) % 3 != 2; }
+
 // Splash cards: fade in, hold, fade out. Any button skips to the next card.
 constexpr uint64_t kSplashFadeMs = 450;
 constexpr uint64_t kSplashHoldMs = 1500;
@@ -459,13 +465,11 @@ void App::on_action(MenuAction a) {
 void App::render() {
     const bool playing = screen_ == Screen::Playing;
 
-    // Draw the UI at internal resolution. While a game runs, the UI layer is
-    // transparent except for the pause menu, and goes over the game picture.
+    // Draw the UI at internal resolution onto a transparent canvas. It goes over the
+    // menu background (drawn at full window resolution) or over the game picture.
     SDL_SetRenderTarget(renderer_, target_);
-    if (playing) SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 0);
-    else SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 0);
     SDL_RenderClear(renderer_);
-    if (screen_ != Screen::Splash && !playing) draw_background();
     switch (screen_) {
         case Screen::Splash: draw_splash(); break;
         case Screen::MainMenu: draw_main_menu(); break;
@@ -481,11 +485,14 @@ void App::render() {
     SDL_RenderClear(renderer_);
     int ww = 0, wh = 0;
     SDL_GetCurrentRenderOutputSize(renderer_, &ww, &wh);
+    const SDL_FRect dst = view::fit_rect(ww, wh, view_w_, view::kHeight);
     if (playing) classic_.draw(renderer_, ww, wh);
+    else if (screen_ != Screen::Splash) draw_background(dst);
     if (!playing || paused_) {
-        SDL_SetTextureBlendMode(target_, playing ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+        // Drawing translucent shapes onto a cleared (transparent) canvas leaves its colors
+        // already multiplied by alpha, so composite it as premultiplied: exact colors.
+        SDL_SetTextureBlendMode(target_, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
         SDL_FRect src{0, 0, float(view_w_), float(view::kHeight)};
-        SDL_FRect dst = view::fit_rect(ww, wh, view_w_, view::kHeight);
         SDL_RenderTexture(renderer_, target_, &src, &dst);
     }
 }
@@ -519,7 +526,7 @@ void App::draw_classic_select() {
         if (sel) fill_rect(renderer_, cx - panel_w / 2, y - 4, panel_w, step, Color{60, 64, 120, 200});
         font_.draw(renderer_, x, y, g.title, sel ? kWhite : (avail ? kGrey : kDim));
         if (!roms_.has(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("--"), y, "--", kRed);
-        if (sel && (frame_ / 20) % 3 != 2) font_.draw(renderer_, x - 14, y, ">", kGold);
+        if (sel && cursor_visible()) font_.draw(renderer_, x - 14, y, ">", kGold);
     }
 
     float y = top + step * 5 + 12;
@@ -604,18 +611,32 @@ void App::draw_splash() {
         fill_rect(renderer_, 0, 0, vw, vh, Color{0, 0, 0, uint8_t((1.0f - visible) * 255.0f)});
 }
 
-void App::draw_background() {
+void App::draw_background(const SDL_FRect& area) {
     // Slowly drifting checkerboard of 16px tiles in two night-sky blues.
-    const int tile = 16;
-    const int off = int(frame_ / 2) % (tile * 2);
-    fill_rect(renderer_, 0, 0, float(view_w_), float(view::kHeight), Color{24, 26, 58});
-    for (int y = -tile * 2; y < view::kHeight + tile; y += tile) {
-        for (int x = -tile * 2; x < view_w_ + tile; x += tile) {
-            const int tx = (x + tile * 64) / tile, ty = (y + tile * 64) / tile;
-            if ((tx + ty) & 1) continue;
-            fill_rect(renderer_, float(x + off), float(y + off), tile, tile, Color{32, 36, 76});
+    // Drawn at the window's full resolution (not the 240-line UI canvas), so it moves
+    // one real screen pixel at a time and glides smoothly instead of stepping.
+    const float tile = 16.0f;
+    const float scale = area.w / float(view_w_);  // window pixels per UI pixel
+    // Time-based so the speed is the same at any refresh rate.
+    const float off = std::fmod(float(SDL_GetTicks()) / float(kBackgroundMsPerPixel), tile * 2.0f);
+
+    SDL_Rect clip{int(area.x), int(area.y), int(area.w), int(area.h)};
+    SDL_SetRenderClipRect(renderer_, &clip);
+    fill_rect(renderer_, area.x, area.y, area.w, area.h, Color{24, 26, 58});
+    SDL_SetRenderDrawColor(renderer_, 32, 36, 76, 255);
+    for (int y = -2; y * tile < view::kHeight + tile; ++y) {
+        for (int x = -2; x * tile < view_w_ + tile; ++x) {
+            if ((x + y) & 1) continue;
+            // Round both edges to whole window pixels: no seams, no shimmering widths.
+            const float l = std::round(area.x + (x * tile + off) * scale);
+            const float t = std::round(area.y + (y * tile + off) * scale);
+            const float r = std::round(area.x + ((x + 1) * tile + off) * scale);
+            const float b = std::round(area.y + ((y + 1) * tile + off) * scale);
+            SDL_FRect rc{l, t, r - l, b - t};
+            SDL_RenderFillRect(renderer_, &rc);
         }
     }
+    SDL_SetRenderClipRect(renderer_, nullptr);
 }
 
 void App::draw_footer_status() {
@@ -642,7 +663,7 @@ void App::draw_main_menu() {
         const float y = top + i * step;
         const float x = cx - panel_w / 2 + 28;
         font_.draw(renderer_, x, y, kMainItems[i].label, sel ? kWhite : kGrey);
-        if (sel && (frame_ / 20) % 3 != 2) font_.draw(renderer_, x - 14, y, ">", kGold);
+        if (sel && cursor_visible()) font_.draw(renderer_, x - 14, y, ">", kGold);
     }
 
     const size_t max_chars = size_t((view_w_ - 24) / Font::kCell);

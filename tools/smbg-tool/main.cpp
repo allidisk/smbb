@@ -28,12 +28,18 @@
 #include <vector>
 
 #include "classic/core.hpp"
+#include "classic/movie.hpp"
+#include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
 #include "miniz.h"
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
 
 namespace fs = std::filesystem;
+
+namespace smbg::rt {
+extern const Module kModule_smb1;  // generated (build/generated/smb1_recomp.cpp)
+}
 
 namespace {
 
@@ -43,7 +49,9 @@ int usage() {
         "  smbg-tool check-roms [--roms <dir>]...\n"
         "  smbg-tool test-rom <file.nes> [--seconds N]\n"
         "  smbg-tool run <smb1|smb2j|smb2u|smb3|smw> [--frames N] [--press spec] [--png f]\n"
-        "           [--png-every N prefix] [--wav f] [--ram f] [--coverage f] [--roms dir]");
+        "           [--png-every N prefix] [--wav f] [--ram f] [--coverage f] [--roms dir]\n"
+        "  smbg-tool verify smb1 [--frames N] [--press spec | --movie f.smbgmov] [--quiet]\n"
+        "  smbg-tool state-test <smb1|smb2j|smb2u|smb3|smw> [--movie-out f.smbgmov]");
     return 2;
 }
 
@@ -257,7 +265,7 @@ int run_generic(const smbg::RomSet& roms, smbg::GameId id, int frames, const std
                 const std::string& ram) {
     std::string err;
     const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / "tool-saves";
-    auto core = smbg::make_classic_core(roms, id, save_dir, &err);
+    auto core = smbg::make_classic_core(roms, id, save_dir, false, &err);
     if (!core) {
         std::printf("%s\n", err.c_str());
         return 2;
@@ -310,7 +318,7 @@ int cmd_run(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
     int frames = 600, png_every = 0;
-    std::string press_spec, png, png_prefix, wav, ram, coverage;
+    std::string press_spec, png, png_prefix, wav, ram, coverage, movie_path;
     std::vector<fs::path> dirs;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -322,6 +330,7 @@ int cmd_run(int argc, char** argv) {
         else if (a == "--wav" && next) wav = argv[++i];
         else if (a == "--ram" && next) ram = argv[++i];
         else if (a == "--coverage" && next) coverage = argv[++i];
+        else if (a == "--movie" && next) movie_path = argv[++i];
         else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
         else return usage();
     }
@@ -343,6 +352,15 @@ int cmd_run(int argc, char** argv) {
     if (dirs.empty()) dirs = smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path());
     smbg::RomSet roms = smbg::import_roms(dirs);
     if (id == smbg::GameId::SMW) return run_generic(roms, id, frames, presses, png, png_every, png_prefix, wav, ram);
+    smbg::Movie run_movie;
+    if (!movie_path.empty()) {
+        std::string merr;
+        if (!run_movie.load(movie_path, &merr)) {
+            std::printf("%s\n", merr.c_str());
+            return 2;
+        }
+        frames = int(run_movie.frames.size());
+    }
     smbg::nes::CartInfo cart;
     std::string err;
     if (!smbg::make_nes_cart(roms, id, cart, &err)) {
@@ -367,6 +385,11 @@ int cmd_run(int argc, char** argv) {
     std::vector<float> audio;
     for (int f = 0; f < frames; ++f) {
         uint8_t b = 0;
+        if (!run_movie.frames.empty()) {
+            if (size_t(f) >= run_movie.frames.size()) break;
+            b = uint8_t(run_movie.frames[size_t(f)].buttons);
+            if (run_movie.frames[size_t(f)].flags & smbg::MovieFrame::kReset) nes.reset();
+        }
         for (const auto& p : presses)
             if (f >= p.start && f < p.start + p.length) b |= p.button;
         nes.set_buttons(0, b);
@@ -399,9 +422,233 @@ int cmd_run(int argc, char** argv) {
 
 }  // namespace
 
+// --------------------------------------------------------------------------
+// verify: run the recompiled game and the interpreter side by side with identical input
+// and compare everything after every frame.
+
+int cmd_verify(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    int frames = 3600;
+    std::string press_spec, movie_path;
+    std::vector<fs::path> dirs;
+    bool quiet = false;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--frames" && next) frames = std::atoi(argv[++i]);
+        else if (a == "--press" && next) press_spec = argv[++i];
+        else if (a == "--movie" && next) movie_path = argv[++i];
+        else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
+        else if (a == "--quiet") quiet = true;
+        else return usage();
+    }
+    if (game != "smb1") {
+        std::printf("verify: only smb1 is recompiled so far\n");
+        return 2;
+    }
+    const smbg::rt::Module& module = smbg::rt::kModule_smb1;
+    if (module.function_count == 0) {
+        std::printf("verify: the smb1 recompilation is a stub (ROM wasn't found at build time)\n");
+        return 77;  // CTest treats this as "skipped"
+    }
+
+    smbg::Movie movie;
+    std::vector<Press> presses;
+    if (!movie_path.empty()) {
+        std::string err;
+        if (!movie.load(movie_path, &err)) {
+            std::printf("%s\n", err.c_str());
+            return 2;
+        }
+        frames = int(movie.frames.size());
+    } else if (!press_spec.empty() && !parse_presses(press_spec, presses)) {
+        std::printf("bad --press spec\n");
+        return 2;
+    }
+
+    if (dirs.empty()) dirs = smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path());
+    smbg::RomSet roms = smbg::import_roms(dirs);
+    smbg::nes::CartInfo cart;
+    std::string err;
+    if (!smbg::make_nes_cart(roms, smbg::GameId::SMB1, cart, &err)) {
+        std::printf("%s\n", err.c_str());
+        return 2;
+    }
+    smbg::nes::Nes ref, rec;  // reference interpreter, recompiled
+    smbg::nes::CartInfo cart2 = cart;
+    if (!ref.load(std::move(cart), &err) || !rec.load(std::move(cart2), &err)) {
+        std::printf("%s\n", err.c_str());
+        return 2;
+    }
+    ref.power();
+    rec.power();
+    smbg::rt::Runner runner;
+    runner.attach(&rec, module);
+
+    auto mismatch = [&](int f, const char* what, long detail) {
+        std::printf("MISMATCH at frame %d: %s", f, what);
+        if (detail >= 0) std::printf(" (at $%04lX)", detail);
+        std::printf("\n  interpreter: A=%02X X=%02X Y=%02X S=%02X P=%02X cycles=%llu\n", ref.cpu().a, ref.cpu().x,
+                    ref.cpu().y, ref.cpu().s, ref.cpu().p, (unsigned long long)ref.cycles());
+        std::printf("  recompiled:  A=%02X X=%02X Y=%02X S=%02X P=%02X cycles=%llu\n", rec.cpu().a, rec.cpu().x,
+                    rec.cpu().y, rec.cpu().s, rec.cpu().p, (unsigned long long)rec.cycles());
+        return 1;
+    };
+
+    int furthest = 0;
+    for (int f = 0; f < frames; ++f) {
+        uint16_t b = 0;
+        if (!movie.frames.empty()) {
+            const auto& mf = movie.frames[size_t(f)];
+            b = mf.buttons;
+            if (mf.flags & smbg::MovieFrame::kReset) {
+                ref.reset();
+                runner.reset();
+            }
+        } else {
+            for (const auto& p : presses)
+                if (f >= p.start && f < p.start + p.length) b |= p.button;
+        }
+        ref.set_buttons(0, uint8_t(b));
+        rec.set_buttons(0, uint8_t(b));
+        ref.run_frame();
+        runner.run_frame();
+        ref.apu().samples().clear();
+        rec.apu().samples().clear();
+
+        if (ref.cycles() != rec.cycles()) return mismatch(f, "CPU cycle count", -1);
+        const auto& c1 = ref.cpu();
+        const auto& c2 = rec.cpu();
+        if (c1.a != c2.a || c1.x != c2.x || c1.y != c2.y || c1.s != c2.s || c1.p != c2.p)
+            return mismatch(f, "CPU registers", -1);
+        for (int a = 0; a < 0x800; ++a)
+            if (ref.ram()[a] != rec.ram()[a]) return mismatch(f, "RAM", a);
+        if (std::memcmp(ref.frame_indices(), rec.frame_indices(), 256 * 240 * sizeof(uint16_t)) != 0)
+            return mismatch(f, "picture", -1);
+        if (!quiet && (f + 1) % 600 == 0) std::printf("  frame %d ok\n", f + 1);
+        // SMB1 keeps the current world / level (0-based) at $075F / $075C.
+        // (Before the game initializes them they hold power-on garbage: ignore that.)
+        const uint8_t w = ref.ram()[0x75F], l = ref.ram()[0x75C];
+        if (w < 8 && l < 4) furthest = std::max(furthest, w * 4 + l);
+    }
+    std::printf("furthest level reached: %d-%d\n", furthest / 4 + 1, furthest % 4 + 1);
+    std::printf("verify smb1: %d frames identical (cycles, registers, RAM, picture). "
+                "%llu interpreter fallbacks",
+                frames, (unsigned long long)runner.fallbacks());
+    if (!runner.fallback_addresses().empty()) {
+        std::printf(" at:");
+        for (uint16_t a : runner.fallback_addresses()) std::printf(" $%04X", a);
+    }
+    std::printf("\n");
+    return runner.fallbacks() ? 3 : 0;
+}
+
+// --------------------------------------------------------------------------
+// state-test: save state -> play -> load -> replay the same input must reproduce the
+// same pictures. With --movie-out, also writes the input "as recorded" by Classic Mode
+// (rewound on load), which must be a valid continuous movie from power-on.
+
+uint64_t hash_video(const smbg::ClassicCore::Video& v) {
+    uint64_t h = 1469598103934665603ull;
+    for (int y = 0; y < v.height; ++y)
+        for (int x = 0; x < v.width; ++x) {
+            h ^= v.pixels[size_t(y) * v.pitch + x];
+            h *= 1099511628211ull;
+        }
+    return h;
+}
+
+int cmd_state_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    std::string movie_out;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie-out" && i + 1 < argc) movie_out = argv[++i];
+        else return usage();
+    }
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else if (game == "smw") id = smbg::GameId::SMW;
+    else return usage();
+
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    std::string err;
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / "tool-saves";
+    auto core = smbg::make_classic_core(roms, id, save_dir, false, &err);
+    if (!core) {
+        std::printf("%s\n", err.c_str());
+        return 2;
+    }
+    core->power();
+
+    // Bot input: press Start a few times, then run right and jump rhythmically.
+    auto input = [&](int f) -> uint16_t {
+        const bool snes = id == smbg::GameId::SMW;
+        const uint16_t start = snes ? (1 << 3) : 0x08, right = snes ? (1 << 7) : 0x80;
+        const uint16_t run = snes ? (1 << 1) : 0x02, jump = snes ? (1 << 0) : 0x01;
+        uint16_t b = 0;
+        if (f % 120 < 4 && f < 1500) b |= start;
+        if (f > 300) b |= right | run;
+        if (f > 300 && f % 45 < 12) b |= jump;
+        return b;
+    };
+
+    smbg::Movie movie;
+    movie.game_key = game;
+    int f = 0;
+    auto step = [&]() {
+        const uint16_t b = input(f);
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+        movie.frames.push_back(smbg::MovieFrame{b, 0});
+        ++f;
+    };
+
+    while (f < 900) step();
+    if (!core->save_state()) {
+        std::printf("state-test %s: save_state failed\n", game.c_str());
+        return 1;
+    }
+    const int saved_frame = f;
+    const size_t saved_movie = movie.frames.size();
+
+    // Play on, remembering the pictures, then load and replay the same frames.
+    std::vector<uint64_t> first;
+    for (int k = 0; k < 300; ++k) {
+        step();
+        first.push_back(hash_video(core->video()));
+    }
+    if (!core->load_state()) {
+        std::printf("state-test %s: load_state failed\n", game.c_str());
+        return 1;
+    }
+    f = saved_frame;
+    movie.frames.resize(saved_movie);  // what Classic Mode's recording does on load
+    for (int k = 0; k < 300; ++k) {
+        step();
+        if (hash_video(core->video()) != first[size_t(k)]) {
+            std::printf("state-test %s: MISMATCH %d frames after loading\n", game.c_str(), k + 1);
+            return 1;
+        }
+    }
+    while (f < 1800) step();
+    std::printf("state-test %s: save -> load -> replay reproduced 300 frames exactly\n", game.c_str());
+    if (!movie_out.empty() && movie.save(movie_out)) std::printf("  wrote %zu-frame movie to %s\n", movie.frames.size(), movie_out.c_str());
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return usage();
     const std::string cmd = argv[1];
+    if (cmd == "state-test") return cmd_state_test(argc, argv);
+    if (cmd == "verify") return cmd_verify(argc, argv);
     if (cmd == "check-roms") return cmd_check_roms(argc, argv);
     if (cmd == "test-rom") return cmd_test_rom(argc, argv);
     if (cmd == "run") return cmd_run(argc, argv);

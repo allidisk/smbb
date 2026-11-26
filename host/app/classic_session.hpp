@@ -6,6 +6,7 @@
 #include <string>
 
 #include "classic/core.hpp"
+#include "classic/movie.hpp"
 #include "rom/importer.hpp"
 
 namespace smbg {
@@ -16,11 +17,15 @@ class ClassicSession {
 public:
     ~ClassicSession() { stop(); }
 
+    // `recompiled`: run the static recompilation instead of the emulator (SMB1, M3+).
+    // Every session's input is recorded from power-on and saved to `movie_dir` on stop.
     bool start(SDL_Renderer* renderer, const RomSet& roms, GameId game,
-               const std::filesystem::path& save_dir, std::string* error);
+               const std::filesystem::path& save_dir, const std::filesystem::path& movie_dir,
+               bool recompiled, std::string* error);
     void stop();
     bool active() const { return core_ != nullptr; }
     GameId game() const { return game_; }
+    bool recompiled() const { return recompiled_; }
 
     // Advance by real time. On displays at a whole multiple of the console's rate
     // (60/120/180/240 Hz) one frame is locked to every k refreshes; otherwise frames
@@ -28,6 +33,14 @@ public:
     void update(double dt_seconds, double display_hz, uint16_t buttons);
     void set_paused(bool p);
     void reset();
+
+    // Save states (one quick slot per session). Loading one also rewinds the input
+    // recording to the moment of the save, so the saved movie stays one continuous
+    // run from power-on (still replayable by the recompilation verifier).
+    bool supports_states() const { return core_ && core_->supports_states(); }
+    bool has_state() const { return core_ && core_->has_state(); }
+    bool save_state();
+    bool load_state();
 
     // Draws the visible picture at 4:3, centered with black bars.
     void draw(SDL_Renderer* renderer, int window_w, int window_h);
@@ -46,6 +59,15 @@ private:
     double acc_ = 0.0;
     bool paused_ = false;
     int vsync_count_ = 0;
+    bool recompiled_ = false;
+
+    // Input recording
+    void save_movie();
+    Movie movie_;
+    std::filesystem::path movie_dir_;
+    bool reset_pending_ = false;
+    size_t state_movie_frames_ = 0;  // movie length when the state was saved
+    bool state_reset_pending_ = false;
 };
 
 }  // namespace smbg

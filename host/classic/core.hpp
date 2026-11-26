@@ -46,14 +46,24 @@ public:
     // Battery / disk saves (the core decides the file name inside `save_dir`).
     virtual void flush_save() {}
 
+    // Save states: one quick slot, kept in memory while the game runs.
+    // (Not available for recompiled games: their state includes a native call stack.)
+    virtual bool supports_states() const { return false; }
+    virtual bool save_state() { return false; }
+    virtual bool load_state() { return false; }
+    virtual bool has_state() const { return false; }
+
     // For tooling (RAM dumps).
     virtual const uint8_t* system_ram(size_t* size) = 0;
 };
 
 // Builds the right core for one of the collection's games. `save_dir` is where
 // battery / disk saves live.
+// `recompiled` runs the game's static recompilation instead of the emulator's CPU
+// (only where has_recompilation() says one was built).
 std::unique_ptr<ClassicCore> make_classic_core(const RomSet& roms, GameId game,
-                                               const std::filesystem::path& save_dir,
+                                               const std::filesystem::path& save_dir, bool recompiled,
                                                std::string* error);
+bool has_recompilation(GameId game);
 
 }  // namespace smbg

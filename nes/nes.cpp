@@ -36,6 +36,54 @@ void Nes::reset() {
     cpu_.reset();
 }
 
+std::unique_ptr<Nes::Snapshot> Nes::save_state() const {
+    auto s = std::make_unique<Snapshot>();
+    s->cpu = cpu_;
+    s->ppu = ppu_;
+    s->apu = apu_;
+    s->apu.samples().clear();
+    s->mapper = mapper_->clone();
+    s->ram = ram_;
+    s->open_bus = open_bus_;
+    s->cycles = cycles_;
+    s->master = master_;
+    s->ppu_clock = ppu_clock_;
+    for (int i = 0; i < 2; ++i) {
+        s->buttons[i] = buttons_[i];
+        s->shift[i] = shift_[i];
+    }
+    s->strobe = strobe_;
+    s->in_dma = in_dma_;
+    s->oam_dma_pending = oam_dma_pending_;
+    s->oam_dma_page = oam_dma_page_;
+    return s;
+}
+
+void Nes::load_state(const Snapshot& s) {
+    cpu_ = s.cpu;
+    ppu_ = s.ppu;
+    apu_ = s.apu;
+    mapper_ = s.mapper->clone();
+    // Re-point the copies at this machine's live parts.
+    cpu_.attach(this);
+    mapper_->ppu_dots = ppu_.total_dots_ptr();
+    mapper_->cpu_cycles = &cycles_;
+    ppu_.attach(mapper_.get());
+    ram_ = s.ram;
+    open_bus_ = s.open_bus;
+    cycles_ = s.cycles;
+    master_ = s.master;
+    ppu_clock_ = s.ppu_clock;
+    for (int i = 0; i < 2; ++i) {
+        buttons_[i] = s.buttons[i];
+        shift_[i] = s.shift[i];
+    }
+    strobe_ = s.strobe;
+    in_dma_ = s.in_dma;
+    oam_dma_pending_ = s.oam_dma_pending;
+    oam_dma_page_ = s.oam_dma_page;
+}
+
 void Nes::run_frame() {
     // Safety bound: a frame is ~29780 CPU cycles; stop after ~4 frames' worth regardless.
     const uint64_t limit = cycles_ + 120000;
@@ -89,7 +137,7 @@ uint8_t Nes::read_raw(uint16_t addr) {
     return mapper_->cpu_read(addr, open_bus_);
 }
 
-uint8_t Nes::cpu_read(uint16_t addr) {
+void Nes::dma_before_read(uint16_t addr) {
     if (oam_dma_pending_ && !in_dma_) oam_dma(addr);  // sprite DMA halts the CPU on its next read
     if (!in_dma_ && apu_.dmc_wants_byte()) {
         // DMC DMA: the CPU is halted; on the halt/alignment cycles it repeats its read
@@ -106,11 +154,24 @@ uint8_t Nes::cpu_read(uint16_t addr) {
         end_cycle(true);
         in_dma_ = false;
     }
+}
+
+uint8_t Nes::cpu_read(uint16_t addr) {
+    dma_before_read(addr);
     begin_cycle(true);
     const uint8_t v = read_raw(addr);
     open_bus_ = v;
     end_cycle(true);
     return v;
+}
+
+void Nes::cpu_fetch_known(uint16_t addr, uint8_t v) {
+    // Same cycle as cpu_read(addr) of program ROM (which has no read side effects),
+    // but the value is already known to the caller.
+    dma_before_read(addr);
+    begin_cycle(true);
+    open_bus_ = v;
+    end_cycle(true);
 }
 
 void Nes::cpu_write(uint16_t addr, uint8_t v) {

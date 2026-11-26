@@ -30,6 +30,9 @@ class Mapper {
 public:
     virtual ~Mapper() = default;
 
+    // Full copy of the cartridge state (save states).
+    virtual std::unique_ptr<Mapper> clone() const = 0;
+
     virtual void power() {}
     virtual void reset() {}
 

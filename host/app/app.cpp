@@ -25,11 +25,33 @@ constexpr Color kGreen{96, 220, 120};
 constexpr Color kRed{240, 88, 72};
 
 // Shown in the menu footer: the milestone this build belongs to.
-constexpr const char* kBuildLabel = "M2";
+constexpr const char* kBuildLabel = "M3";
 
 // Menu motion, in real time (not frames) so it looks the same at 60, 144 or 180 Hz.
 constexpr uint64_t kBackgroundMsPerPixel = 125;  // background grid drift: 8 px per second
 constexpr uint64_t kCursorBlinkMs = 333;         // cursor blink: on 2 beats, off 1
+
+struct ClassicEntry {
+    GameId id;
+    const char* title;
+    const char* about;
+    bool recompiled;
+};
+
+// Classic Mode's game list. The last entry (M3 test) only appears once the build has
+// produced the SMB1 recompilation from your ROM.
+std::vector<ClassicEntry> classic_entries() {
+    std::vector<ClassicEntry> v = {
+        {GameId::SMB1, "SUPER MARIO BROS.", "1985 - NES", false},
+        {GameId::LostLevels, "THE LOST LEVELS", "1986 - Famicom Disk System", false},
+        {GameId::SMB2USA, "SUPER MARIO BROS. 2", "1988 - NES", false},
+        {GameId::SMB3, "SUPER MARIO BROS. 3", "1988 - NES", false},
+        {GameId::SMW, "SUPER MARIO WORLD", "1990 - Super NES", false},
+    };
+    if (has_recompilation(GameId::SMB1))
+        v.push_back({GameId::SMB1, "SMB1 RECOMPILED", "M3 test: the static recompilation", true});
+    return v;
+}
 
 bool cursor_visible() { return (SDL_GetTicks() / kCursorBlinkMs) % 3 != 2; }
 
@@ -172,6 +194,13 @@ int App::run(const AppOptions& opts) {
                 toggle_fullscreen();
                 continue;
             }
+            // Quick save / load while a game is running: F5 saves, F8 loads.
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing &&
+                (e.key.key == SDLK_F5 || e.key.key == SDLK_F8)) {
+                if (e.key.key == SDLK_F5) do_save_state();
+                else do_load_state();
+                continue;
+            }
             if (screen_ == Screen::Splash) {
                 // Any key, button or click skips the current card.
                 const bool press = (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) ||
@@ -262,7 +291,8 @@ bool App::init(const AppOptions& opts) {
     } else {
         rom_dirs_ = opts.rom_dirs;
     }
-    save_dir_ = exe_dir / "saves";  // portable: saves live next to the exe
+    save_dir_ = exe_dir / "saves";    // portable: saves live next to the exe
+    movie_dir_ = exe_dir / "movies";  // input recordings of every Classic session
     rescan_roms();
 
     splash_start_ms_ = SDL_GetTicks();
@@ -279,6 +309,7 @@ bool App::init(const AppOptions& opts) {
         const std::string key = opts.start_screen.substr(5);
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
+        if (key == "smb1-recomp") start_classic(GameId::SMB1, true);
     }
     else if (opts.start_screen == "remix") { screen_ = Screen::ModeInfo; mode_ = Mode::Remix; }
     else if (opts.start_screen == "freeplay") { screen_ = Screen::ModeInfo; mode_ = Mode::Freeplay; }
@@ -322,9 +353,9 @@ void App::update_display_hz() {
     SDL_Log("Display refresh: %.3f Hz", display_hz_);
 }
 
-void App::start_classic(GameId game) {
+void App::start_classic(GameId game, bool recompiled) {
     std::string err;
-    if (!classic_.start(renderer_, roms_, game, save_dir_, &err)) {
+    if (!classic_.start(renderer_, roms_, game, save_dir_, movie_dir_, recompiled, &err)) {
         message_ = std::string("Could not start: ") + err;
         SDL_Log("%s", message_.c_str());
         screen_ = Screen::ClassicSelect;
@@ -387,20 +418,21 @@ void App::on_action(MenuAction a) {
             break;
 
         case Screen::ClassicSelect: {
-            constexpr int kGames = int(GameId::FdsBios);  // the five games
+            const auto entries = classic_entries();
+            const int kGames = int(entries.size());
             if (a == MenuAction::Up || a == MenuAction::Down) {
                 const int d = (a == MenuAction::Up) ? -1 : 1;
                 classic_index_ = (classic_index_ + d + kGames) % kGames;
                 message_.clear();
                 audio_.ui_move();
             } else if (a == MenuAction::Confirm) {
-                const GameId g = GameId(classic_index_);
-                if (!roms_.has(g)) {
+                const ClassicEntry& e = entries[size_t(classic_index_)];
+                if (!roms_.has(e.id)) {
                     audio_.ui_back();
                     message_ = "This game's ROM wasn't found. See ROM Check.";
                 } else {
                     audio_.ui_confirm();
-                    start_classic(g);
+                    start_classic(e.id, e.recompiled);
                 }
             } else if (a == MenuAction::Back) {
                 audio_.ui_back();
@@ -419,19 +451,30 @@ void App::on_action(MenuAction a) {
                 }
                 break;
             }
+            // Pause menu: RESUME, SAVE STATE, LOAD STATE, RESET, QUIT TO MENU
             if (a == MenuAction::Up || a == MenuAction::Down) {
                 const int d = (a == MenuAction::Up) ? -1 : 1;
-                pause_index_ = (pause_index_ + d + 3) % 3;
+                pause_index_ = (pause_index_ + d + kPauseItems) % kPauseItems;
                 audio_.ui_move();
             } else if (a == MenuAction::Back || a == MenuAction::Pause ||
                        (a == MenuAction::Confirm && pause_index_ == 0)) {
                 paused_ = false;
                 classic_.set_paused(false);
             } else if (a == MenuAction::Confirm && pause_index_ == 1) {
+                if (do_save_state()) {  // resume right away, like a quick save
+                    paused_ = false;
+                    classic_.set_paused(false);
+                }
+            } else if (a == MenuAction::Confirm && pause_index_ == 2) {
+                if (do_load_state()) {
+                    paused_ = false;
+                    classic_.set_paused(false);
+                }
+            } else if (a == MenuAction::Confirm && pause_index_ == 3) {
                 classic_.reset();
                 paused_ = false;
                 classic_.set_paused(false);
-            } else if (a == MenuAction::Confirm && pause_index_ == 2) {
+            } else if (a == MenuAction::Confirm && pause_index_ == 4) {
                 audio_.ui_back();
                 stop_classic();
             }
@@ -478,6 +521,7 @@ void App::render() {
         case Screen::ClassicSelect: draw_classic_select(); break;
         case Screen::Playing: if (paused_) draw_pause(); break;
     }
+    if (screen_ == Screen::Playing) draw_toast();
 
     // Scale to the window with black bars where the aspect ratio doesn't match.
     SDL_SetRenderTarget(renderer_, nullptr);
@@ -488,7 +532,7 @@ void App::render() {
     const SDL_FRect dst = view::fit_rect(ww, wh, view_w_, view::kHeight);
     if (playing) classic_.draw(renderer_, ww, wh);
     else if (screen_ != Screen::Splash) draw_background(dst);
-    if (!playing || paused_) {
+    if (!playing || paused_ || toast_visible()) {
         // Drawing translucent shapes onto a cleared (transparent) canvas leaves its colors
         // already multiplied by alpha, so composite it as premultiplied: exact colors.
         SDL_SetTextureBlendMode(target_, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
@@ -502,23 +546,14 @@ void App::draw_classic_select() {
     logo_.draw_centered(cx, 8, "CLASSIC MODE", 24, LogoStyle::Gold);
     font_.draw_centered(renderer_, cx, 40, "The originals, exactly as they played.", kGrey);
 
-    struct Entry {
-        GameId id;
-        const char* title;
-        const char* about;
-    };
-    static constexpr Entry kGames[] = {
-        {GameId::SMB1, "SUPER MARIO BROS.", "1985 - NES"},
-        {GameId::LostLevels, "THE LOST LEVELS", "1986 - Famicom Disk System"},
-        {GameId::SMB2USA, "SUPER MARIO BROS. 2", "1988 - NES"},
-        {GameId::SMB3, "SUPER MARIO BROS. 3", "1988 - NES"},
-        {GameId::SMW, "SUPER MARIO WORLD", "1990 - Super NES"},
-    };
+    const auto kGames = classic_entries();
+    const int count = int(kGames.size());
+    if (classic_index_ >= count) classic_index_ = 0;
 
-    const float panel_w = 250, top = 62, step = 16;
-    fill_rect(renderer_, cx - panel_w / 2, top - 6, panel_w, step * 5 + 8, Color{8, 8, 24, 170});
-    for (int i = 0; i < 5; ++i) {
-        const Entry& g = kGames[i];
+    const float panel_w = 250, top = 58, step = 16;
+    fill_rect(renderer_, cx - panel_w / 2, top - 6, panel_w, step * float(count) + 8, Color{8, 8, 24, 170});
+    for (int i = 0; i < count; ++i) {
+        const ClassicEntry& g = kGames[size_t(i)];
         const bool sel = i == classic_index_;
         const bool avail = roms_.has(g.id);
         const float y = top + i * step;
@@ -526,11 +561,12 @@ void App::draw_classic_select() {
         if (sel) fill_rect(renderer_, cx - panel_w / 2, y - 4, panel_w, step, Color{60, 64, 120, 200});
         font_.draw(renderer_, x, y, g.title, sel ? kWhite : (avail ? kGrey : kDim));
         if (!roms_.has(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("--"), y, "--", kRed);
+        else if (g.recompiled) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("M3"), y, "M3", kGold);
         if (sel && cursor_visible()) font_.draw(renderer_, x - 14, y, ">", kGold);
     }
 
-    float y = top + step * 5 + 12;
-    font_.draw_centered(renderer_, cx, y, kGames[classic_index_].about, kGrey);
+    float y = top + step * float(count) + 10;
+    font_.draw_centered(renderer_, cx, y, kGames[size_t(classic_index_)].about, kGrey);
     y += 14;
     if (!message_.empty()) {
         for (auto& line : Font::wrap(message_, size_t((view_w_ - 24) / Font::kCell))) {
@@ -545,19 +581,77 @@ void App::draw_classic_select() {
     font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK: MENU")), fy, "BACK: MENU", kGrey);
 }
 
+bool App::do_save_state() {
+    if (!classic_.supports_states()) {
+        audio_.ui_back();
+        show_toast("SAVE STATES: NOT IN RECOMPILED GAMES");
+        return false;
+    }
+    if (!classic_.save_state()) {
+        audio_.ui_back();
+        show_toast("COULDN'T SAVE STATE");
+        return false;
+    }
+    audio_.ui_confirm();
+    show_toast("STATE SAVED");
+    return true;
+}
+
+bool App::do_load_state() {
+    if (!classic_.supports_states()) {
+        audio_.ui_back();
+        show_toast("SAVE STATES: NOT IN RECOMPILED GAMES");
+        return false;
+    }
+    if (!classic_.has_state()) {
+        audio_.ui_back();
+        show_toast("NO STATE SAVED YET (F5 SAVES)");
+        return false;
+    }
+    if (!classic_.load_state()) {
+        audio_.ui_back();
+        show_toast("COULDN'T LOAD STATE");
+        return false;
+    }
+    audio_.ui_confirm();
+    show_toast("STATE LOADED");
+    return true;
+}
+
+void App::show_toast(std::string text) {
+    toast_ = std::move(text);
+    toast_until_ms_ = SDL_GetTicks() + 1600;
+}
+
+bool App::toast_visible() const { return !toast_.empty() && SDL_GetTicks() < toast_until_ms_; }
+
+void App::draw_toast() {
+    if (!toast_visible()) return;
+    const float w = float(Font::width(toast_) + 16), h = 16;
+    const float x = std::floor((view_w_ - w) * 0.5f), y = 10;
+    fill_rect(renderer_, x, y, w, h, Color{12, 12, 34, 225});
+    fill_rect(renderer_, x, y + h - 2, w, 2, kGold);
+    font_.draw(renderer_, x + 8, y + 4, toast_, kWhite);
+}
+
 void App::draw_pause() {
     const float cx = view_w_ * 0.5f, cy = view::kHeight * 0.5f;
-    const float w = 176, h = 92;
+    const float w = 196, h = 124;
     fill_rect(renderer_, 0, 0, float(view_w_), float(view::kHeight), Color{0, 0, 0, 120});
     fill_rect(renderer_, cx - w / 2, cy - h / 2, w, h, Color{12, 12, 34, 235});
     fill_rect(renderer_, cx - w / 2, cy - h / 2, w, 2, kGold);
     logo_.draw_centered(cx, cy - h / 2 + 6, "PAUSED", 20, LogoStyle::Gold);
-    static constexpr const char* kItems[] = {"RESUME", "RESET", "QUIT TO MENU"};
-    for (int i = 0; i < 3; ++i) {
-        const float y = cy - 8 + i * 14;
+    static constexpr const char* kItems[kPauseItems] = {"RESUME", "SAVE STATE", "LOAD STATE", "RESET",
+                                                        "QUIT TO MENU"};
+    static constexpr const char* kKeys[kPauseItems] = {"", "F5", "F8", "", ""};
+    const bool states = classic_.supports_states();
+    for (int i = 0; i < kPauseItems; ++i) {
+        const float y = cy - 24 + i * 14;
         const bool sel = i == pause_index_;
-        const float x = cx - 52;
-        font_.draw(renderer_, x, y, kItems[i], sel ? kWhite : kGrey);
+        const bool dim = (i == 1 || i == 2) && (!states || (i == 2 && !classic_.has_state()));
+        const float x = cx - 70;
+        font_.draw(renderer_, x, y, kItems[i], dim ? kDim : (sel ? kWhite : kGrey));
+        if (kKeys[i][0] && states) font_.draw(renderer_, cx + 70 - Font::width(kKeys[i]), y, kKeys[i], kDim);
         if (sel) font_.draw(renderer_, x - 14, y, ">", kGold);
     }
 }

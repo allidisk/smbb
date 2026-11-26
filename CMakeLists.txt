@@ -109,10 +109,43 @@ include(${CMAKE_SOURCE_DIR}/cmake/bsnes.cmake)
 add_library(smbg_classic STATIC
   host/classic/nes_carts.cpp
   host/classic/nes_core.cpp
-  host/classic/snes_core.cpp)
+  host/classic/snes_core.cpp
+  host/classic/movie.cpp)
 target_include_directories(smbg_classic PUBLIC host)
-target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes)
+target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_rt_nes smbg_recomp_smb1)
 smbg_target_defaults(smbg_classic)
+
+# ---------------------------------------------------------------------------
+# Static recompilation (M3+): the recompiler, its runtime, and the generated games
+# ---------------------------------------------------------------------------
+add_executable(recomp6502 tools/recomp6502/main.cpp)
+target_link_libraries(recomp6502 PRIVATE smbg_rom)
+target_include_directories(recomp6502 PRIVATE ${CMAKE_SOURCE_DIR})
+smbg_target_defaults(recomp6502)
+
+add_library(smbg_rt_nes STATIC runtime/nes/runner.cpp)
+target_include_directories(smbg_rt_nes PUBLIC ${CMAKE_SOURCE_DIR})
+target_link_libraries(smbg_rt_nes PUBLIC smbg_nes)
+smbg_target_defaults(smbg_rt_nes)
+
+# Generated from the user's own ROM at build time (into build/, never committed).
+# Without the ROM the recompiler writes a stub and the game falls back to the interpreter.
+function(smbg_recompile game)
+  set(gen ${CMAKE_BINARY_DIR}/generated/${game}_recomp.cpp)
+  add_custom_command(
+    OUTPUT  ${gen}
+    COMMAND recomp6502 --game ${game}
+            --config ${CMAKE_SOURCE_DIR}/games/${game}/recomp.cfg
+            --config ${CMAKE_SOURCE_DIR}/games/${game}/entries.cfg
+            --out ${gen}
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    DEPENDS recomp6502 ${CMAKE_SOURCE_DIR}/games/${game}/recomp.cfg ${CMAKE_SOURCE_DIR}/games/${game}/entries.cfg
+    COMMENT "Recompiling ${game} from your ROM")
+  add_library(smbg_recomp_${game} STATIC ${gen})
+  target_link_libraries(smbg_recomp_${game} PUBLIC smbg_rt_nes)
+  target_compile_options(smbg_recomp_${game} PRIVATE -O2 -Wno-unused-label)
+endfunction()
+smbg_recompile(smb1)
 
 # ---------------------------------------------------------------------------
 # Main application
@@ -135,7 +168,7 @@ smbg_target_defaults(SuperMarioBeginnings)
 # smbg-tool: console companion (ROM check now; recompiler/verifier helpers later)
 # ---------------------------------------------------------------------------
 add_executable(smbg-tool tools/smbg-tool/main.cpp)
-target_link_libraries(smbg-tool PRIVATE smbg_classic miniz)
+target_link_libraries(smbg-tool PRIVATE smbg_classic smbg_recomp_smb1 miniz)
 smbg_target_defaults(smbg-tool)
 
 # ---------------------------------------------------------------------------
@@ -152,3 +185,4 @@ set(SMBG_TEST_ROMS ${CMAKE_BINARY_DIR}/_deps/nes-test-roms)
 if(EXISTS ${SMBG_TEST_ROMS})
   include(${CMAKE_SOURCE_DIR}/tests/nes_test_roms.cmake)
 endif()
+include(${CMAKE_SOURCE_DIR}/tests/recomp_tests.cmake)

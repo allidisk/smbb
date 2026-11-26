@@ -20,7 +20,7 @@ struct AppOptions {
     int screenshot_delay_ms = 0;                  // wait this long before the screenshot
     // splash (default) | main | romcheck | story | classic | remix | freeplay
     // splash1 / splash2 = show that splash card frozen fully visible (for screenshots)
-    // play:smb1 | play:smb2j | play:smb2u | play:smb3 = start a Classic game directly
+    // play:smb1 | play:smb2j | play:smb2u | play:smb3 | play:smw | play:smb1-recomp
     std::string start_screen = "splash";
     int window_w = 1280, window_h = 720;
 };
@@ -40,7 +40,7 @@ private:
     void toggle_fullscreen();
     void update_view_size();
 
-    void start_classic(GameId game);
+    void start_classic(GameId game, bool recompiled = false);
     void stop_classic();
     void update_display_hz();
 
@@ -56,6 +56,11 @@ private:
     void draw_footer_status();
     void draw_classic_select();
     void draw_pause();
+    void draw_toast();
+    bool do_save_state();
+    bool do_load_state();
+    void show_toast(std::string text);
+    bool toast_visible() const;
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
@@ -73,10 +78,14 @@ private:
 
     ClassicSession classic_;
     std::filesystem::path save_dir_;
+    std::filesystem::path movie_dir_;
     double display_hz_ = 60.0;
     int classic_index_ = 0;
     bool paused_ = false;
     int pause_index_ = 0;
+    static constexpr int kPauseItems = 5;
+    std::string toast_;  // short message over the game ("STATE SAVED")
+    uint64_t toast_until_ms_ = 0;
     bool pause_combo_prev_ = false;
     std::string message_;  // last error to show on the Classic select screen
 

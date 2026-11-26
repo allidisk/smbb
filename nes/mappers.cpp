@@ -46,6 +46,7 @@ protected:
 class Nrom final : public CartBase {
 public:
     using CartBase::CartBase;
+    std::unique_ptr<Mapper> clone() const override { return std::make_unique<Nrom>(*this); }
     uint8_t cpu_read(uint16_t addr, uint8_t open_bus) override {
         if (addr >= 0x8000) return info_.prg[(addr - 0x8000) % info_.prg.size()];
         if (addr >= 0x6000) return prg_ram_[addr - 0x6000];
@@ -67,6 +68,7 @@ public:
 class Mmc1 final : public CartBase {
 public:
     using CartBase::CartBase;
+    std::unique_ptr<Mapper> clone() const override { return std::make_unique<Mmc1>(*this); }
     void power() override {
         shift_ = 0x10;
         control_ = 0x0C;
@@ -145,6 +147,7 @@ private:
 class Mmc3 final : public CartBase {
 public:
     using CartBase::CartBase;
+    std::unique_ptr<Mapper> clone() const override { return std::make_unique<Mmc3>(*this); }
     void power() override {
         select_ = 0;
         std::fill(std::begin(regs_), std::end(regs_), 0);

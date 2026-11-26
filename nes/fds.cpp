@@ -199,6 +199,7 @@ private:
 // ---------------------------------------------------------------------------
 class Fds final : public Mapper {
 public:
+    std::unique_ptr<Mapper> clone() const override { return std::make_unique<Fds>(*this); }
     explicit Fds(CartInfo info) : bios_(std::move(info.fds_bios)) {
         const size_t sides = info.fds_disk.size() / kSideSize;
         for (size_t s = 0; s < sides; ++s)

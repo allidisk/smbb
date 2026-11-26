@@ -147,6 +147,22 @@ public:
         if (f.write(reinterpret_cast<const char*>(p), std::streamsize(n))) last_sram_.assign(p, p + n);
     }
 
+    bool supports_states() const override { return true; }
+    bool save_state() override {
+        const size_t n = retro_serialize_size();
+        if (!n) return false;
+        std::vector<uint8_t> buf(n);
+        if (!retro_serialize(buf.data(), n)) return false;
+        slot_ = std::move(buf);
+        return true;
+    }
+    bool load_state() override {
+        if (slot_.empty() || !retro_unserialize(slot_.data(), slot_.size())) return false;
+        audio_.clear();
+        return true;
+    }
+    bool has_state() const override { return !slot_.empty(); }
+
     const uint8_t* system_ram(size_t* size) override {
         *size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
         return static_cast<const uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
@@ -247,6 +263,7 @@ private:
     int width_ = 256, height_ = 224, pitch_ = 256;
     std::vector<float> audio_;
     std::vector<uint8_t> last_sram_;
+    std::vector<uint8_t> slot_;  // save state
     uint64_t frames_ = 0;
 };
 

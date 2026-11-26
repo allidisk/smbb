@@ -29,6 +29,32 @@ public:
 
     bool jammed() const { return jammed_; }
 
+    // ---- Used by recompiled code (runtime/nes), so it shares this exact logic ----
+    // An NMI/IRQ is due at this instruction boundary.
+    bool interrupt_due() const { return prev_need_nmi_ || prev_run_irq_; }
+    // Runs the 7-cycle interrupt sequence pushing `return_pc`; returns the handler address.
+    uint16_t take_interrupt(uint16_t return_pc) {
+        pc = return_pc;
+        interrupt();
+        return pc;
+    }
+    // A taken branch without a page cross ignores an IRQ raised during its last cycle.
+    void branch_irq_quirk() {
+        if (run_irq_ && !prev_run_irq_) run_irq_ = false;
+    }
+    // BRK's vector (an NMI arriving during BRK hijacks it). Clears the NMI if taken.
+    uint16_t brk_vector() {
+        if (need_nmi_) {
+            need_nmi_ = false;
+            return 0xFFFA;
+        }
+        return 0xFFFE;
+    }
+    void suppress_interrupt_poll() {
+        prev_need_nmi_ = false;
+        prev_run_irq_ = false;
+    }
+
     // Registers (public for debuggers, tests and save states)
     uint16_t pc = 0;
     uint8_t a = 0, x = 0, y = 0, s = 0xFD, p = 0x24;

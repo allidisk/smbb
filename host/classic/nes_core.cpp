@@ -4,8 +4,13 @@
 #include "classic/core.hpp"
 #include "classic/nes_carts.hpp"
 #include "nes/nes.hpp"
+#include "runtime/nes/runner.hpp"
 
 namespace fs = std::filesystem;
+
+namespace smbg::rt {
+extern const Module kModule_smb1;  // generated from the user's ROM (build/generated)
+}
 
 namespace smbg {
 
@@ -14,9 +19,17 @@ std::unique_ptr<ClassicCore> make_snes_core(const RomSet& roms, GameId game, con
 
 namespace {
 
+const rt::Module* recompilation_for(GameId game) {
+    if (game == GameId::SMB1 && rt::kModule_smb1.function_count > 0) return &rt::kModule_smb1;
+    return nullptr;
+}
+
 class NesCore final : public ClassicCore {
 public:
-    bool init(const RomSet& roms, GameId game, const fs::path& save_dir, std::string* error) {
+    // `module`: run this static recompilation instead of the interpreter (may be null).
+    bool init(const RomSet& roms, GameId game, const fs::path& save_dir, const rt::Module* module,
+              std::string* error) {
+        module_ = module;
         nes::CartInfo cart;
         if (!make_nes_cart(roms, game, cart, error)) return false;
         if (!nes_.load(std::move(cart), error)) return false;
@@ -35,10 +48,17 @@ public:
         return true;
     }
 
-    void power() override { nes_.power(); }
-    void reset() override { nes_.reset(); }
+    void power() override {
+        nes_.power();
+        if (module_) runner_.attach(&nes_, *module_);
+    }
+    void reset() override {
+        if (module_) runner_.reset();
+        else nes_.reset();
+    }
     void run_frame() override {
-        nes_.run_frame();
+        if (module_) runner_.run_frame();
+        else nes_.run_frame();
         auto& s = nes_.apu().samples();
         for (float v : s) audio_.push_back(v * 1.6f);  // the NES mix peaks well below full scale
         s.clear();
@@ -65,6 +85,20 @@ public:
         if (f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) m->clear_save_dirty();
     }
 
+    bool supports_states() const override { return module_ == nullptr; }
+    bool save_state() override {
+        if (module_) return false;
+        slot_ = nes_.save_state();
+        return true;
+    }
+    bool load_state() override {
+        if (module_ || !slot_) return false;
+        nes_.load_state(*slot_);
+        audio_.clear();
+        return true;
+    }
+    bool has_state() const override { return slot_ != nullptr; }
+
     const uint8_t* system_ram(size_t* size) override {
         *size = 0x800;
         return nes_.ram();
@@ -74,6 +108,9 @@ public:
 
 private:
     nes::Nes nes_;
+    const rt::Module* module_ = nullptr;
+    rt::Runner runner_;
+    std::unique_ptr<nes::Nes::Snapshot> slot_;
     std::vector<uint32_t> rgba_;
     std::vector<float> audio_;
     fs::path save_path_;
@@ -82,15 +119,22 @@ private:
 
 }  // namespace
 
+bool has_recompilation(GameId game) { return recompilation_for(game) != nullptr; }
+
 std::unique_ptr<ClassicCore> make_classic_core(const RomSet& roms, GameId game, const fs::path& save_dir,
-                                               std::string* error) {
+                                               bool recompiled, std::string* error) {
     if (game == GameId::SMW) return make_snes_core(roms, game, save_dir, error);
     if (!is_nes_game(game)) {
         if (error) *error = "not a playable game";
         return nullptr;
     }
     auto core = std::make_unique<NesCore>();
-    if (!core->init(roms, game, save_dir, error)) return nullptr;
+    const rt::Module* module = recompiled ? recompilation_for(game) : nullptr;
+    if (recompiled && !module) {
+        if (error) *error = "no recompilation of this game was built";
+        return nullptr;
+    }
+    if (!core->init(roms, game, save_dir, module, error)) return nullptr;
     return core;
 }
 

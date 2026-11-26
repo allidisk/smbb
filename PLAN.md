@@ -457,8 +457,10 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - 🛑 **Test:** Classic Mode plays SMW. **Classic Mode is now complete for all 5.**
 
 ### M3 — 6502 recompiler + SMB1 recomp
-- Recompiler, `nes_rt`, SMB1 config from doppelganger's disassembly, lockstep verifier.
+- Recompiler, `nes_rt`, SMB1 config, lockstep verifier.
+  - **As built:** no disassembly was needed. Tracing from the vectors, plus automatic detection of SMB1's JumpEngine and its tables, reaches all the code the emulator executes. Emulator coverage is the safety net.
 - A full 8-4 playthrough movie verifies with zero RAM diffs and zero interpreter fallbacks.
+  - **As built:** Classic Mode records every session as a movie, so the 8-4 run is your own playthrough, verified with `smbg-tool verify smb1 --movie`.
 - 🛑 **Test:** play recompiled SMB1 at native res. It should feel identical to Classic. Try to break it.
 
 ### M4 — Lost Levels, SMB2, SMB3 recomps

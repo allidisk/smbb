@@ -10,9 +10,10 @@ namespace fs = std::filesystem;
 namespace smbg {
 
 bool ClassicSession::start(SDL_Renderer* renderer, const RomSet& roms, GameId game,
-                           const fs::path& save_dir, std::string* error) {
+                           const fs::path& save_dir, const fs::path& movie_dir, bool recompiled,
+                           std::string* error) {
     stop();
-    auto core = make_classic_core(roms, game, save_dir, error);
+    auto core = make_classic_core(roms, game, save_dir, recompiled, error);
     if (!core) return false;
 
     SDL_AudioSpec spec{SDL_AUDIO_F32, core->audio_channels(), core->audio_rate()};
@@ -27,11 +28,34 @@ bool ClassicSession::start(SDL_Renderer* renderer, const RomSet& roms, GameId ga
     acc_ = 0;
     paused_ = false;
     vsync_count_ = 0;
+    recompiled_ = recompiled;
+    const KnownRom* info = find_known_by_id(game);
+    movie_ = Movie{};
+    movie_.game_key = info ? info->key : "game";
+    movie_dir_ = movie_dir;
+    reset_pending_ = false;
     return true;
 }
 
+void ClassicSession::save_movie() {
+    // Keep anything longer than ~10 seconds, named by game and local time.
+    if (movie_.frames.size() < 600 || movie_dir_.empty()) return;
+    SDL_Time now = 0;
+    SDL_GetCurrentTime(&now);
+    SDL_DateTime dt{};
+    SDL_TimeToDateTime(now, &dt, true);
+    char name[96];
+    SDL_snprintf(name, sizeof(name), "%s%s_%04d%02d%02d-%02d%02d%02d.smbgmov", movie_.game_key.c_str(),
+                 recompiled_ ? "-recomp" : "", dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+    if (movie_.save(movie_dir_ / name)) SDL_Log("Classic: recorded %zu frames to %s", movie_.frames.size(), name);
+}
+
 void ClassicSession::stop() {
-    if (core_) core_->flush_save();
+    if (core_) {
+        core_->flush_save();
+        save_movie();
+    }
+    movie_.frames.clear();
     core_.reset();  // the SNES core also writes its battery save on unload
     if (stream_) SDL_DestroyAudioStream(stream_);
     if (tex_) SDL_DestroyTexture(tex_);
@@ -52,11 +76,30 @@ void ClassicSession::set_paused(bool p) {
 void ClassicSession::reset() {
     if (!core_) return;
     core_->reset();
+    reset_pending_ = true;  // recorded with the next frame
     if (stream_) SDL_ClearAudioStream(stream_);
+}
+
+bool ClassicSession::save_state() {
+    if (!core_ || !core_->save_state()) return false;
+    state_movie_frames_ = movie_.frames.size();
+    state_reset_pending_ = reset_pending_;
+    return true;
+}
+
+bool ClassicSession::load_state() {
+    if (!core_ || !core_->load_state()) return false;
+    // Rewind the recording too: everything after the save never happened.
+    if (movie_.frames.size() > state_movie_frames_) movie_.frames.resize(state_movie_frames_);
+    reset_pending_ = state_reset_pending_;
+    if (stream_) SDL_ClearAudioStream(stream_);
+    return true;
 }
 
 void ClassicSession::run_one_frame(uint16_t buttons) {
     core_->set_buttons(buttons);
+    movie_.frames.push_back(MovieFrame{buttons, uint8_t(reset_pending_ ? MovieFrame::kReset : 0)});
+    reset_pending_ = false;
 
     // Keep ~3 frames of audio queued by nudging playback speed by at most 0.5%
     // (inaudible), so the queue neither drains nor grows and no frame is ever skipped.

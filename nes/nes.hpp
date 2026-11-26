@@ -28,6 +28,23 @@ public:
     void power();
     void reset();
 
+    // Save states: a complete copy of the machine (CPU, PPU, APU, cartridge, RAM).
+    struct Snapshot {
+        Cpu cpu;
+        Ppu ppu;
+        Apu apu;
+        std::unique_ptr<Mapper> mapper;
+        std::array<uint8_t, 0x800> ram{};
+        uint8_t open_bus = 0;
+        uint64_t cycles = 0, master = 0, ppu_clock = 0;
+        uint8_t buttons[2] = {}, shift[2] = {};
+        bool strobe = false, in_dma = false, oam_dma_pending = false;
+        uint8_t oam_dma_page = 0;
+    };
+    
+    std::unique_ptr<Snapshot> save_state() const;
+    void load_state(const Snapshot& s);
+
     // Runs until the PPU finishes a frame (enters vblank).
     void run_frame();
 
@@ -46,6 +63,9 @@ public:
 
     // CPU bus (each call is one CPU cycle)
     uint8_t cpu_read(uint16_t addr);
+    // A read cycle of program ROM whose value the caller already knows (recompiled code
+    // fetching its own opcode/operand bytes): identical timing, DMA and open-bus effects.
+    void cpu_fetch_known(uint16_t addr, uint8_t v);
     void cpu_write(uint16_t addr, uint8_t v);
 
 private:
@@ -55,6 +75,7 @@ private:
     void end_cycle(bool read);
     void run_ppu();
     void oam_dma(uint16_t halted_addr);
+    void dma_before_read(uint16_t addr);
     void dmc_dma();
     uint8_t read_raw(uint16_t addr);  // bus read without the cycle
 

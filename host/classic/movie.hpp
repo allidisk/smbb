@@ -3,8 +3,9 @@
 // Classic Mode records every session automatically; the recompilation verifier replays
 // them (identical input => the recompiled game must match the emulator exactly).
 //
-// File (.smbgmov): "SMBGMOV1", game key (8 bytes, NUL-padded), u32 frame count, then per
-// frame: u16 buttons (core-specific bits), u8 flags (bit 0: console reset before this frame).
+// File (.smbgmov): "SMBGMOV2", u16 key length + game key, u32 frame count, then per frame:
+// u16 buttons (core-specific bits), u8 flags (bit 0: console reset before this frame).
+// ("SMBGMOV1" files, with an 8-byte NUL-padded key, still load.)
 #include <cstdint>
 #include <filesystem>
 #include <string>

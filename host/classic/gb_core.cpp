@@ -18,6 +18,8 @@ namespace {
 
 constexpr int kWidth = 160, kHeight = 144;
 constexpr double kFrameHz = 4194304.0 / 70224.0;  // ~59.73
+// One frame of real time in SameBoy's 8 MHz units (70224 CPU clocks at 4 MHz).
+constexpr int64_t kTicksPerFrame = 70224 * 2;
 
 class GbCore final : public ClassicCore {
 public:
@@ -39,11 +41,18 @@ public:
         }
         boot_ = boot;
         rom_ = rom;
+        GB_random_seed(kSeed);  // see restart()
         gb_ = GB_init(GB_alloc(), color ? GB_MODEL_CGB_E : GB_MODEL_DMG_B);
         GB_set_user_data(gb_, this);
         GB_set_boot_rom_load_callback(gb_, &GbCore::boot_cb);
         GB_set_rgb_encode_callback(gb_, &GbCore::rgb_cb);
-        GB_set_pixels_output(gb_, frame_.data());
+        GB_set_pixels_output(gb_, work_.data());
+        GB_set_vblank_callback(gb_, &GbCore::vblank_cb);
+        // The host paces frames (run_frame runs one frame of game time): stop SameBoy from
+        // sleeping to real time inside GB_run, without skipping any frames.
+        GB_set_turbo_mode(gb_, true, true);
+        GB_set_turbo_cap(gb_, 0);
+        GB_set_log_callback(gb_, [](GB_gameboy_t*, const char*, GB_log_attributes_t) {});  // debug chatter
         GB_set_sample_rate(gb_, 48000);
         GB_apu_set_sample_callback(gb_, &GbCore::sample_cb);
         GB_set_highpass_filter_mode(gb_, GB_HIGHPASS_ACCURATE);
@@ -65,18 +74,23 @@ public:
         return true;
     }
 
-    void power() override { GB_reset(gb_); }
-    void reset() override { GB_reset(gb_); }
+    void power() override { restart(); }
+    void reset() override { restart(); }
+    // Run exactly one frame of real time. (GB_run_frame runs until the next vblank, and
+    // while a game has the LCD switched off, e.g. during Super Mario Land's room changes,
+    // that can be many frames long: the audio then piles up and falls far behind.)
     void run_frame() override {
-        GB_run_frame(gb_);
+        debt_ += kTicksPerFrame;
+        while (debt_ > 0) debt_ -= int64_t(GB_run(gb_));
         if (++frames_ % 60 == 0) flush_save();
     }
 
     void set_buttons(uint16_t b) override {
-        // SNES-style bits, positional: B (bottom) = GB B, A (right) = GB A; Y/X as extras.
+        // SNES-style bits, laid out like the NES games: bottom/right face buttons (SNES B/A)
+        // = GB A (jump), left/top (SNES Y/X) = GB B (run).
         auto bit = [&](int n) { return (b >> n) & 1; };
-        GB_set_key_state(gb_, GB_KEY_B, bit(0) || bit(1));
-        GB_set_key_state(gb_, GB_KEY_A, bit(8) || bit(9));
+        GB_set_key_state(gb_, GB_KEY_A, bit(0) || bit(8));
+        GB_set_key_state(gb_, GB_KEY_B, bit(1) || bit(9));
         GB_set_key_state(gb_, GB_KEY_SELECT, bit(2));
         GB_set_key_state(gb_, GB_KEY_START, bit(3));
         GB_set_key_state(gb_, GB_KEY_UP, bit(4));
@@ -112,6 +126,7 @@ public:
     }
     bool load_state() override {
         if (slot_.empty() || GB_load_state_from_buffer(gb_, slot_.data(), slot_.size()) != 0) return false;
+        debt_ = 0;
         audio_.clear();
         return true;
     }
@@ -123,6 +138,15 @@ public:
     }
 
 private:
+    // SameBoy fills RAM with "random" values at power-on, seeded from the clock by default.
+    // A fixed seed makes every session start the same, so input recordings replay exactly.
+    static constexpr uint64_t kSeed = 0x534D42474D4253ull;
+    void restart() {
+        GB_random_seed(kSeed);
+        GB_reset(gb_);
+        debt_ = 0;
+    }
+
     void snapshot_battery() {
         const int n = GB_save_battery_size(gb_);
         if (n <= 0) return;
@@ -136,6 +160,11 @@ private:
         GbCore* s = self(gb);
         GB_load_boot_rom_from_buffer(gb, s->boot_.data(), s->boot_.size());
     }
+    // A finished picture: show it ("repeat" frames keep the previous one, like the LCD).
+    static void vblank_cb(GB_gameboy_t* gb, GB_vblank_type_t type) {
+        GbCore* s = self(gb);
+        if (type != GB_VBLANK_TYPE_REPEAT) s->frame_ = s->work_;
+    }
     static uint32_t rgb_cb(GB_gameboy_t*, uint8_t r, uint8_t g, uint8_t b) {
         return (uint32_t(r) << 16) | (uint32_t(g) << 8) | b;  // XRGB8888
     }
@@ -147,7 +176,9 @@ private:
 
     GB_gameboy_t* gb_ = nullptr;
     std::vector<uint8_t> rom_, boot_;
-    std::vector<uint32_t> frame_ = std::vector<uint32_t>(kWidth * kHeight);
+    std::vector<uint32_t> work_ = std::vector<uint32_t>(kWidth * kHeight);   // SameBoy draws here
+    std::vector<uint32_t> frame_ = std::vector<uint32_t>(kWidth * kHeight);  // last finished picture
+    int64_t debt_ = 0;
     std::vector<float> audio_;
     fs::path save_path_;
     std::vector<uint8_t> last_battery_, slot_;

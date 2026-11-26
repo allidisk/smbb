@@ -110,17 +110,28 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
     movie_.frames.push_back(MovieFrame{buttons, uint8_t(reset_pending_ ? MovieFrame::kReset : 0)});
     reset_pending_ = false;
 
-    // Keep ~3 frames of audio queued by nudging playback speed by at most 0.5%
-    // (inaudible), so the queue neither drains nor grows and no frame is ever skipped.
+    // Play audio at the game's actual speed (speed_, see update), and keep ~3 frames queued
+    // by nudging that by at most 0.5% (inaudible), so the queue neither drains nor grows
+    // and no frame is ever skipped.
     if (stream_) {
         const double frame_bytes = core_->audio_rate() * core_->audio_channels() * sizeof(float) / core_->frame_hz();
-        const double queued = SDL_GetAudioStreamQueued(stream_);
+        double queued = SDL_GetAudioStreamQueued(stream_);
         const double target = 3.0 * frame_bytes;
-        const double ratio = std::clamp(1.0 - 0.005 * (target - queued) / target, 0.995, 1.005);
+        // Far ahead of the picture (a core produced a burst): drop it rather than let the
+        // sound lag behind for the rest of the session.
+        if (queued > 12.0 * frame_bytes) {
+            SDL_ClearAudioStream(stream_);
+            queued = 0;
+            ++stat_drops_;
+        }
+        stat_queue_max_ = std::max(stat_queue_max_, queued / frame_bytes);
+        const double ratio = speed_ * std::clamp(1.0 - 0.005 * (target - queued) / target, 0.995, 1.005);
         SDL_SetAudioStreamFrequencyRatio(stream_, float(ratio));
+        stat_ratio_ = ratio;
     }
 
     core_->run_frame();
+    ++stat_frames_;
 
     auto& samples = core_->audio();
     if (stream_ && !samples.empty()) {
@@ -152,11 +163,21 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
     const double hz = core_->frame_hz();
     const int k = int(std::lround(display_hz / hz));
     const bool locked = k >= 1 && std::fabs(display_hz / k - hz) < 0.75;
+    stat_locked_ = locked;
+    report_pacing();
+    // Locked to vsync the game runs at display_hz / k, a little off its own rate (a Game
+    // Boy game on a 180 Hz display: 59.99 instead of 59.73 fps). Audio is played back at
+    // that same speed, so the queue stays put.
+    speed_ = locked ? (display_hz / k) / hz : 1.0;
     if (locked) {
-        // Count the refreshes that actually passed: if one was missed (a slow frame, a
-        // window drag), catch up on the game frames instead of losing them. At most 3,
-        // so a real stall doesn't fast-forward.
-        const int ticks = std::clamp(int(std::lround(dt * display_hz)), 1, 3 * k);
+        // Count the refreshes that actually passed, keeping the fractions: if one was
+        // missed (a slow frame, a window drag), catch up on the game frames instead of
+        // losing them; if the loop runs faster than the display, nothing extra happens.
+        // At most 3 frames at once, so a real stall doesn't fast-forward.
+        vsync_phase_ += dt * display_hz;
+        if (vsync_phase_ > 3.0 * k + 1.0) vsync_phase_ = k;  // back from a stall
+        const int ticks = int(std::floor(vsync_phase_ + 0.5));
+        vsync_phase_ -= ticks;
         vsync_count_ += ticks;
         int ran = 0;
         while (vsync_count_ >= k && ran < 3) {
@@ -176,6 +197,24 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
         }
     }
     upload_frame();
+}
+
+void ClassicSession::report_pacing() {
+    const uint64_t now = SDL_GetTicksNS();
+    if (!stat_start_ns_) {
+        stat_start_ns_ = now;
+        stat_frames_ = 0;
+        return;
+    }
+    const double secs = double(now - stat_start_ns_) / 1e9;
+    if (secs < 10.0) return;
+    SDL_Log("Classic pacing: %.2f game fps (wants %.3f), %s, audio queue max %.1f frames, ratio %.4f, audio drops %llu",
+            double(stat_frames_) / secs, core_->frame_hz(), stat_locked_ ? "locked to vsync" : "free-running",
+            stat_queue_max_, stat_ratio_, (unsigned long long)stat_drops_);
+    stat_start_ns_ = now;
+    stat_frames_ = 0;
+    stat_drops_ = 0;
+    stat_queue_max_ = 0;
 }
 
 void ClassicSession::draw(SDL_Renderer* r, int ww, int wh) {

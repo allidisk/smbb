@@ -8,6 +8,8 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <process.h>  // _getpid
+#include <string>
 
 #include "classic/core.hpp"
 #include "libretro.h"
@@ -59,6 +61,11 @@ public:
             retro_unload_game();
         }
         if (recompiled_) rt816::install(nullptr);
+        if (!rom_path_.empty()) {  // the private ROM copy and its per-process folder
+            std::error_code ec;
+            fs::remove(rom_path_, ec);
+            fs::remove(fs::path(rom_path_).parent_path(), ec);  // only if empty
+        }
         if (g_active == this) g_active = nullptr;
     }
 
@@ -107,7 +114,8 @@ public:
 
         // bsnes loads from a path and names its save after it: give it a private copy of
         // the ROM called <key>.sfc, so the battery save becomes <save_dir>/<key>.srm.
-        const fs::path tmp = fs::temp_directory_path(ec) / "SuperMarioBeginnings";
+        // Per process, so two copies of the app (or parallel tests) never share the file.
+        const fs::path tmp = fs::temp_directory_path(ec) / "SuperMarioBeginnings" / ("run-" + std::to_string(_getpid()));
         fs::create_directories(tmp, ec);
         rom_path_ = (tmp / (key + ".sfc")).string();
         {

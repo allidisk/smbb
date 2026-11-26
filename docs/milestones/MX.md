@@ -32,7 +32,8 @@ The main menu has a new **EXTRAS** entry. It holds the **Vault**, where the bonu
 | Manual: scroll while zoomed (turns pages otherwise) | Up / Down | D-pad up / down |
 | Manual: open in your PDF reader instead | M | Y / North |
 | Manual: close | Back | B / East |
-| Game Boy A / B | your A / B buttons | East / South (by position) |
+| Game Boy / GBA: A (jump) | X or C | bottom or right face button (A/B), same as jump in the NES games |
+| Game Boy / GBA: B (run) | Z or V | left or top face button (X/Y) |
 | GBA L / R | your L / R buttons | shoulders |
 | Quick save / load | F5 / F8 | (pause menu) |
 
@@ -57,3 +58,29 @@ The main menu has a new **EXTRAS** entry. It holds the **Vault**, where the bonu
 - **Vault profile:** Vault SNES games now use bsnes's default fast profile. Yoshi's Island averages 2.8 ms a frame, Super Mario Kart 2.3 ms. Super Mario World stays on full accuracy.
 - **Catch-up:** if your display misses a refresh, Classic Mode now catches up on the game frames instead of skipping them. This applies to all systems.
 - **Please check:** Yoshi's Island should now feel smooth all the way through, including the file select, the island and busy levels.
+
+## Recordings: your inputs, so a problem can be replayed exactly
+- **Automatic:** every Vault session records your inputs, the same way Classic Mode does.
+  - When you leave a game, after at least 10 seconds of play, the recording is saved to `build\movies\vault-<game>_<date>-<time>.smbgmov`. For example: `vault-super_mario_land_20261126-141451.smbgmov`.
+  - It's only button presses (about 3 bytes a frame), with no game data in it.
+- **Save states:** loading one rewinds the recording to that point, so the file always replays from power-on.
+- **When something goes wrong:** tell me roughly when, and I'll replay the file with `smbg-tool bench-vault <file>`.
+  - The replay is exact: same picture, same sound, frame for frame.
+  - It can save screenshots anywhere along the way and report audio and timing.
+- **Exact replays:** Game Boy games now start from the same power-on RAM every time. SameBoy used to seed it from the clock.
+- **Limits:**
+  - Recordings made before today's Game Boy timing fix won't replay identically.
+  - Games with a battery save replay from a blank save, so for those, mention if you'd loaded a save file.
+
+## Update: audio pacing on high-refresh displays
+- **Cause of the skips:** on a 180 Hz display, the catch-up for missed refreshes rounded each frame's time separately, which added up to extra game frames. Game Boy games ran at up to 63 fps instead of 59.73, the audio queue overflowed, and the overflow guard dropped audio every few seconds.
+- **Fix:** missed refreshes are now counted with their fractions kept. Audio also plays at the speed the game actually runs when it's locked to the display (59.99 fps on 180 Hz), so the queue stays steady.
+- **Measured on your PC, 10-second windows, every one with 0 audio drops:**
+
+  | Game | Speed | Audio queue |
+  |---|---|---|
+  | Super Mario Land | 59.99 fps | about 3 frames |
+  | Yoshi's Island | about 60 fps | about 3 frames |
+  | SMB1 | about 60 fps | about 3 frames |
+
+- **Pacing log:** Classic Mode now logs a pacing line every 10 seconds, with game fps, audio queue and drops, to help with any future audio report.

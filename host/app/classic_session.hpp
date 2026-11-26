@@ -64,6 +64,13 @@ private:
     double acc_ = 0.0;
     bool paused_ = false;
     int vsync_count_ = 0;
+    double vsync_phase_ = 0.0;  // display refreshes elapsed, not yet counted
+    double speed_ = 1.0;        // game speed relative to its own rate (see update)
+    // Pacing diagnostics, logged every 10 s: game frames run vs. real time, audio queue.
+    uint64_t stat_start_ns_ = 0, stat_frames_ = 0, stat_drops_ = 0;
+    double stat_queue_max_ = 0, stat_ratio_ = 1.0;
+    bool stat_locked_ = false;
+    void report_pacing();
     bool recompiled_ = false;
 
     // Input recording

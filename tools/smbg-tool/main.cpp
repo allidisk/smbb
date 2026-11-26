@@ -22,12 +22,13 @@
 //       Run Super Mario World on bsnes, then recompiled, and compare every frame (picture,
 //       audio, work RAM, video RAM). Collects the entry points only indirect jumps reach.
 //
-//   smbg-tool bench-vault <index|title words> [--frames N] [--press spec] [--window N] [--png <file>] [--png-every N <prefix>]
+//   smbg-tool bench-vault <index|title words|recording.smbgmov> [--frames N] [--press spec] [--window N] [--png <file>] [--png-every N <prefix>]
 //       Time a Vault game headless: per-frame cost, the slowest windows, and how many
 //       frames miss the 60 fps budget. --png saves the frame at the slowest window.
 //       Saves go to a temp folder, never to saves/.
 #include <algorithm>
 #include <chrono>
+#include <process.h>  // _getpid
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +51,15 @@
 #include "rom/importer.hpp"
 
 namespace fs = std::filesystem;
+
+// A per-process scratch folder, deleted again when it goes out of scope.
+struct TempDir {
+    fs::path path;
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
 
 
 namespace {
@@ -275,7 +285,8 @@ int run_generic(const smbg::RomSet& roms, smbg::GameId id, int frames, const std
                 const std::string& png, int png_every, const std::string& png_prefix, const std::string& wav,
                 const std::string& ram) {
     std::string err;
-    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / "tool-saves";
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};  // removed when the command finishes
     auto core = smbg::make_classic_core(roms, id, save_dir, false, &err);
     if (!core) {
         std::printf("%s\n", err.c_str());
@@ -702,7 +713,8 @@ int cmd_state_test(int argc, char** argv) {
     const smbg::RomSet roms =
         smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
     std::string err;
-    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / "tool-saves";
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};  // removed when the command finishes
     auto core = smbg::make_classic_core(roms, id, save_dir, false, &err);
     if (!core) {
         std::printf("%s\n", err.c_str());
@@ -910,7 +922,8 @@ int cmd_verify_smw(int argc, char** argv) {
         mv.frames = input;
         if (mv.save(save_movie)) std::printf("verify-smw: wrote %zu-frame movie to %s\n", input.size(), save_movie.c_str());
     }
-    const fs::path save_dir = fs::temp_directory_path() / "smbg-verify-saves";
+    const fs::path save_dir = fs::temp_directory_path() / ("smbg-verify-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};  // removed when the command finishes
     std::error_code ec;
     fs::remove_all(save_dir, ec);  // both runs start without a battery save
 
@@ -1038,8 +1051,19 @@ int cmd_verify_smw(int argc, char** argv) {
 
 int cmd_bench_vault(int argc, char** argv) {
     if (argc < 3) return usage();
+    // <game> is a Vault index or title words, or a recording (vault-<key>_<date>.smbgmov).
     const std::string which = argv[2];
     int frames = 3600, window = 60, png_every = 0;
+    smbg::Movie movie;
+    const bool from_movie = which.size() > 8 && which.substr(which.size() - 8) == ".smbgmov";
+    if (from_movie) {
+        std::string err;
+        if (!movie.load(which, &err)) {
+            std::fprintf(stderr, "bench-vault: %s\n", err.c_str());
+            return 2;
+        }
+        frames = int(movie.frames.size());
+    }
     std::string press_spec, png, png_prefix;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -1055,6 +1079,19 @@ int cmd_bench_vault(int argc, char** argv) {
         std::fprintf(stderr, "bad --press spec\n");
         return 2;
     }
+    if (from_movie) frames = std::min<int>(frames, int(movie.frames.size()));
+    // This frame's input: from the recording, or from the press spec.
+    auto input_at = [&](int f, bool* reset) -> uint16_t {
+        *reset = false;
+        if (from_movie) {
+            *reset = movie.frames[size_t(f)].flags & smbg::MovieFrame::kReset;
+            return movie.frames[size_t(f)].buttons;
+        }
+        uint16_t b = 0;
+        for (const auto& p : presses)
+            if (f >= p.start && f < p.start + p.length) b |= p.button;
+        return b;
+    };
     std::error_code ec;
     const fs::path exe_dir = fs::absolute(argv[0], ec).parent_path();
     const smbg::Extras x = smbg::scan_extras({fs::current_path(ec), exe_dir, exe_dir.parent_path()});
@@ -1063,14 +1100,23 @@ int cmd_bench_vault(int argc, char** argv) {
     const long idx = std::strtol(which.c_str(), &end, 10);
     if (end && *end == 0 && idx >= 0 && size_t(idx) < x.vault.size()) g = &x.vault[size_t(idx)];
     auto lower = [](std::string t) { for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c))); return t; };
+    if (from_movie) {
+        // The recording's game key; older recordings cut it to 8 characters, so fall back to
+        // the file name (vault-<key>_<date>-<time>.smbgmov).
+        std::string stem = fs::path(which).stem().string();
+        if (const size_t us = stem.rfind('_'); us != std::string::npos) stem.resize(us);
+        for (const auto& v : x.vault)
+            if (!g && (movie.game_key == "vault-" + v.key || stem == "vault-" + v.key)) g = &v;
+    }
     for (const auto& v : x.vault)
-        if (!g && lower(v.title).find(lower(which)) != std::string::npos) g = &v;
+        if (!g && !from_movie && lower(v.title).find(lower(which)) != std::string::npos) g = &v;
     if (!g) {
         std::fprintf(stderr, "no Vault game matches '%s'\n", which.c_str());
         return 2;
     }
     std::string err;
-    auto core = smbg::make_vault_core(*g, x.bios, fs::temp_directory_path(ec) / "smbg-bench-saves", &err);
+    const TempDir temp_dir_cleanup{fs::temp_directory_path(ec) / ("smbg-bench-saves-" + std::to_string(_getpid()))};
+    auto core = smbg::make_vault_core(*g, x.bios, temp_dir_cleanup.path, &err);
     if (!core) {
         std::fprintf(stderr, "%s: %s\n", g->title.c_str(), err.c_str());
         return 1;
@@ -1078,15 +1124,27 @@ int cmd_bench_vault(int argc, char** argv) {
     core->power();
     const double budget_ms = 1000.0 / core->frame_hz();
     std::vector<double> ms(static_cast<size_t>(frames));
+    size_t a_min = SIZE_MAX, a_max = 0, a_sum = 0;
     using clk = std::chrono::steady_clock;
+    uint64_t run_hash = 1469598103934665603ull;  // picture + audio of the whole run
     for (int f = 0; f < frames; ++f) {
-        uint16_t b = 0;
-        for (const auto& p : presses)
-            if (f >= p.start && f < p.start + p.length) b |= p.button;
+        bool rst = false;
+        const uint16_t b = input_at(f, &rst);
+        if (rst) core->reset();
         core->set_buttons(b);
         const auto t0 = clk::now();
         core->run_frame();
         ms[size_t(f)] = std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+        const size_t na = core->audio().size() / size_t(std::max(1, core->audio_channels()));
+        a_min = std::min(a_min, na);
+        a_max = std::max(a_max, na);
+        a_sum += na;
+        run_hash = (run_hash ^ hash_video(core->video())) * 1099511628211ull;
+        for (float v : core->audio()) {
+            uint32_t u;
+            std::memcpy(&u, &v, 4);
+            run_hash = (run_hash ^ u) * 1099511628211ull;
+        }
         core->audio().clear();
         if (png_every > 0 && f % png_every == 0)
             write_png_video(png_prefix + "_" + std::to_string(f) + ".png", core->video());
@@ -1108,6 +1166,9 @@ int cmd_bench_vault(int argc, char** argv) {
         wins.push_back({t / window, w});
     }
     std::sort(wins.rbegin(), wins.rend());
+    std::printf("  run hash (picture + audio): %016llx\n", (unsigned long long)run_hash);
+    std::printf("  audio per frame: min %zu  avg %.1f  max %zu samples (expected %.1f)\n", a_min,
+                double(a_sum) / frames, a_max, core->audio_rate() / core->frame_hz());
     std::printf("  slowest %d-frame windows:\n", window);
     for (size_t i = 0; i < std::min<size_t>(8, wins.size()); ++i)
         std::printf("    frames %5d-%5d  avg %.2f ms (%.0f%% of budget)\n", wins[i].second, wins[i].second + window - 1,
@@ -1117,9 +1178,9 @@ int cmd_bench_vault(int argc, char** argv) {
         core->power();
         const int target = wins[0].second + window / 2;
         for (int f = 0; f <= target; ++f) {
-            uint16_t b = 0;
-            for (const auto& p : presses)
-                if (f >= p.start && f < p.start + p.length) b |= p.button;
+            bool rst = false;
+            const uint16_t b = input_at(f, &rst);
+            if (rst) core->reset();
             core->set_buttons(b);
             core->run_frame();
             core->audio().clear();

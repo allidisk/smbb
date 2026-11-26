@@ -401,7 +401,7 @@ Every game found in **`ROMs/Bonus/`** is listed and playable through the Classic
   - **Boot ROMs:** the real GB and GBC boot ROMs from `ROMs/BIOS/` (found by checksum) are used, for the authentic startup screens.
 - **Game Boy Advance: mGBA** (MPL-2.0), the reference-quality GBA emulator, built as a library like bsnes. It boots through the real GBA BIOS from `ROMs/BIOS/` (found by checksum) for the original startup animation. Screen 240×160 (3:2), scaled with black bars.
 - **Controls:**
-  - **GB:** A/B on the bottom/right face buttons (positional, like the real Game Boy).
+  - **GB:** laid out like the NES games: GB A (jump) on the bottom/right face buttons, GB B (run) on the left/top ones.
   - **GBA:** adds L/R on the shoulders.
   - **Keyboard:** same layout as SNES minus X/Y.
 

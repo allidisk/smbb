@@ -110,11 +110,12 @@ public:
     }
 
     void set_buttons(uint16_t b) override {
-        // SNES-style bits, positional: B (bottom) = GBA B, A (right) = GBA A, shoulders = L/R.
+        // SNES-style bits, laid out like the NES games: bottom/right face buttons (SNES B/A)
+        // = GBA A (jump), left/top (SNES Y/X) = GBA B (run); shoulders = L/R.
         auto bit = [&](int n) { return uint32_t((b >> n) & 1); };
         uint32_t keys = 0;
-        keys |= (bit(8) | bit(9)) << 0;   // A
-        keys |= (bit(0) | bit(1)) << 1;   // B
+        keys |= (bit(0) | bit(8)) << 0;   // A
+        keys |= (bit(1) | bit(9)) << 1;   // B
         keys |= bit(2) << 2;              // Select
         keys |= bit(3) << 3;              // Start
         keys |= bit(7) << 4;              // Right

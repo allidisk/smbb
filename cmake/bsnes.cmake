@@ -146,3 +146,54 @@ smbg_patch_bsnes(${_b}/target-libretro/libretro.cpp "smbg: fresh audio"
 {
 	audio_buffer_index = 0;  //smbg: fresh audio queue for every load
 ]=])
+
+# The libretro front-end exposes no memory (retro_get_memory_data returns null). Expose work
+# RAM and video RAM: the Jukebox reads SMW's "song now playing" byte, and verify-smw hashes
+# both every frame.
+smbg_patch_bsnes(${_b}/sfc/cpu/cpu.cpp "smbgMemory"
+  [=[auto CPU::smbgService() -> int {]=]
+  [=[//smbg: memory for the libretro front-end (see target-libretro/libretro.cpp)
+auto smbgMemory(unsigned id, unsigned* size) -> void* {
+  if(id == 2) { *size = sizeof(cpu.wram); return cpu.wram; }  //RETRO_MEMORY_SYSTEM_RAM
+  if(id == 3) {                                                 //RETRO_MEMORY_VIDEO_RAM
+    *size = 64 * 1024;
+    return system.fastPPU() ? (void*)ppufast.vram : (void*)ppu.smbgVRAM();
+  }
+  if(id == 0x100) { *size = sizeof(dsp.apuram); return dsp.apuram; }  //smbg: APU RAM (SPC700 + DSP)
+  *size = 0;
+  return nullptr;
+}
+
+auto CPU::smbgService() -> int {]=])
+
+smbg_patch_bsnes(${_b}/target-libretro/libretro.cpp "smbgMemory"
+  [=[RETRO_API void *retro_get_memory_data(unsigned id)
+{
+	return nullptr;
+}
+
+RETRO_API size_t retro_get_memory_size(unsigned id)
+{
+	return 0;
+}]=]
+  [=[namespace SuperFamicom { auto smbgMemory(unsigned id, unsigned* size) -> void*; }  //smbg: sfc/cpu/cpu.cpp
+
+RETRO_API void *retro_get_memory_data(unsigned id)
+{
+	unsigned size = 0;
+	return SuperFamicom::smbgMemory(id, &size);
+}
+
+RETRO_API size_t retro_get_memory_size(unsigned id)
+{
+	unsigned size = 0;
+	SuperFamicom::smbgMemory(id, &size);
+	return size;
+}]=])
+
+smbg_patch_bsnes(${_b}/sfc/ppu/ppu.hpp "smbgVRAM"
+  [=[struct PPU : Thread, PPUcounter {
+]=]
+  [=[struct PPU : Thread, PPUcounter {
+  auto smbgVRAM() -> uint16* { return vram.data; }  //smbg: read by smbgMemory (sfc/cpu/cpu.cpp)
+]=])

@@ -67,8 +67,10 @@ public:
     // fetching its own opcode/operand bytes): identical timing, DMA and open-bus effects.
     void cpu_fetch_known(uint16_t addr, uint8_t v);
 
-    // Debugging: called on every CPU write to `watch_addr` (when set).
+    // Called on every CPU write to `watch_addr` (or the range up to `watch_end`), when set:
+    // debugging, and the Jukebox (which follows the sound registers).
     int32_t watch_addr = -1;
+    int32_t watch_end = -1;
     void (*on_watch)(void* ctx, uint16_t addr, uint8_t v) = nullptr;
     void* on_watch_ctx = nullptr;
     void cpu_write(uint16_t addr, uint8_t v);

@@ -33,6 +33,12 @@ std::vector<uint32_t> last_trace();
 
 // Reference side: record the address of every instruction bsnes's own interpreter runs
 // (through CPU::smbgTrace), with the flags it ran with. Null turns it off.
+// Jukebox: replace the game's CPU with a tiny music-only program. It uploads a music bank
+// with the game's own routine (a bank-0 address, or 0 for none), requests `song` on APU port
+// 2, then idles while the SPC700 plays. Takes effect when the CPU next (re)starts, e.g. on a
+// state load; install(nullptr) removes it.
+void install_music_hook(uint32_t upload_routine, uint8_t song);
+
 // Current PPU beam position (scanline << 16 | dot), for timing comparisons.
 uint32_t beam_position();
 

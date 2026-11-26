@@ -6,6 +6,7 @@
 #include <string>
 
 #include "classic/core.hpp"
+#include "classic/jukebox.hpp"
 #include "classic/movie.hpp"
 #include "rom/importer.hpp"
 
@@ -47,6 +48,11 @@ public:
     bool save_state();
     bool load_state();
 
+    // Jukebox: songs heard (1 s or more) since the last call, as indexes into
+    // jukebox_target()'s list.
+    std::vector<int> take_heard() { return std::move(heard_); }
+    const jukebox::Catalog* jukebox_target() const { return listener_.target(); }
+
     // Draws the visible picture at 4:3, centered with black bars.
     void draw(SDL_Renderer* renderer, int window_w, int window_h);
 
@@ -72,6 +78,8 @@ private:
     bool stat_locked_ = false;
     void report_pacing();
     bool recompiled_ = false;
+    jukebox::Listener listener_;
+    std::vector<int> heard_;
 
     // Input recording
     void save_movie();

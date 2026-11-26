@@ -238,7 +238,9 @@ int App::run(const AppOptions& opts) {
 
 
             classic_.update(dt, display_hz_, buttons);
+            collect_heard();
         }
+        jukebox_tick(dt);
 
         render();
 
@@ -304,6 +306,11 @@ bool App::init(const AppOptions& opts) {
         rom_dirs_ = opts.rom_dirs;
     }
     save_dir_ = exe_dir / "saves";    // portable: saves live next to the exe
+    unlocks_.load(save_dir_ / "jukebox.cfg");
+    {
+        std::error_code ec;
+        jukebox::set_asset_dirs({exe_dir / "assets", exe_dir.parent_path() / "assets", fs::current_path(ec) / "assets"});
+    }
     movie_dir_ = exe_dir / "movies";  // input recordings of every Classic session
     rescan_roms();
     rescan_extras();
@@ -319,6 +326,13 @@ bool App::init(const AppOptions& opts) {
     else if (opts.start_screen == "extras") screen_ = Screen::Extras;
     else if (opts.start_screen == "vault") screen_ = Screen::Vault;
     else if (opts.start_screen == "manuals") screen_ = Screen::Manuals;
+    else if (opts.start_screen == "jukebox") screen_ = Screen::Jukebox;
+    else if (opts.start_screen.rfind("jukebox:", 0) == 0) {
+        // jukebox:<game index>[:<track to play>]
+        jb_game_ = std::atoi(opts.start_screen.c_str() + 8);
+        screen_ = Screen::JukeboxTracks;
+        if (const char* t = SDL_strchr(opts.start_screen.c_str() + 8, ':')) jukebox_play(jb_track_ = std::atoi(t + 1));
+    }
     else if (opts.start_screen.rfind("manual:", 0) == 0) open_manual(std::atoi(opts.start_screen.c_str() + 7), Screen::Manuals);
     else if (opts.start_screen.rfind("vault:", 0) == 0) start_vault(std::atoi(opts.start_screen.c_str() + 6));
     else if (opts.start_screen == "story") { screen_ = Screen::ModeInfo; mode_ = Mode::Story; }
@@ -340,6 +354,9 @@ bool App::init(const AppOptions& opts) {
 
 void App::shutdown() {
     classic_.stop();  // writes any pending save
+    jb_player_.reset();
+    if (jb_stream_) SDL_DestroyAudioStream(jb_stream_);
+    jb_stream_ = nullptr;
     input_.shutdown();
     audio_.shutdown();
     logo_.shutdown();
@@ -513,12 +530,12 @@ void App::on_action(MenuAction a) {
 
         case Screen::Extras:
             if (a == MenuAction::Up || a == MenuAction::Down) {
-                extras_index_ = 1 - extras_index_;
+                extras_index_ = (extras_index_ + (a == MenuAction::Up ? 2 : 1)) % 3;
                 audio_.ui_move();
             } else if (a == MenuAction::Confirm) {
                 audio_.ui_confirm();
                 message_.clear();
-                screen_ = extras_index_ == 0 ? Screen::Vault : Screen::Manuals;
+                screen_ = extras_index_ == 0 ? Screen::Vault : extras_index_ == 1 ? Screen::Manuals : Screen::Jukebox;
             } else if (a == MenuAction::Back) {
                 audio_.ui_back();
                 screen_ = Screen::MainMenu;
@@ -555,6 +572,11 @@ void App::on_action(MenuAction a) {
             }
             break;
         }
+
+        case Screen::Jukebox:
+        case Screen::JukeboxTracks:
+            jukebox_action(a);
+            break;
 
         case Screen::ManualView:
             if (a == MenuAction::Right) manual_viewer_.next_page();
@@ -655,6 +677,8 @@ void App::render() {
         case Screen::Vault: draw_vault(); break;
         case Screen::Manuals: draw_manuals(); break;
         case Screen::ManualView: draw_manual_overlay(); break;
+        case Screen::Jukebox: draw_jukebox(); break;
+        case Screen::JukeboxTracks: draw_jukebox_tracks(); break;
         case Screen::Playing: if (paused_) draw_pause(); break;
     }
     if (screen_ == Screen::Playing) draw_toast();
@@ -805,14 +829,24 @@ void App::draw_list(const std::vector<std::string>& rows, const std::vector<std:
 void App::draw_extras() {
     const float cx = view_w_ * 0.5f;
     logo_.draw_centered(cx, 8, "EXTRAS", 24, LogoStyle::Gold);
-    static constexpr const char* kItems[2] = {"VAULT", "MANUALS"};
-    char vault_info[64], manual_info[64];
+    static constexpr const char* kItems[3] = {"VAULT", "MANUALS", "JUKEBOX"};
+    char vault_info[64], manual_info[64], jukebox_info[96];
     SDL_snprintf(vault_info, sizeof(vault_info), "%zu more Mario games, emulated as they are.", extras_.vault.size());
     SDL_snprintf(manual_info, sizeof(manual_info), "%zu original instruction manuals.", extras_.manuals.size());
-    const char* kInfo[2] = {vault_info, manual_info};
-    const float panel_w = 200, top = 70, step = 22;
-    fill_rect(renderer_, cx - panel_w / 2, top - 8, panel_w, step * 2 + 6, Color{8, 8, 24, 170});
-    for (int i = 0; i < 2; ++i) {
+    {
+        int heard = 0, total = 0;
+        for (const auto& c : jukebox::catalogs())
+            if (c.driver != "none") {
+                heard += unlocks_.count(c.key);
+                total += int(c.tracks.size());
+            }
+        SDL_snprintf(jukebox_info, sizeof(jukebox_info), "Every song, unlocked by hearing it in the game. %d of %d heard.",
+                     heard, total);
+    }
+    const char* kInfo[3] = {vault_info, manual_info, jukebox_info};
+    const float panel_w = 200, top = 64, step = 22;
+    fill_rect(renderer_, cx - panel_w / 2, top - 8, panel_w, step * 3 + 6, Color{8, 8, 24, 170});
+    for (int i = 0; i < 3; ++i) {
         const bool sel = i == extras_index_;
         const float y = top + i * step;
         font_.draw_centered(renderer_, cx, y, kItems[i], sel ? kWhite : kGrey, 1);
@@ -1151,5 +1185,227 @@ void App::draw_mode_info() {
     fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
     font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK: MENU")), fy, "BACK: MENU", kGrey);
 }
+
+// ---- Jukebox (Extras > Jukebox) ------------------------------------------------
+namespace {
+// The games with a Jukebox list (the Lost Levels shares Super Mario Bros.'s).
+std::vector<const jukebox::Catalog*> jukebox_games() {
+    std::vector<const jukebox::Catalog*> v;
+    for (const auto& c : jukebox::catalogs())
+        if (c.driver != "none") v.push_back(&c);
+    return v;
+}
+}  // namespace
+
+void App::jukebox_stop() {
+    jb_playback_.stop();
+    jb_playing_ = -1;
+    if (jb_stream_) SDL_ClearAudioStream(jb_stream_);
+}
+
+void App::jukebox_play(int index) {
+    const auto games = jukebox_games();
+    if (jb_game_ < 0 || jb_game_ >= int(games.size())) return;
+    const jukebox::Catalog& c = *games[size_t(jb_game_)];
+    if (index < 0 || index >= int(c.tracks.size()) || !unlocks_.has(c.key, index)) return;
+    std::string err;
+    if (!jb_player_ || jb_player_key_ != c.key) {
+        jb_player_ = jukebox::make_player(c, roms_, &err);
+        jb_player_key_ = jb_player_ ? c.key : std::string();
+        if (!jb_player_) {
+            message_ = "Can't play: " + err;
+            return;
+        }
+    }
+    if (!jb_player_->start(c.tracks[size_t(index)], &err)) {
+        message_ = "Can't play: " + err;
+        return;
+    }
+    if (!jb_stream_) {
+        SDL_AudioSpec spec{SDL_AUDIO_F32, jb_player_->audio_channels(), jb_player_->audio_rate()};
+        jb_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        if (jb_stream_) SDL_ResumeAudioStreamDevice(jb_stream_);
+    }
+    if (jb_stream_) SDL_ClearAudioStream(jb_stream_);
+    jb_playback_.start(jb_player_.get(), c.tracks[size_t(index)], jb_forever_);
+    jb_playing_ = index;
+    jb_acc_ = 0;
+    message_.clear();
+}
+
+// Next/previous *unlocked* track (dir = +1 / -1), from the selection.
+void App::jukebox_step(int dir) {
+    const auto games = jukebox_games();
+    if (jb_game_ < 0 || jb_game_ >= int(games.size())) return;
+    const jukebox::Catalog& c = *games[size_t(jb_game_)];
+    const int n = int(c.tracks.size());
+    for (int k = 1; k <= n; ++k) {
+        const int i = ((jb_track_ + dir * k) % n + n) % n;
+        if (unlocks_.has(c.key, i)) {
+            jb_track_ = i;
+            jukebox_play(i);
+            return;
+        }
+    }
+}
+
+void App::jukebox_tick(double dt) {
+    if (jb_playing_ < 0 || !jb_player_) return;
+    // Real-time pacing with a small audio cushion (the Jukebox has no picture to lock to).
+    jb_acc_ = std::min(jb_acc_ + dt, 0.25);
+    const double frame = 1.0 / jb_player_->frame_hz();
+    const int ch = jb_player_->audio_channels();
+    const double cushion = 4 * jb_player_->audio_rate() * ch * sizeof(float) * frame;
+    while (jb_acc_ >= frame || (jb_stream_ && SDL_GetAudioStreamQueued(jb_stream_) < cushion)) {
+        if (jb_acc_ >= frame) jb_acc_ -= frame;
+        if (!jb_playback_.run_frame()) {
+            jb_playing_ = -1;  // finished
+            break;
+        }
+        auto& a = jb_playback_.audio();
+        if (jb_stream_ && !a.empty()) {
+            for (float& v : a) v = std::clamp(v, -1.0f, 1.0f);
+            SDL_PutAudioStreamData(jb_stream_, a.data(), int(a.size() * sizeof(float)));
+        }
+        a.clear();
+        if (!jb_stream_) break;
+    }
+}
+
+void App::jukebox_action(MenuAction a) {
+    const auto games = jukebox_games();
+    if (screen_ == Screen::Jukebox) {
+        const int n = int(games.size());
+        if ((a == MenuAction::Up || a == MenuAction::Down) && n > 0) {
+            jb_game_ = (jb_game_ + (a == MenuAction::Up ? -1 : 1) + n) % n;
+            audio_.ui_move();
+        } else if (a == MenuAction::Confirm && n > 0) {
+            audio_.ui_confirm();
+            jb_track_ = 0;
+            message_.clear();
+            screen_ = Screen::JukeboxTracks;
+        } else if (a == MenuAction::Back) {
+            audio_.ui_back();
+            screen_ = Screen::Extras;
+        }
+        return;
+    }
+    // Track list
+    const jukebox::Catalog& c = *games[size_t(jb_game_)];
+    const int n = int(c.tracks.size());
+    if ((a == MenuAction::Up || a == MenuAction::Down) && n > 0) {
+        jb_track_ = (jb_track_ + (a == MenuAction::Up ? -1 : 1) + n) % n;
+        if (jb_playing_ < 0) audio_.ui_move();
+    } else if (a == MenuAction::Confirm) {
+        if (unlocks_.has(c.key, jb_track_)) jukebox_play(jb_track_);
+        else if (jb_playing_ < 0) audio_.ui_back();
+    } else if (a == MenuAction::Right) {
+        jukebox_step(+1);
+    } else if (a == MenuAction::Left) {
+        jukebox_step(-1);
+    } else if (a == MenuAction::Alt) {
+        jb_forever_ = !jb_forever_;
+        if (jb_playing_ >= 0) jb_playback_.set_forever(jb_forever_);
+    } else if (a == MenuAction::Back) {
+        if (jb_playing_ >= 0) {
+            jukebox_stop();
+        } else {
+            audio_.ui_back();
+            jb_player_.reset();  // frees the emulator
+            jb_player_key_.clear();
+            screen_ = Screen::Jukebox;
+        }
+    }
+}
+
+void App::draw_jukebox() {
+    const float cx = view_w_ * 0.5f;
+    logo_.draw_centered(cx, 6, "JUKEBOX", 24, LogoStyle::Gold);
+    const auto games = jukebox_games();
+    std::vector<std::string> rows, tags;
+    std::vector<bool> dim;
+    for (const auto* c : games) {
+        rows.push_back(c->title);
+        char t[32];
+        SDL_snprintf(t, sizeof t, "%d/%zu", unlocks_.count(c->key), c->tracks.size());
+        tags.push_back(t);
+        dim.push_back(false);
+    }
+    if (jb_game_ >= int(games.size())) jb_game_ = 0;
+    draw_list(rows, tags, dim, jb_game_, 44, 10);
+    const size_t max_chars = size_t((view_w_ - 24) / Font::kCell);
+    float y = 186;
+    for (auto& line : Font::wrap("Every song, unlocked by hearing it in the game. The Lost Levels shares Super Mario Bros.'s songs.",
+                                 max_chars)) {
+        font_.draw_centered(renderer_, cx, y, line, kDim);
+        y += 10;
+    }
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
+    font_.draw(renderer_, 8, fy, "CONFIRM: OPEN", kGrey);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK")), fy, "BACK", kGrey);
+}
+
+void App::draw_jukebox_tracks() {
+    const float cx = view_w_ * 0.5f;
+    const auto games = jukebox_games();
+    const jukebox::Catalog& c = *games[size_t(jb_game_)];
+    font_.draw_centered(renderer_, cx, 8, c.title, kGold);
+    char prog[48];
+    SDL_snprintf(prog, sizeof prog, "%d of %zu heard", unlocks_.count(c.key), c.tracks.size());
+    font_.draw_centered(renderer_, cx, 20, prog, kDim);
+
+    std::vector<std::string> rows, tags;
+    std::vector<bool> dim;
+    for (const auto& t : c.tracks) {
+        const bool have = unlocks_.has(c.key, t.index);
+        char num[8];
+        SDL_snprintf(num, sizeof num, "%02d ", t.index + 1);
+        rows.push_back(std::string(num) + (have ? t.name : "???"));
+        tags.push_back(t.index == jb_playing_ ? ">>" : have ? (t.jingle ? "JINGLE" : "SONG") : "");
+        dim.push_back(!have);
+    }
+    draw_list(rows, tags, dim, jb_track_, 40, 10);
+
+    // Now playing / the selected track's details.
+    const float by = 194;
+    fill_rect(renderer_, 10, by - 4, float(view_w_ - 20), 26, Color{8, 8, 24, 200});
+    if (!message_.empty()) {
+        font_.draw_centered(renderer_, cx, by + 4, message_, kRed);
+    } else if (jb_playing_ >= 0) {
+        const auto& t = c.tracks[size_t(jb_playing_)];
+        font_.draw_centered(renderer_, cx, by, "NOW PLAYING: " + t.name, kWhite);
+        char sub[64];
+        const int secs = int(jb_playback_.frames() / 60.0);
+        if (t.jingle) SDL_snprintf(sub, sizeof sub, "%d:%02d", secs / 60, secs % 60);
+        else
+            SDL_snprintf(sub, sizeof sub, "%d:%02d  -  %s%s", secs / 60, secs % 60,
+                         jb_forever_ ? "loop forever" : (jb_playback_.loops() > 1 ? "second time through" : "first time through"),
+                         jb_playback_.fading() ? ", fading out" : "");
+        font_.draw_centered(renderer_, cx, by + 11, sub, kGrey);
+    } else {
+        const auto& t = c.tracks[size_t(jb_track_)];
+        const bool have = unlocks_.has(c.key, t.index);
+        font_.draw_centered(renderer_, cx, by, have ? t.where : "Not heard yet", have ? kGrey : kDim);
+        font_.draw_centered(renderer_, cx, by + 11, jb_forever_ ? "Songs loop forever (M/Y)" : "Songs play twice, then fade (M/Y)",
+                            kDim);
+    }
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
+    font_.draw(renderer_, 8, fy, "CONFIRM: PLAY", kGrey);
+    font_.draw_centered(renderer_, cx, fy, "LEFT/RIGHT: SKIP", kGrey);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width(jb_playing_ >= 0 ? "BACK: STOP" : "BACK")), fy,
+               jb_playing_ >= 0 ? "BACK: STOP" : "BACK", kGrey);
+}
+
+// Songs heard in Classic Mode: unlock them, with a short note over the game.
+void App::collect_heard() {
+    const jukebox::Catalog* target = classic_.jukebox_target();
+    for (int h : classic_.take_heard()) {
+        if (!target || h < 0 || h >= int(target->tracks.size())) continue;
+        if (unlocks_.add(target->key, h)) show_toast("JUKEBOX: " + target->tracks[size_t(h)].name);
+    }
+}
+
 
 }  // namespace smbg

@@ -34,3 +34,10 @@ foreach(movie smw_yi1_bot_run smw_yi2_bot_run)
   add_test(NAME recomp_${movie} COMMAND smbg-tool verify-smw --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov --strict)
   set_tests_properties(recomp_${movie} PROPERTIES LABELS recomp SKIP_RETURN_CODE 77)
 endforeach()
+
+# Jukebox (MJ): every track of every list plays through its game's own sound code (the
+# first 10 seconds of each must have sound). Skipped without the ROM.
+foreach(game smb1 smb2u smb3 smw themes)
+  add_test(NAME jukebox_${game} COMMAND smbg-tool jukebox ${game} --check WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  set_tests_properties(jukebox_${game} PROPERTIES LABELS jukebox SKIP_RETURN_CODE 77)
+endforeach()

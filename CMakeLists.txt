@@ -109,8 +109,26 @@ include(${CMAKE_SOURCE_DIR}/cmake/pdfium.cmake)
 include(${CMAKE_SOURCE_DIR}/cmake/bsnes.cmake)
 include(${CMAKE_SOURCE_DIR}/cmake/mgba.cmake)
 
+# Jukebox track lists (games/<game>/tracks.cfg), embedded in smbg_classic so the app and
+# the tools share them.
+set(SMBG_TRACK_SOURCES "")
+foreach(g smb1 smb2j smb2u smb3 smw themes)
+  set(_out ${SMBG_EMBED_OUT}/smbg_tracks_${g}.c)
+  add_custom_command(
+    OUTPUT  ${_out}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/games/${g}/tracks.cfg -DOUT=${_out} -DSYMBOL=smbg_tracks_${g}
+            -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${CMAKE_SOURCE_DIR}/games/${g}/tracks.cfg ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Embedding games/${g}/tracks.cfg")
+  list(APPEND SMBG_TRACK_SOURCES ${_out})
+endforeach()
+
 # smbg_classic: glue between verified ROMs and the emulator cores
 add_library(smbg_classic STATIC
+  host/classic/jukebox.cpp
+  host/classic/music_player.cpp
+  host/classic/stb_vorbis_impl.c
+  ${SMBG_TRACK_SOURCES}
   host/classic/nes_carts.cpp
   host/classic/nes_core.cpp
   host/classic/snes_core.cpp
@@ -119,6 +137,7 @@ add_library(smbg_classic STATIC
   host/classic/gb_core.cpp
   host/classic/gba_core.cpp)
 target_include_directories(smbg_classic PUBLIC host)
+target_include_directories(smbg_classic PRIVATE ${stb_SOURCE_DIR})  # stb_vorbis (Jukebox)
 target_link_libraries(smbg_classic PRIVATE miniz)
 target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_mgba smbg_recomp_smw smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
 smbg_target_defaults(smbg_classic)

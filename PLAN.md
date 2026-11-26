@@ -685,6 +685,14 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - 🛑 **Test:** play each Vault game for a few minutes, and page through a few manuals, including the 54 MB one.
 
 ### MJ — Extras: Jukebox (§5.6)
+- **Built (phase 1):**
+  - SMB1 (12 tracks), SMB2 (14), SMB3 (32) and the 7 new world themes, all playable. Unlocks come from Classic Mode.
+  - The Lost Levels shares SMB1's list (your call: same soundtrack), and hearing a song there unlocks it in SMB1's.
+  - Songs the games reuse for two things are one track each, either use unlocking it: SMB1 Starman/Coin Heaven, SMB2 Mushroom Get/Warp, SMB3 Toad House/P-Switch.
+  - Loop points were measured ahead of time. Songs play the loop twice and at least 40 s, then fade.
+  - **Super Mario World:** 39 tracks across its three music banks, played by the SPC700 after SMW's own bank-upload routines.
+  - **Phase 1 done.** Still to do: the Vault games (phase 2).
+  - Notes: `docs/milestones/MJ.md`.
 - **When:** any time after MX. It doesn't block anything.
   - SMW works with the emulated build now; the M5 recompiled build reports the same RAM, so the probe carries over.
   - The new-world-theme entry is there from the start, but those songs can only unlock once Story or Remix plays them.

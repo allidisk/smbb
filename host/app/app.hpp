@@ -8,6 +8,8 @@
 #include "app/audio.hpp"
 #include "app/classic_session.hpp"
 #include "app/manual_viewer.hpp"
+#include "classic/jukebox.hpp"
+#include "classic/music_player.hpp"
 #include "classic/vault.hpp"
 #include "app/input.hpp"
 #include "app/logo.hpp"
@@ -27,7 +29,7 @@ struct AppOptions {
     int window_w = 1280, window_h = 720;
 };
 
-enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing, Extras, Vault, Manuals, ManualView };
+enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing, Extras, Vault, Manuals, ManualView, Jukebox, JukeboxTracks };
 enum class Mode { Story, Classic, Remix, Freeplay };
 
 class App {
@@ -61,6 +63,15 @@ private:
     void draw_vault();
     void draw_manuals();
     void draw_manual_overlay();
+    // Jukebox (app.cpp, end)
+    void draw_jukebox();
+    void draw_jukebox_tracks();
+    void jukebox_action(MenuAction a);
+    void jukebox_play(int index);
+    void jukebox_step(int dir);
+    void jukebox_stop();
+    void jukebox_tick(double dt);
+    void collect_heard();
     void rescan_extras();
     void start_vault(int index);
     void open_manual(int index, Screen back_to);
@@ -104,6 +115,16 @@ private:
     uint64_t toast_until_ms_ = 0;
     bool pause_combo_prev_ = false;
     std::string message_;  // last error to show on the Classic select screen
+
+    // Jukebox
+    jukebox::Unlocks unlocks_;
+    int jb_game_ = 0, jb_track_ = 0, jb_playing_ = -1;
+    bool jb_forever_ = false;
+    double jb_acc_ = 0;
+    std::unique_ptr<jukebox::MusicPlayer> jb_player_;
+    std::string jb_player_key_;
+    jukebox::Playback jb_playback_;
+    SDL_AudioStream* jb_stream_ = nullptr;
 
     Screen screen_ = Screen::MainMenu;
     int splash_card_ = 0;           // 0 = Flintdisk presents, 1 = Nintendo EPD

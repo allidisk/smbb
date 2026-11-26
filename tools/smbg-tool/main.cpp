@@ -22,6 +22,15 @@
 //       Run Super Mario World on bsnes, then recompiled, and compare every frame (picture,
 //       audio, work RAM, video RAM). Collects the entry points only indirect jumps reach.
 //
+//   smbg-tool jukebox <game> [--track N] [--wav dir]
+//       Play a game's Jukebox songs through its own sound code: length, loops, loudness.
+//
+//   smbg-tool jukebox-scan <game> <recording.smbgmov>... [--png-dir dir]
+//       Replay recordings and list every song the Jukebox probes see, and when.
+//
+//   smbg-tool ram-watch <game> <addr>[,<addr>...] [--press spec | --movie file] [--frames N] [--png-dir d]
+//       Print every change of some RAM bytes (SNES: work RAM offsets), with screenshots.
+//
 //   smbg-tool bench-vault <index|title words|recording.smbgmov> [--frames N] [--press spec] [--window N] [--png <file>] [--png-every N <prefix>]
 //       Time a Vault game headless: per-frame cost, the slowest windows, and how many
 //       frames miss the 60 fps budget. --png saves the frame at the slowest window.
@@ -44,6 +53,7 @@
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
 #include "classic/vault.hpp"
+#include "classic/music_player.hpp"
 #include "libretro.h"
 #include "runtime/snes/runner.hpp"
 #include "miniz.h"
@@ -1049,6 +1059,264 @@ int cmd_verify_smw(int argc, char** argv) {
     return 0;
 }
 
+// ---- jukebox: play a game's songs through its own sound code (headless) -------------
+int cmd_jukebox(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string key = argv[2];
+    int only = -1;
+    bool analyze = false, check = false;
+    std::string wav_dir, dump_aram;
+    std::vector<fs::path> dirs;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--track" && next) only = std::atoi(argv[++i]);
+        else if (a == "--analyze") analyze = true;  // measure loop points for tracks.cfg
+        else if (a == "--check") check = true;      // test: the first 10 s of each track must play
+        else if (a == "--dump-aram" && next) dump_aram = argv[++i];  // SNES: APU RAM $00-$FF per frame
+        else if (a == "--wav" && next) wav_dir = argv[++i];
+        else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
+    }
+    const smbg::jukebox::Catalog* cat = smbg::jukebox::catalog_for(key);
+    if (!cat) {
+        std::fprintf(stderr, "jukebox: no track list for '%s'\n", key.c_str());
+        return 2;
+    }
+    if (dirs.empty()) dirs = smbg::default_search_dirs(fs::current_path(), fs::current_path());
+    const smbg::RomSet roms = smbg::import_roms(dirs);
+    std::string err;
+    auto player = smbg::jukebox::make_player(*cat, roms, &err);
+    if (!player) {
+        std::fprintf(stderr, "jukebox: %s: %s\n", cat->title.c_str(), err.c_str());
+        return 77;
+    }
+    std::printf("%s: %zu tracks\n", cat->title.c_str(), cat->tracks.size());
+    if (analyze) {
+        // 8 minutes ahead per song: long enough for every loop in these games.
+        for (const auto& t : cat->tracks) {
+            if (t.jingle || t.once || (only >= 0 && t.index != only)) continue;
+            int intro = 0, loop = 0;
+            if (smbg::jukebox::find_loop(*player, t, 8 * 3600, &intro, &loop))
+                std::printf("loop %d %d %d   # %s: intro %.1f s, loop %.1f s\n", t.index, intro, loop, t.name.c_str(),
+                            intro / player->frame_hz(), loop / player->frame_hz());
+            else
+                std::printf("# %s: no loop found in 8 minutes\n", t.name.c_str());
+        }
+        return 0;
+    }
+    int failures = 0;
+    for (const auto& t : cat->tracks) {
+        if (only >= 0 && t.index != only) continue;
+        if (!player->start(t, &err)) {
+            std::printf("  %2d %-24s FAILED: %s\n", t.index, t.name.c_str(), err.c_str());
+            ++failures;
+            continue;
+        }
+        smbg::jukebox::Playback pb;
+        pb.start(player.get(), t, false);
+        std::vector<float> all;
+        double sq = 0, peak = 0;
+        int loud_frames = 0;
+        std::ofstream aram_out;
+        if (!dump_aram.empty()) aram_out.open(dump_aram, std::ios::binary | std::ios::trunc);
+        while (pb.run_frame() && !(check && pb.frames() >= 600)) {
+            if (aram_out)
+                if (const void* ar = retro_get_memory_data(0x100)) aram_out.write(static_cast<const char*>(ar), 256);
+            double fsq = 0;
+            for (float v : pb.audio()) {
+                sq += double(v) * v;
+                fsq += double(v) * v;
+                peak = std::max(peak, double(std::fabs(v)));
+            }
+            if (!pb.audio().empty() && fsq / pb.audio().size() > 1e-6) ++loud_frames;
+            if (!wav_dir.empty()) all.insert(all.end(), pb.audio().begin(), pb.audio().end());
+            pb.audio().clear();
+        }
+        const double secs = pb.frames() / player->frame_hz();
+        std::printf("  %2d %-24s %-7s %6.1f s  loops %d  sound in %5.1f%% of frames  peak %.2f  rms %.3f\n", t.index,
+                    t.name.c_str(), t.jingle ? "jingle" : "song", secs, pb.loops(),
+                    100.0 * loud_frames / std::max(1, pb.frames()), peak,
+                    std::sqrt(sq / std::max<size_t>(1, size_t(pb.frames()) * 800)));
+        if (check && loud_frames < 30) {
+            std::printf("     ^ FAILED: almost no sound\n");
+            ++failures;
+        }
+        if (!wav_dir.empty()) {
+            fs::create_directories(wav_dir);
+            char name[64];
+            std::snprintf(name, sizeof name, "%s_%02d.wav", cat->key.c_str(), t.index);
+            write_wav_n(fs::path(wav_dir) / name, all, player->audio_rate(), player->audio_channels());
+        }
+    }
+    return failures ? 1 : 0;
+}
+
+// ---- jukebox-scan: replay recordings and report every song the probes see ------------
+int cmd_jukebox_scan(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string key = argv[2];
+    std::vector<std::string> movies;
+    std::string png_dir;
+    std::vector<fs::path> dirs;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--png-dir" && next) png_dir = argv[++i];
+        else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
+        else movies.push_back(a);
+    }
+    const smbg::jukebox::Catalog* cat = smbg::jukebox::catalog_for(key);
+    if (!cat) {
+        std::fprintf(stderr, "jukebox-scan: no track list for '%s'\n", key.c_str());
+        return 2;
+    }
+    if (dirs.empty()) dirs = smbg::default_search_dirs(fs::current_path(), fs::current_path());
+    const smbg::RomSet roms = smbg::import_roms(dirs);
+    smbg::GameId id{};
+    bool found = false;
+    for (const auto& k : smbg::known_roms())
+        if (key == k.key) id = k.id, found = true;
+    if (!found) return 2;
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    // Every (probe, value) seen, with the first recording and frame it appeared at.
+    std::map<std::pair<std::string, uint32_t>, std::string> seen;
+    std::set<int> heard;
+    for (const auto& mpath : movies) {
+        smbg::Movie mv;
+        std::string err;
+        if (!mv.load(mpath, &err)) {
+            std::printf("%s: %s\n", mpath.c_str(), err.c_str());
+            continue;
+        }
+        const TempDir td{fs::temp_directory_path() / ("smbg-scan-" + std::to_string(_getpid()))};
+        auto core = smbg::make_classic_core(roms, id, td.path, false, &err);
+        if (!core) {
+            std::printf("%s\n", err.c_str());
+            return 1;
+        }
+        core->power();
+        smbg::jukebox::Listener ls;
+        ls.attach(cat);
+        for (size_t f = 0; f < mv.frames.size(); ++f) {
+            if (mv.frames[f].flags & smbg::MovieFrame::kReset) core->reset();
+            core->set_buttons(mv.frames[f].buttons);
+            core->run_frame();
+            core->audio().clear();
+            size_t n = 0;
+            const uint8_t* ram = core->system_ram(&n);
+            for (const auto& p : cat->probes) {
+                if (p.addr >= n) continue;
+                const uint32_t v = ram[p.addr];
+                auto k = std::make_pair(p.group, v);
+                if (v == 0 || seen.count(k)) continue;
+                const smbg::jukebox::Track* t = cat->find(p.group, v);
+                char where[256];
+                std::snprintf(where, sizeof where, "%s frame %zu", fs::path(mpath).filename().string().c_str(), f);
+                seen[k] = where;
+                std::printf("  %-6s %02X  %-24s first at %s\n", p.group.c_str(), v, t ? t->name.c_str() : "(not in the list)",
+                            where);
+                if (!png_dir.empty()) {
+                    fs::create_directories(png_dir);
+                    char name[64];
+                    std::snprintf(name, sizeof name, "%s_%s_%02X.png", key.c_str(), p.group.c_str(), v);
+                    write_png_video(fs::path(png_dir) / name, core->video());
+                }
+            }
+            const int h = ls.frame(ram, n);
+            if (h >= 0) {
+                if (heard.insert(h).second)
+                    std::printf("  heard %-24s at %s frame %zu\n", ls.target()->tracks[size_t(h)].name.c_str(),
+                                fs::path(mpath).filename().string().c_str(), f);
+                if (!png_dir.empty()) {
+                    char name[64];
+                    std::snprintf(name, sizeof name, "%s_heard_%02d.png", key.c_str(), h);
+                    write_png_video(fs::path(png_dir) / name, core->video());
+                }
+            }
+        }
+    }
+    std::printf("heard (1 s or more): %zu of %zu tracks:", heard.size(), cat->tracks.size());
+    for (int h : heard) std::printf(" %d", h);
+    std::printf("\n");
+    return 0;
+}
+
+// ---- ram-watch: print every change of some RAM bytes over a run (any Classic game) ----
+int cmd_ram_watch(int argc, char** argv) {
+    if (argc < 4) return usage();
+    const std::string key = argv[2];
+    std::vector<uint32_t> addrs;
+    {
+        std::stringstream ss(argv[3]);
+        std::string part;
+        while (std::getline(ss, part, ',')) addrs.push_back(uint32_t(std::strtoul(part.c_str(), nullptr, 16)));
+    }
+    int frames = 3600;
+    std::string press_spec, movie_path, png_dir;
+    std::vector<fs::path> dirs;
+    for (int i = 4; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--frames" && next) frames = std::atoi(argv[++i]);
+        else if (a == "--press" && next) press_spec = argv[++i];
+        else if (a == "--movie" && next) movie_path = argv[++i];
+        else if (a == "--png-dir" && next) png_dir = argv[++i];
+        else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
+    }
+    if (dirs.empty()) dirs = smbg::default_search_dirs(fs::current_path(), fs::current_path());
+    const smbg::RomSet roms = smbg::import_roms(dirs);
+    smbg::GameId id{};
+    bool found = false;
+    for (const auto& k : smbg::known_roms())
+        if (key == k.key) id = k.id, found = true;
+    if (!found) return 2;
+    std::vector<smbg::MovieFrame> input;
+    if (!movie_path.empty()) {
+        smbg::Movie mv;
+        std::string err;
+        if (!mv.load(movie_path, &err)) return 2;
+        input = mv.frames;
+        frames = int(input.size());
+    } else {
+        std::vector<Press> presses;
+        if (!press_spec.empty() && !parse_presses(press_spec, presses, id == smbg::GameId::SMW)) return 2;
+        input.resize(size_t(frames));
+        for (int f = 0; f < frames; ++f)
+            for (const auto& p : presses)
+                if (f >= p.start && f < p.start + p.length) input[size_t(f)].buttons |= p.button;
+    }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    const TempDir td{fs::temp_directory_path() / ("smbg-ramwatch-" + std::to_string(_getpid()))};
+    std::string err;
+    auto core = smbg::make_classic_core(roms, id, td.path, false, &err);
+    if (!core) {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        return 1;
+    }
+    core->power();
+    std::vector<int> last(addrs.size(), -1);
+    for (int f = 0; f < frames; ++f) {
+        if (input[size_t(f)].flags & smbg::MovieFrame::kReset) core->reset();
+        core->set_buttons(input[size_t(f)].buttons);
+        core->run_frame();
+        core->audio().clear();
+        size_t n = 0;
+        const uint8_t* ram = core->system_ram(&n);
+        for (size_t i = 0; i < addrs.size(); ++i) {
+            if (addrs[i] >= n || ram[addrs[i]] == last[i]) continue;
+            last[i] = ram[addrs[i]];
+            std::printf("frame %6d  $%04X = %02X\n", f, addrs[i], last[i]);
+            if (!png_dir.empty()) {
+                fs::create_directories(png_dir);
+                char name[64];
+                std::snprintf(name, sizeof name, "%s_%04X_%02X_f%d.png", key.c_str(), addrs[i], last[i], f);
+                write_png_video(fs::path(png_dir) / name, core->video());
+            }
+        }
+    }
+    return 0;
+}
+
 int cmd_bench_vault(int argc, char** argv) {
     if (argc < 3) return usage();
     // <game> is a Vault index or title words, or a recording (vault-<key>_<date>.smbgmov).
@@ -1199,6 +1467,9 @@ int main(int argc, char** argv) {
     if (cmd == "test-rom") return cmd_test_rom(argc, argv);
     if (cmd == "run") return cmd_run(argc, argv);
     if (cmd == "bench-vault") return cmd_bench_vault(argc, argv);
+    if (cmd == "jukebox") return cmd_jukebox(argc, argv);
+    if (cmd == "jukebox-scan") return cmd_jukebox_scan(argc, argv);
+    if (cmd == "ram-watch") return cmd_ram_watch(argc, argv);
     if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
     return usage();
 }

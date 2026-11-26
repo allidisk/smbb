@@ -230,6 +230,11 @@ private:
         switch (cmd) {
             case RETRO_ENVIRONMENT_GET_VARIABLE: {
                 auto* v = static_cast<retro_variable*>(data);
+                // Jukebox: nobody sees the picture, so the fast PPU; the sound stays exact.
+                if (self && self->music_ && v->key && std::strcmp(v->key, "bsnes_ppu_fast") == 0) {
+                    v->value = "ON";
+                    return true;
+                }
                 if (self && self->vault_ && v->key) {
                     static const char* kVaultOn[] = {"bsnes_coprocessor_prefer_hle", "bsnes_ppu_fast", "bsnes_dsp_fast",
                                                      "bsnes_coprocessor_delayed_sync"};
@@ -329,6 +334,9 @@ private:
     fs::path srm_path_;
     bool loaded_ = false;
     bool vault_ = false;  // see init_rom
+public:
+    bool music_ = false;  // Jukebox profile (make_snes_music_core)
+private:
     bool recompiled_ = false;
     double fps_ = 60.0988;
     int rate_ = 48000;
@@ -349,6 +357,15 @@ std::unique_ptr<ClassicCore> make_snes_vault_core(const std::vector<uint8_t>& ro
     // Vault games may use add-on chips whose firmware isn't supplied (Super Mario Kart's
     // DSP-1): bsnes' built-in versions of those chips play them correctly.
     if (!core->init_rom(rom, key, save_dir, true, error)) return nullptr;
+    return core;
+}
+
+// The Jukebox's SMW player: accurate sound (SPC700 + DSP), fast PPU (the picture is never shown).
+std::unique_ptr<ClassicCore> make_snes_music_core(const std::vector<uint8_t>& rom, const std::string& key,
+                                                  const fs::path& save_dir, std::string* error) {
+    auto core = std::make_unique<SnesCore>();
+    core->music_ = true;
+    if (!core->init_rom(rom, key, save_dir, false, error)) return nullptr;
     return core;
 }
 

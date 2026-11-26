@@ -163,3 +163,42 @@ void set_reference_tracer(void (*fn)(uint32_t, void*), void* ctx) {
 }
 
 }  // namespace smbg::rt816
+
+// ---- Jukebox: a music-only CPU program ---------------------------------------------
+namespace smbg::rt816 {
+namespace {
+uint32_t g_music_upload = 0;
+uint8_t g_music_song = 0;
+
+// Runs on bsnes's CPU coroutine in place of the game: optionally uploads a music bank with
+// the game's own routine (called like a JSR, run on bsnes's interpreter with interrupts
+// left alone), asks the SPC700 for the song on APU port 2, then idles while it plays.
+void music_main() {
+    auto& c = SuperFamicom::cpu;
+    if (g_music_upload) {
+        c.r.e = false;
+        c.r.p.m = c.r.p.x = true;  // the routines start with 8-bit A/X/Y
+        c.r.d = 0;
+        c.r.b = 0;
+        c.r.s = 0x01FF;
+        c.write(0x01FF, 0xFF);  // return address $FFFF: RTS lands on $0000 (never code)
+        c.write(0x01FE, 0xFF);
+        c.r.s = 0x01FD;
+        c.r.pc.d = g_music_upload;
+        for (int i = 0; i < 20'000'000 && c.r.pc.d != 0x000000; ++i) c.instruction();
+    }
+    // The sound driver only reacts to a *new* number: clear the port for a couple of frames
+    // first (the title theme, song 1 of its bank, is what was playing at the snapshot).
+    c.write(0x2142, 0x00);
+    for (int i = 0; i < 120'000; ++i) c.idle();
+    c.write(0x2142, g_music_song);
+    for (;;) c.idle();
+}
+}  // namespace
+
+void install_music_hook(uint32_t upload_routine, uint8_t song) {
+    g_music_upload = upload_routine;
+    g_music_song = song;
+    SuperFamicom::CPU::smbgHook = &music_main;
+}
+}  // namespace smbg::rt816

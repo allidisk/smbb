@@ -19,6 +19,7 @@ bool ClassicSession::start(SDL_Renderer* renderer, const RomSet& roms, GameId ga
     if (!start_core(renderer, std::move(core), info ? info->key : "game", movie_dir)) return false;
     game_ = game;
     recompiled_ = recompiled;
+    listener_.attach(info ? jukebox::catalog_for(info->key) : nullptr);  // Jukebox unlocks
     return true;
 }
 
@@ -65,6 +66,8 @@ void ClassicSession::stop() {
         save_movie();
     }
     movie_.frames.clear();
+    listener_.attach(nullptr);
+    heard_.clear();
     core_.reset();  // the SNES core also writes its battery save on unload
     if (stream_) SDL_DestroyAudioStream(stream_);
     if (tex_) SDL_DestroyTexture(tex_);
@@ -132,6 +135,11 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
 
     core_->run_frame();
     ++stat_frames_;
+    {
+        size_t n = 0;
+        const uint8_t* ram = core_->system_ram(&n);
+        if (const int h = listener_.frame(ram, n); h >= 0) heard_.push_back(h);
+    }
 
     auto& samples = core_->audio();
     if (stream_ && !samples.empty()) {

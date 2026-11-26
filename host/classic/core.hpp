@@ -1,0 +1,59 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "rom/importer.hpp"
+
+namespace smbg {
+
+// What the front end needs from an emulator core, NES or SNES. SDL-free so the
+// console tool can use it too.
+class ClassicCore {
+public:
+    enum class PixelFormat { RGBA32, XRGB8888 };  // byte order as SDL names them
+    struct Video {
+        const uint32_t* pixels = nullptr;
+        int width = 0, height = 0, pitch = 0;  // pitch in pixels
+        PixelFormat format = PixelFormat::RGBA32;
+    };
+    struct Crop {
+        int x, y, w, h;  // visible part of the frame (TV overscan)
+    };
+
+    virtual ~ClassicCore() = default;
+
+    virtual void power() = 0;
+    virtual void reset() = 0;
+    virtual void run_frame() = 0;
+
+    // Controller bits. NES: A,B,Select,Start,Up,Down,Left,Right in bits 0-7.
+    // SNES: libretro joypad ids as bits (B=0, Y=1, Select=2, Start=3, Up..Right=4-7,
+    // A=8, X=9, L=10, R=11).
+    virtual void set_buttons(uint16_t buttons) = 0;
+
+    virtual Video video() = 0;
+    virtual Crop visible() const = 0;  // in the current frame's pixels
+    virtual double frame_hz() const = 0;
+
+    // Audio produced by the last run_frame(): interleaved float, cleared by the caller.
+    virtual std::vector<float>& audio() = 0;
+    virtual int audio_channels() const = 0;
+    virtual int audio_rate() const = 0;
+
+    // Battery / disk saves (the core decides the file name inside `save_dir`).
+    virtual void flush_save() {}
+
+    // For tooling (RAM dumps).
+    virtual const uint8_t* system_ram(size_t* size) = 0;
+};
+
+// Builds the right core for one of the collection's games. `save_dir` is where
+// battery / disk saves live.
+std::unique_ptr<ClassicCore> make_classic_core(const RomSet& roms, GameId game,
+                                               const std::filesystem::path& save_dir,
+                                               std::string* error);
+
+}  // namespace smbg

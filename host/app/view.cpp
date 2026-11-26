@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace smo::view {
+namespace smbg::view {
 
 int width_for_window(int window_w, int window_h) {
     if (window_w <= 0 || window_h <= 0) return kMinWidth;
@@ -26,4 +26,4 @@ SDL_FRect fit_rect(int window_w, int window_h, int view_w, int view_h) {
     return SDL_FRect{(window_w - w) * 0.5f, (window_h - h) * 0.5f, w, h};
 }
 
-}  // namespace smo::view
+}  // namespace smbg::view

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace smo::nes {
+namespace smbg::nes {
 
 enum class Mirroring { Horizontal, Vertical, SingleA, SingleB, FourScreen };
 
@@ -97,4 +97,4 @@ protected:
 
 std::unique_ptr<Mapper> make_mapper(CartInfo info, std::string* error);
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

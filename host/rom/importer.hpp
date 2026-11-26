@@ -8,7 +8,7 @@
 
 #include "rom/rom_db.hpp"
 
-namespace smo {
+namespace smbg {
 
 // One ROM image pulled out of a file: headers removed, ready to hash.
 struct RomImage {
@@ -63,4 +63,4 @@ std::vector<std::filesystem::path> default_search_dirs(const std::filesystem::pa
 std::string verdict_name(FileVerdict v);
 std::string format_report(const RomSet& set);
 
-}  // namespace smo
+}  // namespace smbg

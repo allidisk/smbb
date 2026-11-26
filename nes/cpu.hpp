@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace smo::nes {
+namespace smbg::nes {
 
 class Nes;
 
@@ -63,4 +63,4 @@ private:
     bool jammed_ = false;
 };
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

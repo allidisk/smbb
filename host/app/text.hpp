@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 
-namespace smo {
+namespace smbg {
 
 struct Color {
     uint8_t r, g, b, a = 255;
@@ -33,4 +33,4 @@ private:
     SDL_Texture* atlas_ = nullptr;
 };
 
-}  // namespace smo
+}  // namespace smbg

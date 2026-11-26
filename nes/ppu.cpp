@@ -4,7 +4,7 @@
 
 #include "nes/mapper.hpp"
 
-namespace smo::nes {
+namespace smbg::nes {
 
 namespace {
 constexpr int kSprLo = 4, kSprHi = 6;  // pattern fetch phases within a sprite slot
@@ -414,4 +414,4 @@ void Ppu::step() {
     }
 }
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

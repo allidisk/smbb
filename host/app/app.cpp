@@ -9,11 +9,11 @@
 namespace fs = std::filesystem;
 
 extern "C" {
-extern const unsigned char smo_font_super_mario_256[];
-extern const unsigned char smo_font_pretendo[];
+extern const unsigned char smbg_font_super_mario_256[];
+extern const unsigned char smbg_font_pretendo[];
 }
 
-namespace smo {
+namespace smbg {
 namespace {
 
 // Palette for the shell UI (our own colors; no game assets).
@@ -23,6 +23,9 @@ constexpr Color kDim{96, 102, 128};
 constexpr Color kGold{248, 200, 56};
 constexpr Color kGreen{96, 220, 120};
 constexpr Color kRed{240, 88, 72};
+
+// Shown in the menu footer: the milestone this build belongs to.
+constexpr const char* kBuildLabel = "M2";
 
 // Splash cards: fade in, hold, fade out. Any button skips to the next card.
 constexpr uint64_t kSplashFadeMs = 450;
@@ -57,7 +60,7 @@ const ModeInfo& mode_info(Mode m) {
         {"STORY MODE", "All five games in order, with dialogue-free cutscenes between them.",
          "Arrives in M8 (enhancements in M6-M7).", true},
         {"CLASSIC MODE", "Each game emulated exactly as the original hardware plays it.",
-         "NES games in M1, Super Mario World in M2.", false},
+         "All five games are playable.", false},
         {"REMIX MODE", "Crossover power-ups, missions, remixed levels and character select.",
          "Arrives in M10.", true},
         {"FREEPLAY", "Any level from any game, unlocked by reaching it in Story or Classic.",
@@ -184,7 +187,9 @@ int App::run(const AppOptions& opts) {
         if (screen_ == Screen::Splash) update_splash();
         if (screen_ == Screen::Playing && !paused_) {
             // While the combo is held, don't also send Select+Start to the game.
-            const uint8_t buttons = combo ? 0 : input_.poll_nes_buttons();
+            const uint16_t buttons = combo ? 0
+                                   : (classic_.game() == GameId::SMW ? input_.poll_snes_buttons()
+                                                                     : input_.poll_nes_buttons());
             classic_.update(dt, display_hz_, buttons);
         }
 
@@ -213,9 +218,9 @@ bool App::init(const AppOptions& opts) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return false;
     }
-    SDL_SetAppMetadata("Super Mario Origins", "0.0.1", "local.supermarioorigins");
+    SDL_SetAppMetadata("Super Mario Beginnings", "0.0.1", "local.supermariobeginnings");
 
-    window_ = SDL_CreateWindow("Super Mario Origins", opts.window_w, opts.window_h,
+    window_ = SDL_CreateWindow("Super Mario Beginnings", opts.window_w, opts.window_h,
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window_) {
         SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());
@@ -238,8 +243,8 @@ bool App::init(const AppOptions& opts) {
     SDL_SetTextureScaleMode(target_, SDL_SCALEMODE_PIXELART);
 
     if (!font_.init(renderer_)) return false;
-    if (!logo_.init(renderer_, smo_font_super_mario_256)) return false;
-    if (!splash_.init(renderer_, smo_font_pretendo)) return false;
+    if (!logo_.init(renderer_, smbg_font_super_mario_256)) return false;
+    if (!splash_.init(renderer_, smbg_font_pretendo)) return false;
     audio_.init();  // optional
     update_view_size();
     update_display_hz();
@@ -267,7 +272,7 @@ bool App::init(const AppOptions& opts) {
     else if (opts.start_screen.rfind("play:", 0) == 0) {
         const std::string key = opts.start_screen.substr(5);
         for (const auto& k : known_roms())
-            if (key == k.key && is_nes_game(k.id)) start_classic(k.id);
+            if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
     }
     else if (opts.start_screen == "remix") { screen_ = Screen::ModeInfo; mode_ = Mode::Remix; }
     else if (opts.start_screen == "freeplay") { screen_ = Screen::ModeInfo; mode_ = Mode::Freeplay; }
@@ -384,10 +389,7 @@ void App::on_action(MenuAction a) {
                 audio_.ui_move();
             } else if (a == MenuAction::Confirm) {
                 const GameId g = GameId(classic_index_);
-                if (!is_nes_game(g)) {
-                    audio_.ui_back();
-                    message_ = "Super Mario World joins Classic Mode in M2.";
-                } else if (!roms_.has(g)) {
+                if (!roms_.has(g)) {
                     audio_.ui_back();
                     message_ = "This game's ROM wasn't found. See ROM Check.";
                 } else {
@@ -511,13 +513,12 @@ void App::draw_classic_select() {
     for (int i = 0; i < 5; ++i) {
         const Entry& g = kGames[i];
         const bool sel = i == classic_index_;
-        const bool avail = is_nes_game(g.id) && roms_.has(g.id);
+        const bool avail = roms_.has(g.id);
         const float y = top + i * step;
         const float x = cx - panel_w / 2 + 26;
         if (sel) fill_rect(renderer_, cx - panel_w / 2, y - 4, panel_w, step, Color{60, 64, 120, 200});
         font_.draw(renderer_, x, y, g.title, sel ? kWhite : (avail ? kGrey : kDim));
-        if (!is_nes_game(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("M2"), y, "M2", kDim);
-        else if (!roms_.has(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("--"), y, "--", kRed);
+        if (!roms_.has(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("--"), y, "--", kRed);
         if (sel && (frame_ / 20) % 3 != 2) font_.draw(renderer_, x - 14, y, ">", kGold);
     }
 
@@ -625,13 +626,13 @@ void App::draw_footer_status() {
     SDL_snprintf(buf, sizeof(buf), "ROMS %d/%d", roms_.required_found(), roms_.required_total());
     font_.draw(renderer_, 8, y, buf, all ? kGreen : kRed);
     if (!all) font_.draw(renderer_, 8 + Font::width(buf) + 8, y, "SEE ROM CHECK", kGrey);
-    font_.draw(renderer_, float(view_w_ - 8 - Font::width("M0")), y, "M0", kDim);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width(kBuildLabel)), y, kBuildLabel, kDim);
 }
 
 void App::draw_main_menu() {
     const float cx = view_w_ * 0.5f;
     logo_.draw_centered(cx, 4, "SUPER MARIO", 30, LogoStyle::Multicolor);
-    logo_.draw_centered(cx, 34, "ORIGINS", 30, LogoStyle::Gold);
+    logo_.draw_centered(cx, 34, "BEGINNINGS", 30, LogoStyle::Gold);
     font_.draw_centered(renderer_, cx, 70, "THE 2D COLLECTION", kGrey);
 
     const float panel_w = 200, top = 90, step = 14;
@@ -713,7 +714,7 @@ void App::draw_rom_check() {
         font_.draw(renderer_, left, view::kHeight - 36, line, kDim);
         if (skipped.size() > 1) {
             char buf[48];
-            SDL_snprintf(buf, sizeof(buf), "+%d more (smo-tool check-roms lists all)",
+            SDL_snprintf(buf, sizeof(buf), "+%d more (smbg-tool check-roms lists all)",
                          int(skipped.size() - 1));
             font_.draw(renderer_, left, view::kHeight - 26, buf, kDim);
         }
@@ -760,4 +761,4 @@ void App::draw_mode_info() {
     font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK: MENU")), fy, "BACK: MENU", kGrey);
 }
 
-}  // namespace smo
+}  // namespace smbg

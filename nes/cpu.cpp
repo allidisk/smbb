@@ -2,7 +2,7 @@
 
 #include "nes/nes.hpp"
 
-namespace smo::nes {
+namespace smbg::nes {
 namespace {
 
 enum Mode : uint8_t { IMP, ACC, IMM, ZP, ZPX, ZPY, ABS, ABX, ABY, IZX, IZY, REL, IND };
@@ -447,4 +447,4 @@ void Cpu::execute(uint8_t opcode) {
     }
 }
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

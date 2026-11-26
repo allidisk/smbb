@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace smo::nes {
+namespace smbg::nes {
 
 // 2A03 audio: 2 pulse, triangle, noise, DMC, frame counter. Clocked once per CPU cycle.
 // Produces mono float samples at a host rate (resampled with box filtering plus the
@@ -107,4 +107,4 @@ private:
     std::vector<float> out_;
 };
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

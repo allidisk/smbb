@@ -2,7 +2,7 @@
 #include <array>
 #include <cstdint>
 
-namespace smo::nes {
+namespace smbg::nes {
 
 class Mapper;
 
@@ -98,4 +98,4 @@ private:
     std::array<uint16_t, kWidth * kHeight> frame_{};
 };
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

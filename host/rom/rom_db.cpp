@@ -1,6 +1,6 @@
 #include "rom/rom_db.hpp"
 
-namespace smo {
+namespace smbg {
 namespace {
 
 // SHA-1 values are of the data *after* removing iNES / fwNES / SNES copier
@@ -48,4 +48,4 @@ const IgnoredRom* find_ignored_by_sha1(std::string_view sha1_hex) {
     return nullptr;
 }
 
-}  // namespace smo
+}  // namespace smbg

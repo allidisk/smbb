@@ -1,4 +1,4 @@
-// Super Mario Origins: entry point.
+// Super Mario Beginnings: entry point.
 //
 // Command line (mostly for development and testing):
 //   --roms <dir>          search this folder for ROMs (repeatable; replaces the default search)
@@ -16,7 +16,7 @@
 #include "app/app.hpp"
 
 int main(int argc, char** argv) {
-    smo::AppOptions opts;
+    smbg::AppOptions opts;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         const bool has_next = i + 1 < argc;
@@ -36,6 +36,6 @@ int main(int argc, char** argv) {
             }
         }
     }
-    smo::App app;
+    smbg::App app;
     return app.run(opts);
 }

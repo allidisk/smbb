@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace smo {
+namespace smbg {
 namespace {
 
 inline uint32_t rol(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
@@ -66,4 +66,4 @@ std::string to_hex(const Sha1Digest& digest) {
     return s;
 }
 
-}  // namespace smo
+}  // namespace smbg

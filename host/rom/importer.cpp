@@ -12,7 +12,7 @@
 
 namespace fs = std::filesystem;
 
-namespace smo {
+namespace smbg {
 namespace {
 
 constexpr size_t kMaxFileSize = 16 * 1024 * 1024;
@@ -251,8 +251,12 @@ std::vector<fs::path> default_search_dirs(const fs::path& exe_dir, const fs::pat
         dirs.push_back(base / "ROMs");
         dirs.push_back(base);
     };
-    add(exe_dir);
-    add(exe_dir.parent_path());  // build/ during development -> project root
+    // SDL reports the exe folder with a trailing separator; strip it so parent_path()
+    // really is the parent folder.
+    fs::path exe = exe_dir;
+    if (!exe.has_filename()) exe = exe.parent_path();
+    add(exe);
+    add(exe.parent_path());  // build/ during development -> project root
     add(cwd);
     return dirs;
 }
@@ -271,7 +275,7 @@ std::string verdict_name(FileVerdict v) {
 
 std::string format_report(const RomSet& set) {
     std::ostringstream o;
-    o << "Super Mario Origins - ROM check\n\n";
+    o << "Super Mario Beginnings - ROM check\n\n";
     for (const auto& k : known_roms()) {
         const LoadedRom* r = set.get(k.id);
         o << (r ? "  [OK]      " : (k.required ? "  [MISSING] " : "  [absent]  ")) << k.title;
@@ -294,4 +298,4 @@ std::string format_report(const RomSet& set) {
     return o.str();
 }
 
-}  // namespace smo
+}  // namespace smbg

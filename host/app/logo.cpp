@@ -6,7 +6,7 @@
 
 #include "stb_truetype.h"  // implementation lives in text.cpp
 
-namespace smo {
+namespace smbg {
 namespace {
 
 constexpr Color kLetterColors[] = {
@@ -203,4 +203,4 @@ int LogoFont::draw_centered(float center_x, float y, std::string_view text, int 
     return img.h;
 }
 
-}  // namespace smo
+}  // namespace smbg

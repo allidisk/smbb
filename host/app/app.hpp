@@ -12,7 +12,7 @@
 #include "app/text.hpp"
 #include "rom/importer.hpp"
 
-namespace smo {
+namespace smbg {
 
 struct AppOptions {
     std::vector<std::filesystem::path> rom_dirs;  // empty = default search
@@ -91,4 +91,4 @@ private:
     bool running_ = true;
 };
 
-}  // namespace smo
+}  // namespace smbg

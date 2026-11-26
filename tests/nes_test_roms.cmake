@@ -8,7 +8,7 @@
 #   apu_reset/4017_written        - $4017 value after reset
 #   ppu_open_bus                  - open-bus decay timing
 
-set(_smo_blargg
+set(_smbg_blargg
   instr_test-v5/all_instrs.nes
   instr_timing/instr_timing.nes
   cpu_interrupts_v2/cpu_interrupts.nes
@@ -30,14 +30,14 @@ set(_smo_blargg
   mmc3_test_2/rom_singles/4-scanline_timing.nes
   mmc3_test_2/rom_singles/5-MMC3.nes
 )
-foreach(rom ${_smo_blargg})
+foreach(rom ${_smbg_blargg})
   string(REPLACE "/" "_" name "${rom}")
-  add_test(NAME nes_${name} COMMAND smo-tool test-rom ${SMO_TEST_ROMS}/${rom})
+  add_test(NAME nes_${name} COMMAND smbg-tool test-rom ${SMBG_TEST_ROMS}/${rom})
   set_tests_properties(nes_${name} PROPERTIES LABELS accuracy)
 endforeach()
 
 # Older (2005) tests that leave their result code in zero page $F8.
-set(_smo_legacy
+set(_smbg_legacy
   sprite_hit_tests_2005.10.05/01.basics.nes
   sprite_hit_tests_2005.10.05/02.alignment.nes
   sprite_hit_tests_2005.10.05/03.corners.nes
@@ -53,8 +53,8 @@ set(_smo_legacy
   sprite_overflow_tests/2.Details.nes
   sprite_overflow_tests/5.Emulator.nes
 )
-foreach(rom ${_smo_legacy})
+foreach(rom ${_smbg_legacy})
   string(REPLACE "/" "_" name "${rom}")
-  add_test(NAME nes_${name} COMMAND smo-tool test-rom ${SMO_TEST_ROMS}/${rom} --legacy --seconds 6)
+  add_test(NAME nes_${name} COMMAND smbg-tool test-rom ${SMBG_TEST_ROMS}/${rom} --legacy --seconds 6)
   set_tests_properties(nes_${name} PROPERTIES LABELS accuracy)
 endforeach()

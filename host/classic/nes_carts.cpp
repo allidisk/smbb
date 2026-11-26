@@ -1,6 +1,6 @@
 #include "classic/nes_carts.hpp"
 
-namespace smo {
+namespace smbg {
 
 bool is_nes_game(GameId id) {
     return id == GameId::SMB1 || id == GameId::LostLevels || id == GameId::SMB2USA || id == GameId::SMB3;
@@ -48,4 +48,4 @@ bool make_nes_cart(const RomSet& roms, GameId id, nes::CartInfo& out, std::strin
     }
 }
 
-}  // namespace smo
+}  // namespace smbg

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace smo::nes {
+namespace smbg::nes {
 namespace {
 
 constexpr size_t kSideSize = 65500;
@@ -493,4 +493,4 @@ std::unique_ptr<Mapper> make_fds(CartInfo info, std::string* error) {
     return std::make_unique<Fds>(std::move(info));
 }
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

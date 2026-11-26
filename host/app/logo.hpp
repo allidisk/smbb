@@ -7,7 +7,7 @@
 
 #include "app/text.hpp"
 
-namespace smo {
+namespace smbg {
 
 enum class LogoStyle {
     Multicolor,  // red / gold / green / blue letters, like the classic logo
@@ -53,4 +53,4 @@ private:
     std::map<std::string, Img> cache_;
 };
 
-}  // namespace smo
+}  // namespace smbg

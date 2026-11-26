@@ -8,11 +8,11 @@
 #include "stb_truetype.h"
 
 extern "C" {
-extern const unsigned char smo_font_press_start_2p[];
-extern const unsigned long smo_font_press_start_2p_size;
+extern const unsigned char smbg_font_press_start_2p[];
+extern const unsigned long smbg_font_press_start_2p_size;
 }
 
-namespace smo {
+namespace smbg {
 namespace {
 constexpr int kFirst = 32, kLast = 126;
 constexpr int kCols = 16;
@@ -21,7 +21,7 @@ constexpr int kRows = (kLast - kFirst + 1 + kCols - 1) / kCols;
 
 bool Font::init(SDL_Renderer* renderer) {
     stbtt_fontinfo info;
-    const unsigned char* data = smo_font_press_start_2p;
+    const unsigned char* data = smbg_font_press_start_2p;
     if (!stbtt_InitFont(&info, data, stbtt_GetFontOffsetForIndex(data, 0))) {
         SDL_Log("Font: failed to parse embedded font");
         return false;
@@ -133,4 +133,4 @@ std::vector<std::string> Font::wrap(std::string_view text, size_t max_chars) {
     return lines;
 }
 
-}  // namespace smo
+}  // namespace smbg

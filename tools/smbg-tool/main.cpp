@@ -1,13 +1,13 @@
-// smo-tool: console companion to the game.
+// smbg-tool: console companion to the game.
 //
-//   smo-tool check-roms [--roms <dir>]...
+//   smbg-tool check-roms [--roms <dir>]...
 //       Verify ROMs. Exit 0 if every required ROM is present.
 //
-//   smo-tool test-rom <file.nes> [--seconds N]
+//   smbg-tool test-rom <file.nes> [--seconds N]
 //       Run an accuracy test ROM that reports through $6000 (blargg protocol).
 //       Prints the ROM's own result text; exit 0 on pass.
 //
-//   smo-tool run <smb1|smb2j|smb2u|smb3> [options]
+//   smbg-tool run <smb1|smb2j|smb2u|smb3|smw> [options]
 //       Run one of the collection's NES games headless.
 //         --frames N               frames to run (default 600)
 //         --press <spec>           button presses, e.g. "start@120+5,right@200+300,a@260+20"
@@ -17,6 +17,7 @@
 //         --ram <file>             dump the 2 KB of CPU RAM after the run
 //         --coverage <file>        write an executed-code bitmap (1 bit per PRG byte / RAM byte)
 //         --roms <dir>             ROM search folder
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "classic/core.hpp"
 #include "classic/nes_carts.hpp"
 #include "miniz.h"
 #include "nes/nes.hpp"
@@ -38,9 +40,9 @@ namespace {
 int usage() {
     std::puts(
         "usage:\n"
-        "  smo-tool check-roms [--roms <dir>]...\n"
-        "  smo-tool test-rom <file.nes> [--seconds N]\n"
-        "  smo-tool run <smb1|smb2j|smb2u|smb3> [--frames N] [--press spec] [--png f]\n"
+        "  smbg-tool check-roms [--roms <dir>]...\n"
+        "  smbg-tool test-rom <file.nes> [--seconds N]\n"
+        "  smbg-tool run <smb1|smb2j|smb2u|smb3|smw> [--frames N] [--press spec] [--png f]\n"
         "           [--png-every N prefix] [--wav f] [--ram f] [--coverage f] [--roms dir]");
     return 2;
 }
@@ -59,7 +61,7 @@ bool write_all(const fs::path& p, const void* data, size_t n) {
     return bool(f);
 }
 
-bool write_png(const fs::path& p, smo::nes::Nes& nes) {
+bool write_png(const fs::path& p, smbg::nes::Nes& nes) {
     std::vector<uint32_t> px(256 * 240);
     nes.frame_rgba(px.data());
     size_t len = 0;
@@ -96,9 +98,9 @@ int cmd_check_roms(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--roms") && i + 1 < argc) dirs.emplace_back(argv[++i]);
         else return usage();
     }
-    if (dirs.empty()) dirs = smo::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path());
-    smo::RomSet set = smo::import_roms(dirs);
-    std::fputs(smo::format_report(set).c_str(), stdout);
+    if (dirs.empty()) dirs = smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path());
+    smbg::RomSet set = smbg::import_roms(dirs);
+    std::fputs(smbg::format_report(set).c_str(), stdout);
     return set.all_required() ? 0 : 1;
 }
 
@@ -118,13 +120,13 @@ int cmd_test_rom(int argc, char** argv) {
         std::printf("cannot read %s\n", argv[2]);
         return 2;
     }
-    smo::nes::CartInfo cart;
+    smbg::nes::CartInfo cart;
     std::string err;
-    if (!smo::nes::parse_ines(file, cart, &err)) {
+    if (!smbg::nes::parse_ines(file, cart, &err)) {
         std::printf("%s\n", err.c_str());
         return 2;
     }
-    smo::nes::Nes nes;
+    smbg::nes::Nes nes;
     if (!nes.load(std::move(cart), &err)) {
         std::printf("%s\n", err.c_str());
         return 2;
@@ -180,11 +182,11 @@ int cmd_test_rom(int argc, char** argv) {
 }
 
 struct Press {
-    uint8_t button;
+    uint16_t button;
     int start, length;
 };
 
-bool parse_presses(const std::string& spec, std::vector<Press>& out) {
+bool parse_presses(const std::string& spec, std::vector<Press>& out, bool snes = false) {
     std::stringstream ss(spec);
     std::string item;
     while (std::getline(ss, item, ',')) {
@@ -194,23 +196,103 @@ bool parse_presses(const std::string& spec, std::vector<Press>& out) {
         const std::string name = item.substr(0, at);
         const int start = std::atoi(item.substr(at + 1, plus == std::string::npos ? std::string::npos : plus - at - 1).c_str());
         const int len = plus == std::string::npos ? 1 : std::atoi(item.substr(plus + 1).c_str());
-        uint8_t b = 0;
-        if (name == "a") b = smo::nes::kA;
-        else if (name == "b") b = smo::nes::kB;
-        else if (name == "select") b = smo::nes::kSelect;
-        else if (name == "start") b = smo::nes::kStart;
-        else if (name == "up") b = smo::nes::kUp;
-        else if (name == "down") b = smo::nes::kDown;
-        else if (name == "left") b = smo::nes::kLeft;
-        else if (name == "right") b = smo::nes::kRight;
+        uint16_t b = 0;
+        if (snes) {
+            // libretro joypad ids
+            static const char* kNames[12] = {"b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r"};
+            for (int i = 0; i < 12; ++i)
+                if (name == kNames[i]) b = uint16_t(1 << i);
+            if (!b) return false;
+            out.push_back({b, start, len});
+            continue;
+        }
+        if (name == "a") b = smbg::nes::kA;
+        else if (name == "b") b = smbg::nes::kB;
+        else if (name == "select") b = smbg::nes::kSelect;
+        else if (name == "start") b = smbg::nes::kStart;
+        else if (name == "up") b = smbg::nes::kUp;
+        else if (name == "down") b = smbg::nes::kDown;
+        else if (name == "left") b = smbg::nes::kLeft;
+        else if (name == "right") b = smbg::nes::kRight;
         else return false;
         out.push_back({b, start, len});
     }
     return true;
 }
 
+// Runs any game through the ClassicCore interface (used for the SNES core).
+bool write_png_video(const fs::path& p, const smbg::ClassicCore::Video& v) {
+    std::vector<uint32_t> px(size_t(v.width) * v.height);
+    for (int y = 0; y < v.height; ++y)
+        for (int x = 0; x < v.width; ++x) {
+            uint32_t c = v.pixels[size_t(y) * v.pitch + x];
+            if (v.format == smbg::ClassicCore::PixelFormat::XRGB8888)  // 0x00RRGGBB -> RGBA bytes
+                c = 0xFF000000u | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
+            px[size_t(y) * v.width + x] = c;
+        }
+    size_t len = 0;
+    void* png = tdefl_write_image_to_png_file_in_memory_ex(px.data(), v.width, v.height, 4, &len, 6, MZ_FALSE);
+    if (!png) return false;
+    const bool ok = write_all(p, png, len);
+    mz_free(png);
+    return ok;
+}
+
+bool write_wav_n(const fs::path& p, const std::vector<float>& s, int rate, int channels) {
+    std::vector<int16_t> pcm(s.size());
+    for (size_t i = 0; i < s.size(); ++i) pcm[i] = int16_t(std::max(-1.0f, std::min(1.0f, s[i])) * 32767);
+    std::ofstream f(p, std::ios::binary);
+    if (!f) return false;
+    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
+    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
+    const uint32_t data = uint32_t(pcm.size() * 2);
+    f.write("RIFF", 4); u32(36 + data); f.write("WAVEfmt ", 8); u32(16); u16(1); u16(uint16_t(channels));
+    u32(uint32_t(rate)); u32(uint32_t(rate * channels * 2)); u16(uint16_t(channels * 2)); u16(16); f.write("data", 4); u32(data);
+    f.write(reinterpret_cast<const char*>(pcm.data()), data);
+    return bool(f);
+}
+
+int run_generic(const smbg::RomSet& roms, smbg::GameId id, int frames, const std::vector<Press>& presses,
+                const std::string& png, int png_every, const std::string& png_prefix, const std::string& wav,
+                const std::string& ram) {
+    std::string err;
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / "tool-saves";
+    auto core = smbg::make_classic_core(roms, id, save_dir, &err);
+    if (!core) {
+        std::printf("%s\n", err.c_str());
+        return 2;
+    }
+    core->power();
+    std::vector<float> audio;
+    for (int f = 0; f < frames; ++f) {
+        uint16_t b = 0;
+        for (const auto& p : presses)
+            if (f >= p.start && f < p.start + p.length) b |= p.button;
+        core->set_buttons(b);
+        core->run_frame();
+        auto& s = core->audio();
+        if (!wav.empty()) audio.insert(audio.end(), s.begin(), s.end());
+        s.clear();
+        if (png_every > 0 && (f + 1) % png_every == 0) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "_%05d.png", f + 1);
+            write_png_video(png_prefix + name, core->video());
+        }
+    }
+    const auto v = core->video();
+    std::printf("ran %d frames, video %dx%d, audio %d Hz x%d\n", frames, v.width, v.height, core->audio_rate(), core->audio_channels());
+    if (!png.empty()) write_png_video(png, v);
+    if (!wav.empty()) write_wav_n(wav, audio, core->audio_rate(), core->audio_channels());
+    if (!ram.empty()) {
+        size_t n = 0;
+        const uint8_t* r = core->system_ram(&n);
+        if (r) write_all(ram, r, n);
+    }
+    return 0;
+}
+
 struct Coverage {
-    smo::nes::Nes* nes;
+    smbg::nes::Nes* nes;
     std::vector<uint8_t> prg_bits, ram_bits;
 };
 
@@ -244,30 +326,32 @@ int cmd_run(int argc, char** argv) {
         else return usage();
     }
 
-    smo::GameId id;
-    if (game == "smb1") id = smo::GameId::SMB1;
-    else if (game == "smb2j") id = smo::GameId::LostLevels;
-    else if (game == "smb2u") id = smo::GameId::SMB2USA;
-    else if (game == "smb3") id = smo::GameId::SMB3;
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else if (game == "smw") id = smbg::GameId::SMW;
     else return usage();
 
     std::vector<Press> presses;
-    if (!press_spec.empty() && !parse_presses(press_spec, presses)) {
+    if (!press_spec.empty() && !parse_presses(press_spec, presses, id == smbg::GameId::SMW)) {
         std::printf("bad --press spec\n");
         return 2;
     }
 
-    if (dirs.empty()) dirs = smo::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path());
-    smo::RomSet roms = smo::import_roms(dirs);
-    smo::nes::CartInfo cart;
+    if (dirs.empty()) dirs = smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path());
+    smbg::RomSet roms = smbg::import_roms(dirs);
+    if (id == smbg::GameId::SMW) return run_generic(roms, id, frames, presses, png, png_every, png_prefix, wav, ram);
+    smbg::nes::CartInfo cart;
     std::string err;
-    if (!smo::make_nes_cart(roms, id, cart, &err)) {
+    if (!smbg::make_nes_cart(roms, id, cart, &err)) {
         std::printf("%s\n", err.c_str());
         return 2;
     }
     const size_t prg_size = cart.prg.size();
 
-    smo::nes::Nes nes;
+    smbg::nes::Nes nes;
     if (!nes.load(std::move(cart), &err)) {
         std::printf("%s\n", err.c_str());
         return 2;

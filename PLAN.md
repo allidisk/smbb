@@ -1,8 +1,8 @@
-# Super Mario Origins — Project Plan
+# Super Mario Beginnings — Project Plan
 
 > A "Sonic Origins"-style collection of the five classic 2D Mario games, built as **static recompilations** of the original ROMs and packaged into one Windows executable with Story, Classic, Remix and Freeplay modes.
 >
-> Working title only — see Open Questions.
+> Name: **Super Mario Beginnings** (decided).
 
 ---
 
@@ -88,7 +88,7 @@ You raised this. Both the FDS disk and SMB2 USA display "SUPER MARIO BROS. 2" on
 ## 3. Architecture
 
 ```
-SuperMarioOrigins.exe
+SuperMarioBeginnings.exe
 ├── Host (C++20, SDL3)
 │   ├── Boot / ROM import & SHA verification
 │   ├── Menus, settings, saves, achievements/medals
@@ -172,7 +172,7 @@ Options for the cores:
 2. **Embed an existing accurate core.** Mesen2 (GPL-3) and bsnes (GPL-3) are the gold standards. This makes the whole executable GPL, which is fine for a personal or open-source project.
 3. Hybrid: our own NES core (which we need anyway for coverage and verification) plus an embedded SNES core.
 
-**✅ Decided: option 3.** Our own NES core, plus an embedded GPL SNES core for SMW. The project is GPL-3 as a result. We pick between bsnes and Mesen2's SNES core at M2, based on which embeds more cleanly.
+**✅ Decided: option 3.** Our own NES core, plus an embedded GPL SNES core for SMW. The project is GPL-3 as a result. The SNES core is **bsnes** (accuracy settings), built into the exe through its libretro interface (done in M2).
 
 ---
 
@@ -335,7 +335,7 @@ In every world:
 - **Lost Levels:** same pack, plus mappings for its extra blocks (poison mushroom block, wind area scenery, the alternate tree style).
 - **Music:** in a themed level, the game's own overworld/athletic track is silenced and the theme's Ogg track plays instead, decoded with `stb_vorbis` (already in the build). Everything else stays the game's own sound: sound effects, the star theme, the death, flagpole and castle jingles, and the hurry-up fanfare. That works because music and sound effects already run separately (§5.1).
   - After hurry-up the theme track plays faster, like the original. Whether that's a tempo-only speed-up or tempo and pitch gets decided by ear at M8.
-- **Loop points:** the rips play the loop about twice and then fade out. `smo-tool find-loop` will locate the seamless loop point in each track, by matching the waveform where the music repeats, and store it in `mus/smb1/loops.json`. You can fine-tune the values by hand.
+- **Loop points:** the rips play the loop about twice and then fade out. `smbg-tool find-loop` will locate the seamless loop point in each track, by matching the waveform where the music repeats, and store it in `mus/smb1/loops.json`. You can fine-tune the values by hand.
 - **Remix Mode (M10):**
   - Pick any theme for any SMB1 or Lost Levels level, or turn on Theme Randomizer.
   - The themes are available to SMB1-style crossover levels.
@@ -521,7 +521,7 @@ All original questions are answered. New questions get added here as milestones 
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | Name / branding | Private project; the Mario name stays. "Super Mario Origins" is still a working title. |
+| 1 | Name / branding | **Super Mario Beginnings**. Private project; the Mario name stays. |
 | 2 | Lost Levels source | FDS disk (bootleg ignored) |
 | 3 | SNES core for Classic | Embed a GPL core (project is GPL-3) |
 | 4 | Story Mode lives | Toggle, infinite by default; 1-Ups become coins / multi-coin blocks while infinite (§5.1) |

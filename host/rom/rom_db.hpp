@@ -3,7 +3,7 @@
 #include <span>
 #include <string_view>
 
-namespace smo {
+namespace smbg {
 
 // Everything the collection needs from the user. Order = Story Mode order.
 enum class GameId : int { SMB1, LostLevels, SMB2USA, SMB3, SMW, FdsBios, Count };
@@ -33,4 +33,4 @@ const KnownRom* find_known_by_sha1(std::string_view sha1_hex);
 const KnownRom* find_known_by_id(GameId id);
 const IgnoredRom* find_ignored_by_sha1(std::string_view sha1_hex);
 
-}  // namespace smo
+}  // namespace smbg

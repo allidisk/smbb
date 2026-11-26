@@ -1,4 +1,4 @@
-# Build script for Super Mario Origins.
+# Build script for Super Mario Beginnings.
 #   .\build.ps1            configure + build (RelWithDebInfo) + run unit tests
 #   .\build.ps1 -Release   optimized build
 #   .\build.ps1 -Clean     wipe the build folder first
@@ -26,4 +26,4 @@ if (-not $NoTests) {
 }
 
 Write-Host ""
-Write-Host "Built: $build\SuperMarioOrigins.exe"
+Write-Host "Built: $build\SuperMarioBeginnings.exe"

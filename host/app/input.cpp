@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace smo {
+namespace smbg {
 namespace {
 constexpr int kStickPress = 20000;
 constexpr int kStickRelease = 12000;
@@ -129,6 +129,52 @@ uint8_t Input::poll_nes_buttons() const {
     return b;
 }
 
+uint16_t Input::poll_snes_buttons() const {
+    enum : uint16_t {
+        kB = 1 << 0, kY = 1 << 1, kSelect = 1 << 2, kStart = 1 << 3, kUp = 1 << 4, kDown = 1 << 5,
+        kLeft = 1 << 6, kRight = 1 << 7, kA = 1 << 8, kX = 1 << 9, kL = 1 << 10, kR = 1 << 11,
+    };
+    uint16_t b = 0;
+    int n = 0;
+    const bool* k = SDL_GetKeyboardState(&n);
+    auto key = [&](SDL_Scancode s) { return int(s) < n && k[s]; };
+    if (key(SDL_SCANCODE_X) || key(SDL_SCANCODE_K)) b |= kB;
+    if (key(SDL_SCANCODE_Z) || key(SDL_SCANCODE_J)) b |= kY;
+    if (key(SDL_SCANCODE_C) || key(SDL_SCANCODE_L)) b |= kA;
+    if (key(SDL_SCANCODE_V) || key(SDL_SCANCODE_I)) b |= kX;
+    if (key(SDL_SCANCODE_Q) || key(SDL_SCANCODE_U)) b |= kL;
+    if (key(SDL_SCANCODE_E) || key(SDL_SCANCODE_O)) b |= kR;
+    if (key(SDL_SCANCODE_RSHIFT) || key(SDL_SCANCODE_TAB)) b |= kSelect;
+    if (key(SDL_SCANCODE_RETURN) || key(SDL_SCANCODE_KP_ENTER)) b |= kStart;
+    if (key(SDL_SCANCODE_UP) || key(SDL_SCANCODE_W)) b |= kUp;
+    if (key(SDL_SCANCODE_DOWN) || key(SDL_SCANCODE_S)) b |= kDown;
+    if (key(SDL_SCANCODE_LEFT) || key(SDL_SCANCODE_A)) b |= kLeft;
+    if (key(SDL_SCANCODE_RIGHT) || key(SDL_SCANCODE_D)) b |= kRight;
+
+    for (const auto& p : pads_) {
+        SDL_Gamepad* g = p.handle;
+        auto btn = [&](SDL_GamepadButton x) { return SDL_GetGamepadButton(g, x); };
+        if (btn(SDL_GAMEPAD_BUTTON_SOUTH)) b |= kB;
+        if (btn(SDL_GAMEPAD_BUTTON_EAST)) b |= kA;
+        if (btn(SDL_GAMEPAD_BUTTON_WEST)) b |= kY;
+        if (btn(SDL_GAMEPAD_BUTTON_NORTH)) b |= kX;
+        if (btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) b |= kL;
+        if (btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) b |= kR;
+        if (btn(SDL_GAMEPAD_BUTTON_BACK)) b |= kSelect;
+        if (btn(SDL_GAMEPAD_BUTTON_START)) b |= kStart;
+        const int lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX);
+        const int ly = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
+        constexpr int kDead = 16000;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_UP) || ly < -kDead) b |= kUp;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ly > kDead) b |= kDown;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -kDead) b |= kLeft;
+        if (btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > kDead) b |= kRight;
+    }
+    if ((b & (kUp | kDown)) == (kUp | kDown)) b &= uint16_t(~(kUp | kDown));
+    if ((b & (kLeft | kRight)) == (kLeft | kRight)) b &= uint16_t(~(kLeft | kRight));
+    return b;
+}
+
 bool Input::pause_combo_held() const {
     for (const auto& p : pads_)
         if (SDL_GetGamepadButton(p.handle, SDL_GAMEPAD_BUTTON_BACK) &&
@@ -137,4 +183,4 @@ bool Input::pause_combo_held() const {
     return false;
 }
 
-}  // namespace smo
+}  // namespace smbg

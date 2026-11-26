@@ -1,0 +1,262 @@
+// ClassicCore for Super Mario World: bsnes, statically linked, driven through its
+// libretro interface. libretro cores are process-wide singletons, so only one
+// SnesCore may exist at a time.
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+
+#include "classic/core.hpp"
+#include "libretro.h"
+
+namespace fs = std::filesystem;
+
+namespace smbg {
+namespace {
+
+class SnesCore;
+SnesCore* g_active = nullptr;
+bool g_core_initialized = false;
+
+// Accuracy settings: every speed hack off, no enhancements. Entropy "None" makes runs
+// reproducible (needed later to verify the recompilation against this core).
+const std::map<std::string, std::string> kOptions = {
+    {"bsnes_aspect_ratio", "8:7"},
+    {"bsnes_blur_emulation", "OFF"},
+    {"bsnes_entropy", "None"},
+    {"bsnes_hotfixes", "OFF"},
+    {"bsnes_cpu_overclock", "100"},
+    {"bsnes_cpu_fastmath", "OFF"},
+    {"bsnes_cpu_sa1_overclock", "100"},
+    {"bsnes_cpu_sfx_overclock", "100"},
+    {"bsnes_ppu_fast", "OFF"},
+    {"bsnes_ppu_deinterlace", "ON"},
+    {"bsnes_ppu_no_sprite_limit", "OFF"},
+    {"bsnes_ppu_no_vram_blocking", "OFF"},
+    {"bsnes_ppu_show_overscan", "OFF"},
+    {"bsnes_mode7_scale", "1x"},
+    {"bsnes_mode7_perspective", "OFF"},
+    {"bsnes_mode7_supersample", "OFF"},
+    {"bsnes_mode7_mosaic", "ON"},
+    {"bsnes_dsp_fast", "OFF"},
+    {"bsnes_dsp_cubic", "OFF"},
+    {"bsnes_dsp_echo_shadow", "OFF"},
+    {"bsnes_coprocessor_delayed_sync", "OFF"},
+    {"bsnes_coprocessor_prefer_hle", "OFF"},
+    {"bsnes_run_ahead_frames", "OFF"},
+    {"bsnes_video_filter", "None"},
+};
+
+class SnesCore final : public ClassicCore {
+public:
+    ~SnesCore() override {
+        if (loaded_) {
+            flush_save();
+            retro_unload_game();
+        }
+        if (g_active == this) g_active = nullptr;
+    }
+
+    bool init(const RomSet& roms, GameId game, const fs::path& save_dir, std::string* error) {
+        auto fail = [&](const std::string& m) {
+            if (error) *error = m;
+            return false;
+        };
+        if (g_active) return fail("another Super NES game is already running");
+        const LoadedRom* rom = roms.get(game);
+        if (!rom) return fail("ROM not found");
+
+        std::error_code ec;
+        fs::create_directories(save_dir, ec);
+        save_dir_ = save_dir.string();
+
+        // bsnes loads from a path and names its save after it: give it a private copy of
+        // the verified ROM called smw.sfc, so the battery save becomes saves/smw.srm.
+        const fs::path tmp = fs::temp_directory_path(ec) / "SuperMarioBeginnings";
+        fs::create_directories(tmp, ec);
+        rom_path_ = (tmp / "smw.sfc").string();
+        {
+            std::ofstream f(rom_path_, std::ios::binary | std::ios::trunc);
+            if (!f.write(reinterpret_cast<const char*>(rom->data.data()), std::streamsize(rom->data.size())))
+                return fail("could not write the temporary ROM copy");
+        }
+        srm_path_ = save_dir / "smw.srm";
+        system_dir_ = tmp.string();
+
+        g_active = this;
+        retro_set_environment(&SnesCore::env);
+        if (!g_core_initialized) {
+            retro_init();
+            g_core_initialized = true;
+        }
+        retro_set_video_refresh(&SnesCore::video_cb);
+        retro_set_audio_sample(&SnesCore::audio_cb);
+        retro_set_audio_sample_batch(&SnesCore::audio_batch_cb);
+        retro_set_input_poll(&SnesCore::input_poll_cb);
+        retro_set_input_state(&SnesCore::input_state_cb);
+        retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+
+        retro_game_info info{};
+        info.path = rom_path_.c_str();
+        info.data = rom->data.data();
+        info.size = rom->data.size();
+        if (!retro_load_game(&info)) {
+            g_active = nullptr;
+            return fail("bsnes could not load the game");
+        }
+        loaded_ = true;
+
+        retro_system_av_info av{};
+        retro_get_system_av_info(&av);
+        fps_ = av.timing.fps > 0 ? av.timing.fps : 60.0988;
+        rate_ = av.timing.sample_rate > 0 ? int(av.timing.sample_rate) : 48000;
+
+        snapshot_sram();
+        frame_.assign(256 * 224, 0);
+        width_ = 256;
+        height_ = 224;
+        pitch_ = 256;
+        return true;
+    }
+
+    void power() override { retro_reset(); }
+    void reset() override { retro_reset(); }
+    void run_frame() override {
+        retro_run();
+        if (++frames_ % 60 == 0) flush_save();
+    }
+    void set_buttons(uint16_t b) override { buttons_ = b; }
+
+    Video video() override { return Video{frame_.data(), width_, height_, pitch_, PixelFormat::XRGB8888}; }
+    Crop visible() const override { return Crop{0, 0, width_, height_}; }  // whole frame (bsnes already crops overscan)
+    double frame_hz() const override { return fps_; }
+
+    std::vector<float>& audio() override { return audio_; }
+    int audio_channels() const override { return 2; }
+    int audio_rate() const override { return rate_; }
+
+    void flush_save() override {
+        // Write the battery RAM only when it changed (bsnes also writes it on unload).
+        const size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        const auto* p = static_cast<const uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+        if (!p || !n) return;
+        if (last_sram_.size() == n && std::memcmp(last_sram_.data(), p, n) == 0) return;
+        std::ofstream f(srm_path_, std::ios::binary | std::ios::trunc);
+        if (f.write(reinterpret_cast<const char*>(p), std::streamsize(n))) last_sram_.assign(p, p + n);
+    }
+
+    const uint8_t* system_ram(size_t* size) override {
+        *size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+        return static_cast<const uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
+    }
+
+private:
+    void snapshot_sram() {
+        const size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        const auto* p = static_cast<const uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+        if (p && n) last_sram_.assign(p, p + n);
+    }
+
+    // ---- libretro callbacks --------------------------------------------------
+    static void log_cb(enum retro_log_level level, const char* fmt, ...) {
+        if (level < RETRO_LOG_WARN) return;
+        va_list ap;
+        va_start(ap, fmt);
+        std::vfprintf(stderr, fmt, ap);
+        va_end(ap);
+    }
+
+    static bool env(unsigned cmd, void* data) {
+        SnesCore* self = g_active;
+        switch (cmd) {
+            case RETRO_ENVIRONMENT_GET_VARIABLE: {
+                auto* v = static_cast<retro_variable*>(data);
+                auto it = kOptions.find(v->key ? v->key : "");
+                if (it == kOptions.end()) return false;
+                v->value = it->second.c_str();
+                return true;
+            }
+            case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+                *static_cast<bool*>(data) = false;
+                return true;
+            case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+                return *static_cast<const retro_pixel_format*>(data) == RETRO_PIXEL_FORMAT_XRGB8888;
+            case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+                if (!self) return false;
+                *static_cast<const char**>(data) = self->system_dir_.c_str();
+                return true;
+            case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+                if (!self) return false;
+                *static_cast<const char**>(data) = self->save_dir_.c_str();
+                return true;
+            case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+                static_cast<retro_log_callback*>(data)->log = &SnesCore::log_cb;
+                return true;
+            case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+                *static_cast<bool*>(data) = true;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static void video_cb(const void* data, unsigned w, unsigned h, size_t pitch_bytes) {
+        SnesCore* self = g_active;
+        if (!self || !data) return;  // null = repeat the previous frame
+        self->width_ = int(w);
+        self->height_ = int(h);
+        self->pitch_ = int(w);
+        self->frame_.resize(size_t(w) * h);
+        const auto* src = static_cast<const uint8_t*>(data);
+        for (unsigned y = 0; y < h; ++y)
+            std::memcpy(&self->frame_[size_t(y) * w], src + y * pitch_bytes, size_t(w) * 4);
+    }
+
+    static void audio_cb(int16_t l, int16_t r) {
+        if (!g_active) return;
+        g_active->audio_.push_back(l / 32768.0f);
+        g_active->audio_.push_back(r / 32768.0f);
+    }
+
+    static size_t audio_batch_cb(const int16_t* data, size_t frames) {
+        if (!g_active) return frames;
+        auto& a = g_active->audio_;
+        a.reserve(a.size() + frames * 2);
+        for (size_t i = 0; i < frames * 2; ++i) a.push_back(data[i] / 32768.0f);
+        return frames;
+    }
+
+    static void input_poll_cb() {}
+
+    static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
+        (void)index;
+        if (!g_active || port != 0 || device != RETRO_DEVICE_JOYPAD) return 0;
+        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return int16_t(g_active->buttons_);
+        return (g_active->buttons_ >> id) & 1;
+    }
+
+    std::string rom_path_, save_dir_, system_dir_;
+    fs::path srm_path_;
+    bool loaded_ = false;
+    double fps_ = 60.0988;
+    int rate_ = 48000;
+    uint16_t buttons_ = 0;
+    std::vector<uint32_t> frame_;
+    int width_ = 256, height_ = 224, pitch_ = 256;
+    std::vector<float> audio_;
+    std::vector<uint8_t> last_sram_;
+    uint64_t frames_ = 0;
+};
+
+}  // namespace
+
+std::unique_ptr<ClassicCore> make_snes_core(const RomSet& roms, GameId game, const fs::path& save_dir,
+                                            std::string* error) {
+    auto core = std::make_unique<SnesCore>();
+    if (!core->init(roms, game, save_dir, error)) return nullptr;
+    return core;
+}
+
+}  // namespace smbg

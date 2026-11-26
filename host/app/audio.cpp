@@ -2,7 +2,7 @@
 
 #include <vector>
 
-namespace smo {
+namespace smbg {
 
 bool Audio::init() {
     SDL_AudioSpec spec{SDL_AUDIO_F32, 1, kSampleRate};
@@ -46,4 +46,4 @@ void Audio::ui_confirm() {
 
 void Audio::ui_back() { tone(520.0f, 300.0f, 90.0f, 0.12f, true); }
 
-}  // namespace smo
+}  // namespace smbg

@@ -6,7 +6,7 @@
 #include "nes/fds.hpp"
 #include "nes/mapper.hpp"
 
-namespace smo::nes {
+namespace smbg::nes {
 namespace {
 
 class CartBase : public Mapper {
@@ -302,4 +302,4 @@ std::unique_ptr<Mapper> make_mapper(CartInfo info, std::string* error) {
     return m;
 }
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

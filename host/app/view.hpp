@@ -1,7 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 
-namespace smo::view {
+namespace smbg::view {
 
 // Internal resolution. Height matches NES output (240 lines). Width follows the
 // display's aspect ratio within the range decided in PLAN.md:
@@ -16,4 +16,4 @@ int width_for_window(int window_w, int window_h);
 // Largest rect with the view's aspect ratio that fits the window, centered (black bars elsewhere).
 SDL_FRect fit_rect(int window_w, int window_h, int view_w, int view_h);
 
-}  // namespace smo::view
+}  // namespace smbg::view

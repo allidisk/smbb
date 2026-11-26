@@ -18,7 +18,7 @@ static int g_failures = 0;
     } while (0)
 
 static std::string hash_of(const std::string& s) {
-    return smo::to_hex(smo::sha1(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
+    return smbg::to_hex(smbg::sha1(reinterpret_cast<const uint8_t*>(s.data()), s.size()));
 }
 
 static void test_sha1_vectors() {
@@ -36,18 +36,18 @@ static void test_sha1_vectors() {
 static void test_ines_header_stripped() {
     std::vector<uint8_t> f = {'N', 'E', 'S', 0x1a, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     for (int i = 0; i < 100; ++i) f.push_back(uint8_t(i));
-    auto imgs = smo::decode_file("game.nes", f);
+    auto imgs = smbg::decode_file("game.nes", f);
     CHECK(imgs.size() == 1);
     CHECK(imgs[0].data.size() == 100);
     CHECK(imgs[0].data[0] == 0 && imgs[0].data[99] == 99);
-    CHECK(imgs[0].kind_guess == smo::RomKind::NES);
+    CHECK(imgs[0].kind_guess == smbg::RomKind::NES);
 }
 
 static void test_ines_trainer_stripped() {
     std::vector<uint8_t> f = {'N', 'E', 'S', 0x1a, 1, 1, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     f.resize(16 + 512, 0xEE);
     f.push_back(0x42);
-    auto imgs = smo::decode_file("t.nes", f);
+    auto imgs = smbg::decode_file("t.nes", f);
     CHECK(imgs.size() == 1 && imgs[0].data.size() == 1 && imgs[0].data[0] == 0x42);
 }
 
@@ -57,43 +57,43 @@ static void test_fds_headers() {
     raw.insert(raw.end(), sig, sig + 14);
     raw.resize(64, 0);
 
-    auto a = smo::decode_file("disk.fds", raw);
-    CHECK(a.size() == 1 && a[0].data == raw && a[0].kind_guess == smo::RomKind::FDS);
+    auto a = smbg::decode_file("disk.fds", raw);
+    CHECK(a.size() == 1 && a[0].data == raw && a[0].kind_guess == smbg::RomKind::FDS);
 
     std::vector<uint8_t> headered = {'F', 'D', 'S', 0x1a, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     headered.insert(headered.end(), raw.begin(), raw.end());
-    auto b = smo::decode_file("disk.fds", headered);
+    auto b = smbg::decode_file("disk.fds", headered);
     CHECK(b.size() == 1 && b[0].data == raw);
 }
 
 static void test_snes_copier_header() {
     std::vector<uint8_t> f(512 + 1024, 0);
     f[512] = 0x78;
-    auto imgs = smo::decode_file("x.smc", f);
+    auto imgs = smbg::decode_file("x.smc", f);
     CHECK(imgs.size() == 1 && imgs[0].data.size() == 1024 && imgs[0].data[0] == 0x78);
 
     std::vector<uint8_t> clean(2048, 1);
-    auto imgs2 = smo::decode_file("x.sfc", clean);
+    auto imgs2 = smbg::decode_file("x.sfc", clean);
     CHECK(imgs2.size() == 1 && imgs2[0].data.size() == 2048);
 }
 
 static void test_bad_zip_reports_error() {
     std::vector<uint8_t> junk(100, 0x55);
     std::string err;
-    auto imgs = smo::decode_file("broken.zip", junk, &err);
+    auto imgs = smbg::decode_file("broken.zip", junk, &err);
     CHECK(imgs.empty());
     CHECK(!err.empty());
 }
 
 static void test_db_lookup() {
-    CHECK(smo::known_roms().size() == size_t(smo::kGameCount));
-    for (const auto& k : smo::known_roms()) {
+    CHECK(smbg::known_roms().size() == size_t(smbg::kGameCount));
+    for (const auto& k : smbg::known_roms()) {
         CHECK(std::strlen(k.sha1) == 40);
-        CHECK(smo::find_known_by_sha1(k.sha1) == &k);
-        CHECK(smo::find_known_by_id(k.id) == &k);
+        CHECK(smbg::find_known_by_sha1(k.sha1) == &k);
+        CHECK(smbg::find_known_by_id(k.id) == &k);
     }
-    CHECK(smo::find_known_by_sha1("0000000000000000000000000000000000000000") == nullptr);
-    CHECK(smo::find_ignored_by_sha1("832abcfce0e4a6f8e215fd8a71803836a179862d") != nullptr);
+    CHECK(smbg::find_known_by_sha1("0000000000000000000000000000000000000000") == nullptr);
+    CHECK(smbg::find_ignored_by_sha1("832abcfce0e4a6f8e215fd8a71803836a179862d") != nullptr);
 }
 
 // FDS save path: .fds side -> raw gapped disk (what the drive emulation reads and
@@ -114,10 +114,10 @@ static void test_fds_raw_roundtrip() {
     side[p] = 4;  // file data
     for (int i = 0; i < 5; ++i) side[p + 1 + size_t(i)] = uint8_t(0xA0 + i);
 
-    const auto raw = smo::nes::fds_side_to_raw(side.data(), side.size());
+    const auto raw = smbg::nes::fds_side_to_raw(side.data(), side.size());
     CHECK(raw.size() >= 65500);
     std::vector<uint8_t> back;
-    CHECK(smo::nes::fds_raw_to_side(raw, back));
+    CHECK(smbg::nes::fds_raw_to_side(raw, back));
     CHECK(back == side);
 }
 

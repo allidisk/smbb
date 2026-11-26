@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace smo::nes {
+namespace smbg::nes {
 
 Nes::Nes() { cpu_.attach(this); }
 
@@ -205,4 +205,4 @@ const std::array<uint32_t, 512>& palette_rgba() {
     return table;
 }
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

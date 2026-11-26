@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace smo::nes {
+namespace smbg::nes {
 namespace {
 
 constexpr uint8_t kLength[32] = {10, 254, 20, 2,  40, 4,  80, 6,  160, 8,  60, 10, 14, 12, 26, 14,
@@ -369,4 +369,4 @@ void Apu::write(uint16_t addr, uint8_t v) {
     }
 }
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

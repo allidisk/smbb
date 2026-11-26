@@ -1,7 +1,7 @@
 #pragma once
 #include <SDL3/SDL.h>
 
-namespace smo {
+namespace smbg {
 
 // Minimal audio output for M0: confirms the device works and gives menus some feedback.
 // Later milestones feed emulated APU/SPC output through the same device.
@@ -23,4 +23,4 @@ private:
     SDL_AudioStream* stream_ = nullptr;
 };
 
-}  // namespace smo
+}  // namespace smbg

@@ -10,7 +10,7 @@
 #include "nes/mapper.hpp"
 #include "nes/ppu.hpp"
 
-namespace smo::nes {
+namespace smbg::nes {
 
 // Standard controller bits (as read out of $4016: A first).
 enum Button : uint8_t {
@@ -84,4 +84,4 @@ private:
 // 8 emphasis variants), as 0xAABBGGRR.
 const std::array<uint32_t, 512>& palette_rgba();
 
-}  // namespace smo::nes
+}  // namespace smbg::nes

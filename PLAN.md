@@ -11,7 +11,7 @@
 - **One host app** (C++20, SDL3) holds the menus, save data, settings, cutscenes and mode logic.
 - **Five game modules**, each a static recompilation of the 6502 (NES) or 65816 (SNES) machine code into C, linked against a small hardware runtime (PPU/APU/mapper for NES; PPU/DMA/SPC700 for SNES).
 - **Classic Mode** runs a real cycle-accurate emulator core, not the recomp. This is the only way to keep *every* glitch: arbitrary code execution, wrong warps, credits warps, and so on (reasons in §4.3).
-- **Story Mode** runs the recomps with enhancements layered on top: widescreen, high refresh rate, QoL. The five games are joined by sprite-based, dialogue-free cutscenes.
+- **Story Mode** runs the recomps with enhancements layered on top: widescreen, high refresh rate, QoL. The four main games (SMB1 → SMB2 → SMB3 → SMW) are joined by sprite-based, dialogue-free cutscenes. **The Lost Levels** is a bonus adventure, unlocked by finishing SMB1 in Story Mode.
 - **No ROM data ships in the executable.** On first launch the app asks for the user's ROMs, checks their hashes, and pulls all code and graphics from them at runtime.
 - **11 milestones**, each ending at a **🛑 STOP** for you to test.
 
@@ -60,7 +60,7 @@ What this means:
 You raised this. Both the FDS disk and SMB2 USA display "SUPER MARIO BROS. 2" on their title screens. The plan:
 
 - **Menus and Freeplay label it "The Lost Levels" everywhere.**
-- **Story, Remix and Freeplay patch the title screen.** In SMB1 and the Lost Levels, the title logo is a block of background tiles that the game writes to the nametable from a data table in the program. The patch layer replaces that table with tiles that read **"THE LOST LEVELS"**, built from the game's own font and logo tiles, so it looks native. Story Mode skips most title screens anyway, but the logo shows during the C1 cutscene transition, so it matters there.
+- **The bonus adventure, Remix and Freeplay patch the title screen.** In SMB1 and the Lost Levels, the title logo is a block of background tiles that the game writes to the nametable from a data table in the program. The patch layer replaces that table with tiles that read **"THE LOST LEVELS"**, built from the game's own font and logo tiles, so it looks native. The logo also appears in the bonus adventure's prologue cutscene (L0).
 - **Classic Mode always shows the original "SUPER MARIO BROS. 2" logo.** No option (decided).
 
 ---
@@ -180,7 +180,13 @@ Options for the cores:
 
 ### 5.1 Story Mode
 
-**Flow:** Opening cutscene → SMB1 → cutscene → Lost Levels (Worlds 1–8) → cutscene → SMB2 → cutscene → SMB3 → cutscene → SMW (beat Bowser) → finale cutscene → collection credits. Optional bonus content: Lost Levels World 9 and A–D, and the SMW 96-exit epilogue.
+**Flow (decided):** Opening cutscene (C0) → SMB1 → C1 → SMB2 → C2 → SMB3 → C3 → SMW (beat Bowser) → finale (C4) → collection credits.
+
+Optional bonus content:
+- **The Lost Levels bonus adventure** (§5.1a), unlocked by finishing SMB1.
+- **The SMW 96-exit epilogue** (C5).
+
+*Why The Lost Levels isn't in the main story:* it's an expert-level remix of SMB1 with the same premise, so it adds difficulty but little to the story or the series' evolution. It stays fully playable as a bonus.
 
 - Each game starts at its real start. It ends when we detect that game's final event (e.g. SMB1's Peach rescue at 8-4). The game's own ending plays, then our cutscene.
 - Autosave at every level or map node. Story progress is saved separately from Classic.
@@ -188,16 +194,36 @@ Options for the cores:
 **Lives (decided): toggle, infinite by default.**
 - **Infinite (default):** no lives counter and no game overs. A death restarts you the way that game normally does after losing a life.
 - **Every 1-Up item becomes coins while infinite lives are on**, since a 1-Up would be useless:
-  - A 1-Up Mushroom coming out of a block becomes a **multi-coin block** (in SMB1, Lost Levels and SMB3, which already have multi-coin blocks).
+  - A 1-Up Mushroom coming out of a block becomes a **multi-coin block** (in SMB1, SMB3 and the Lost Levels bonus, which already have multi-coin blocks).
   - Other 1-Up sources become coins where there's no block to swap: SMB2's 1-Up mushrooms in Subspace and in grass, SMB3's Toad House and roulette 1-Ups, SMW's 1-Up mushrooms, 3-Up moons and Yoshi-coin bonus. Each is mapped to a coin payout in that game's own style. Exact mapping per game is decided at M6.
   - The 100-coin 1-Up is skipped while infinite lives are on.
 - **Original:** each game's own lives and game-over rules, with its normal 1-Ups.
 
 **Power-up carry-over (decided): optional toggle, off by default.** When on, the power-up you finish a game with maps into the next game's closest equivalent (Fire → Fire, Raccoon → Cape, ...). The mapping table is written at M8.
 
-**Story Mode level select (new).** Once you've reached a level in Story, you can revisit it from a level select. This is also where the bonus content lives:
-- **Lost Levels:** normal Story goes from World 8 straight to the SMB2 cutscene. Once 8-4 is beaten, a **"World 9"** entry appears in the level select. Beating World 9 unlocks World A, beating A unlocks B, then C and D, the same way any other world unlocks. This replaces the original "beat the game 8 times without warping" requirement, in Story Mode only.
-- **SMW:** Story's finale plays after Bowser. Clearing all 96 exits unlocks the **bonus epilogue cutscene (C6)**.
+**Story Mode level select (new).** Once you've reached a level in Story, you can revisit it from a level select.
+- **SMW:** Story's finale plays after Bowser. Clearing all 96 exits unlocks the **bonus epilogue cutscene (C5)**.
+
+### 5.1a Bonus adventure: The Lost Levels (decided)
+
+**Unlocking**
+- Unlocked by **finishing SMB1 in Story Mode**.
+- Right after C1, before SMB2 starts, a short "Bonus unlocked" card appears. It's menu UI, not a cutscene, so the no-dialogue rule still holds.
+- From then on, the Story Mode menu has a **Bonus: The Lost Levels** entry next to "Continue".
+
+**What it is**
+- **Self-contained:** it doesn't continue into or affect the main story. It has its own save file and its own level select.
+- **Same treatment as Story Mode:** widescreen, high frame rate, infinite-lives toggle (1-Ups become coins), Story-style SMB1 world themes (§5.5) and the "THE LOST LEVELS" title logo.
+
+**Progression**
+- Worlds 1–8 play in order, with Mario or Luigi chosen at the start.
+- Beating 8-4 plays ending cutscene L1 and adds **World 9** to the bonus level select.
+- Beating World 9 unlocks World A, then A unlocks B, and so on through D. This replaces the original rule of beating the game 8 times without warping.
+- Beating D-4 plays the finale, L2.
+
+**Cutscenes:** its own self-contained set, L0–L2 (§6.2).
+
+**Completing it** counts toward the 100% badge and the Museum, and adds the Lost Levels art style to the C5 "look back" sequence.
 
 **Enhancements (Story Mode only):**
 
@@ -275,7 +301,7 @@ Each one has a medal tier (bronze/silver/gold by time or score).
 - A grid of every level from all 5 games: SMB1 32 levels, Lost Levels 52 (with A–D), SMB2 20, SMB3's world maps plus each level, and SMW's 96 exits (by level, with secret exits tracked).
 - Options per level: starting power-up (only that game's own power-ups unless Remix is unlocked), character (SMB2), Story enhancements on/off, Classic accurate mode on/off.
 - Implementation: each module's `enter_level()` writes that game's RAM the way the level-load routine expects (world/level/area IDs, player state) and then jumps into its level-init routine. We find those routines in the disassemblies.
-- **Unlocking (decided): unlock by playing.** A level opens in Freeplay once you've reached it in Story or Classic. Lost Levels World 9 and A–D open as you unlock them in Story or reach them in Classic.
+- **Unlocking (decided): unlock by playing.** A level opens in Freeplay once you've reached it in Story, the Lost Levels bonus adventure, or Classic. Lost Levels World 9 and A–D open as you unlock them in the bonus adventure or reach them in Classic.
   - Classic needs some way to tell which level you're on: the host reads each game's world/level RAM while the emulator runs.
   - SMW secret-exit levels unlock when you've found the route there.
   - A debug "unlock all" setting exists for development and testing.
@@ -286,7 +312,7 @@ Each one has a medal tier (bronze/silver/gold by time or score).
 SMB1 only has four looks: overworld, underground, underwater and castle. You added Super Mario Maker 2's **SMB1-style** theme tiles and music so worlds can look and sound different. The Lost Levels reuses SMB1's art, so the same pack covers it too.
 
 **Decided:**
-- **One theme per world** in Story Mode, using the table below. Underground, underwater and castle levels keep their original look.
+- **One theme per world** in Story Mode (SMB1) and the Lost Levels bonus adventure, using the table below. Underground, underwater and castle levels keep their original look.
 - **Visual and music only.** Levels play exactly like the originals: no slippery snow or other Mario Maker gameplay effects, in Story or Remix.
 - **Used in Story Mode and Remix Mode.** Classic Mode stays 100% original.
 
@@ -307,7 +333,7 @@ The music was converted from your 134 MB of 24-bit FLAC to Ogg Vorbis quality 6 
 
 **Missing:** there's no **Ghost House** track, so the Ghost House theme isn't in the table yet. Add `ghosthouse` music if you want it used.
 
-**Draft theme table (Story Mode). Edit freely.** Worlds that are night in the original keep night.
+**Draft theme table (Story Mode / Lost Levels bonus adventure). Edit freely.** Worlds that are night in the original keep night.
 
 | World | SMB1 | The Lost Levels |
 |---|---|---|
@@ -352,54 +378,84 @@ In every world:
 - Rendered at native resolution, and widescreen-aware.
 - Skippable, and re-watchable from the Museum.
 
-### 6.2 Storyboards (approved; C6 epilogue added)
+### 6.2 Storyboards
 
 Rule from the brief: **no dialogue, no text**. Story beats are carried by pantomime, emotes (the "!" / heart / Zzz bubbles that exist in the ROMs' tile sets, or simple drawn emotes) and staging.
+
+**Revision:** after M4, the main story became SMB1 → SMB2 → SMB3 → SMW, and The Lost Levels became a bonus adventure.
+- The old Lost Levels bridge (the palette-swap pipe gag) moved into the bonus adventure's own prologue, **L0**.
+- The SMB2 "dream" cutscene now follows SMB1 directly.
+- C0, C2, C3 and the finale are unchanged apart from renumbering.
+
+#### Main story
 
 **C0 — Opening (SMB1 style)**
 1. Calm Mushroom Kingdom: castle, hills, Toads walking, Peach waving from the balcony.
 2. The sky darkens (palette fade to the castle palette). Koopa Troopas and Goombas march in from the right.
-3. Bowser arrives in a Koopa Clown Car-style entrance. ⚠️ That's SMB3/SMW-only, so here he just stomps in from the right, breathing fire.
+3. Bowser stomps in from the right, breathing fire. (No Koopa Clown Car: that only exists in SMB3/SMW.)
 4. Toads flee. Bowser waves, and Toads turn into **brick and ? blocks** (SMB1's actual backstory).
 5. Bowser grabs Peach and walks off right. Bowser's castle appears in the distance.
 6. Mario runs in from the left, sees the empty balcony, does a determined jump, runs off right. → **Hard cut to 1-1**.
 
-**C1 — SMB1 → Lost Levels (same engine, "it's not over")**
-1. After 8-4, Peach and Mario stand in the castle. Peach gives Mario a mushroom. ⚠️ **It's purple** (the Poison Mushroom, a Lost Levels tile).
-2. Mario looks at it, then out the window. Bowser's silhouette rises again in the distance, with lightning.
-3. Mario drops into a pipe. **Transition:** the frame hard-cuts while he's in the pipe, and when he comes back out, the palette and scenery are the Lost Levels set (darker hills, Lost Levels title font on the ground block). Same sprites, harder world. The joke is that only the palette changed. That's true to these two games, and the poison mushroom bouncing after him into the pipe is the "warning".
+**C1 — SMB1 → SMB2 (the dream)**
+1. Plays after SMB1's own 8-4 ending (Peach rescued). Fireworks over the castle, then night falls (night palette). Mario waves goodbye and walks home.
+2. Mario goes to bed. "Zzz" bubble.
+3. The dream: a long staircase leads to a door. Mario, still the SMB1 sprite, climbs it.
+4. **Transition:** he opens the door, which is drawn with SMB2's door tile. He steps through, the screen pans, and he steps out the other side as the **SMB2 sprite**, in Subcon with SMB2's tile set. Luigi, Toad and Peach (SMB2 sprites) appear behind him: the party joins.
+5. Subcon's residents are trapped. A shadowy Wart blows bubbles off-screen and the Subcon fairies are caught in jars. Hard cut to SMB2's falling-in intro. (SMB2 already begins with a fall from the door, so it matches.)
+- *First time only:* the "Bonus unlocked: The Lost Levels" card appears before SMB2 starts (§5.1a).
 
-**C2 — Lost Levels → SMB2 (the dream)**
-1. After Lost Levels' ending, Mario walks home at night (night palette) and goes to bed. "Zzz" bubble.
-2. The dream: a long staircase leads to a door. Mario (still SMB1/Lost Levels sprite) climbs.
-3. **Transition:** he opens the door, and the door is drawn with SMB2's door tile. He steps through, the screen pans, and he steps out the other side as the **SMB2 sprite**, in Subcon with SMB2's tile set. Luigi, Toad and Peach (SMB2 sprites) appear behind him: party joins.
-4. Subcon's residents are trapped. A shadowy Wart blows bubbles off-screen and the Subcon fairies are caught in jars. Hard cut to SMB2 World 1-1 falling-in intro (SMB2 already begins with a fall from the door. We match that, nice).
-
-**C3 — SMB2 → SMB3 (the curtain)**
+**C2 — SMB2 → SMB3 (the curtain)**
 1. Plays after SMB2's own "Mario wakes up" ending. Mario (SMB2 sprite) yawns and walks out of the bedroom.
 2. **Transition:** the screen is framed by **SMB3's stage curtain** (SMB3's opening is literally a stage play). The curtain drops over SMB2 Mario, and when it rises again he's **SMB3 Mario** on the SMB3 stage floor.
 3. Story setup: the 7 kings of the Mushroom World with their wands. The Koopalings swoop in on airships, steal the wands, and the kings turn into animals (dog, spider, etc., as in SMB3). Peach sends Mario and Luigi off. Curtain falls. → SMB3 World 1 map.
 
-**C4 — SMB3 → SMW (the vacation)**
+**C3 — SMB3 → SMW (the vacation)**
 1. After SMB3's ending, Mario, Luigi and Peach wave goodbye from the castle.
 2. They board a **SMB3 airship** (friendly this time, Mario at the wheel) and fly off.
 3. **Transition:** the airship flies across a big ocean. The camera scrolls, and the art style changes mid-scroll from NES to SNES (SMB3 ocean tiles become SMW's Yoshi's Island overworld water). The ship lands, and they step out as **SMW sprites**.
 4. Peach wanders off to look at a flower. Mario and Luigi turn, and she's gone. Footprints and a shadow suggest Kamek or the Koopalings.
 5. Mario finds a giant spotted egg in a tree. It hatches: **Yoshi**. Yoshi points toward the castle where the other eggs are trapped. Mario hops on. → SMW's Yoshi's House.
 
-**C5 — Finale**
-1. After SMW's ending, all five Marios (one per game's sprite, from NES SMB1 to SNES SMW) appear side by side on a hill, with Luigi, Peach, Toad and Yoshi.
+**C4 — Finale**
+1. After SMW's ending, the four Marios (one per main game's sprite, from NES SMB1 to SNES SMW) appear side by side on a hill, with Luigi, Peach, Toad and Yoshi.
+   - If the Lost Levels bonus adventure is complete, its Luigi (with the higher jump) hops in at the end of the line as a cameo.
 2. Fireworks. Pan to the sky → collection credits (your name, the project, and tool and library credits, plus a "made from your ROMs" thank-you).
 
-**C6 — Bonus Epilogue (SMW style; unlocked by clearing all 96 exits)**
+**C5 — Bonus Epilogue (SMW style; unlocked by clearing all 96 exits)**
 1. **Yoshi's Island, morning.** Mario, Luigi and Peach have a picnic outside Yoshi's House. Baby Yoshis in all four colors (red, blue, yellow, green) hop around, and grow into adult Yoshis one by one with a little sparkle.
 2. **Cut to the Valley of Bowser, in ruins.** Bowser's Koopa Clown Car sputters out of the rubble, smoking and dented. He's furious, and the seven Koopalings climb out after him one by one, dazed.
 3. Bowser points angrily into the distance. The Koopalings argue: one shoves another and they all fall over. Bowser facepalms, which reads fine without dialogue. They limp off right in a line, the Clown Car wobbling behind them. *Teases the cycle continuing.*
 4. **Back at the picnic.** Mario spots a green warp pipe that wasn't there before, at the edge of the clearing. He walks up and peers in.
-5. **The look back.** The camera pushes into the pipe and the screen cycles through the art styles in reverse, a few frames each: SMW → SMB3 → SMB2 → Lost Levels → SMB1. It shows the matching Mario sprite each time, like the pipe is a tunnel back through his history.
+5. **The look back.** The camera pushes into the pipe and the screen cycles through the art styles in reverse, a few frames each: SMW → SMB3 → SMB2 → SMB1, with The Lost Levels slipped in before SMB1 if its bonus adventure is complete. It shows the matching Mario sprite each time, like the pipe is a tunnel back through his history.
 6. **Final shot:** the screen settles on the very first frame of SMB1 World 1-1. Little NES Mario stands at the start, with the hill and the first ? block. He turns to face the camera and the image holds. Fade to black, then the "Story Mode: 100%" completion badge.
 - Music: SMW's ending and Yoshi's Island tracks for beats 1–4, the SMB1 overworld intro for the final shot.
-- Unlocks a "Completionist" medal and the C6 entry in the Museum.
+- Unlocks a "Completionist" medal and the C5 entry in the Museum.
+
+#### Bonus adventure: The Lost Levels (self-contained)
+
+These connect to nothing in the main story. They use The Lost Levels' own sprites, tiles and music.
+
+**L0 — Prologue ("it's not over")**
+1. Night over the Mushroom Kingdom castle (SMB1-style night palette). Inside, Mario, Luigi, Peach and the Toads are still celebrating: confetti, hopping Toads.
+2. A Toad proudly hands Mario a mushroom as a gift. ⚠️ **It's purple** (the Poison Mushroom). Mario holds it at arm's length; Luigi takes a step back.
+3. Lightning outside. Bowser's silhouette rises over a distant castle, bigger than before. He's back, and this time the levels are meaner.
+4. The brothers look at each other, nod, and both run off to a pipe.
+5. **Transition gag:** they drop into the pipe, the frame hard-cuts, and when they come back out the palette and scenery are the Lost Levels set (darker hills, the mushroom-tree trees). Same sprites, harder world: the joke is that only the palette changed, which is true to these two games. The poison mushroom bounces after them into the pipe as a "warning". → **THE LOST LEVELS** title screen (Mario or Luigi game).
+- Music: The Lost Levels' own castle and overworld tracks.
+
+**L1 — Ending (after 8-4)**
+1. The game's own 8-4 ending plays (the princess and the Toads).
+2. Afterwards, the castle courtyard at sunset. Mario (or Luigi, whichever was played) and Peach wave from the balcony.
+3. Behind the castle, a **glowing pipe** rises out of the ground with a sparkle. Bubbles drift up out of it, hinting at World 9's water world.
+4. The brother hops over, peers in, gets a bubble in the face and grins. Fade out. **World 9** now appears in the bonus level select.
+
+**L2 — Finale (after D-4)**
+1. The brother staggers out of the last castle, exhausted, and flops onto his back in the grass.
+2. Peach and the Toads run over cheering. The other brother runs in and offers a hand up.
+3. The poison mushroom rolls in one last time. The brother kicks it like a shell. It sails off-screen, and a distant "bonk" puff hits Bowser's silhouette on the horizon.
+4. Fireworks. Fade to "The Lost Levels: Complete" badge.
+- Completing it adds the Lost Levels cameo to C4 and the Lost Levels frame to C5's look back.
 
 ---
 
@@ -479,11 +535,12 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - 🛑 **Test:** 120/144/240 Hz smoothness. Look hardest for interpolation artifacts (teleports, scrolling seams). Listen for music dropouts during heavy sound-effect moments: jumping, stomping, coins, pipes.
 
 ### M7 — Story Mode enhancements, part 2 (widescreen)
-- Widescreen PPU rendering plus per-game patches (level decode, spawn edges, camera limits, HUD). One game at a time: SMB1 → Lost Levels → SMB3 → SMW → SMB2 (SMB2's vertical levels and screen-based enemy logic are the weirdest).
+- Widescreen PPU rendering plus per-game patches (level decode, spawn edges, camera limits, HUD). One game at a time: SMB1 → SMB3 → SMW → SMB2, then the Lost Levels bonus adventure (SMB2's vertical levels and screen-based enemy logic are the weirdest).
 - 🛑 **Test:** widescreen in each game. Look for pop-in, broken scroll stops, enemies acting differently.
 
 ### M8 — Cutscene engine + Story Mode flow
-- ROM sprite/tile extractors, timeline engine, the C0–C5 cutscenes, game-to-game handoff, Story saves.
+- ROM sprite/tile extractors, timeline engine, the main cutscenes C0–C5, game-to-game handoff (SMB1 → SMB2 → SMB3 → SMW), Story saves.
+- The Lost Levels bonus adventure (§5.1a): unlock after SMB1, its own save and level select, World 9 → A–D progression, and its cutscenes L0–L2.
 - SMB1 / Lost Levels world themes (§5.5): theme renderer, block-ID mapping for each theme, Ogg music player with loop points, the per-world theme table.
 - 🛑 **Test:** a full Story Mode run (debug "skip to end of game" shortcuts help). Feedback on cutscene staging.
 
@@ -528,7 +585,7 @@ All original questions are answered. New questions get added here as milestones 
 | 3 | SNES core for Classic | Embed a GPL core (project is GPL-3) |
 | 4 | Story Mode lives | Toggle, infinite by default; 1-Ups become coins / multi-coin blocks while infinite (§5.1) |
 | 5 | Power-up carry-over | Optional toggle, off by default |
-| 6 | Lost Levels World 9 / A–D | Bonus content in the Story level select; World 9 opens after 8-4, then A→B→C→D in order |
+| 6 | Lost Levels World 9 / A–D | In the Lost Levels bonus adventure's level select: World 9 opens after 8-4, then A→B→C→D in order |
 | 7 | SMW endpoint | Finale after Bowser; 96 exits unlock the bonus epilogue C6 |
 | 8 | Freeplay unlocks | Unlock by playing (Story or Classic) |
 | 9 | Cutscenes | Approved as drafted, plus the C6 epilogue storyboard |
@@ -541,3 +598,4 @@ All original questions are answered. New questions get added here as milestones 
 | 16 | SMB1 / Lost Levels world themes | Super Mario Maker 2 SMB1-style tiles and music, one theme per world, in Story and Remix (§5.5) |
 | 17 | Theme gameplay effects | None: visual and music only |
 | 18 | Theme assets in git | Music converted to Ogg Vorbis q6 (16 MB) and committed; FLAC originals kept local |
+| 19 | The Lost Levels in Story Mode | Removed from the main story (SMB1 → SMB2 → SMB3 → SMW). It becomes a self-contained **bonus adventure** unlocked by finishing SMB1 in Story, with its own cutscenes L0–L2 (§5.1a, §6.2) |

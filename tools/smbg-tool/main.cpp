@@ -23,6 +23,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -37,9 +38,6 @@
 
 namespace fs = std::filesystem;
 
-namespace smbg::rt {
-extern const Module kModule_smb1;  // generated (build/generated/smb1_recomp.cpp)
-}
 
 namespace {
 
@@ -50,7 +48,7 @@ int usage() {
         "  smbg-tool test-rom <file.nes> [--seconds N]\n"
         "  smbg-tool run <smb1|smb2j|smb2u|smb3|smw> [--frames N] [--press spec] [--png f]\n"
         "           [--png-every N prefix] [--wav f] [--ram f] [--coverage f] [--roms dir]\n"
-        "  smbg-tool verify smb1 [--frames N] [--press spec | --movie f.smbgmov] [--quiet]\n"
+        "  smbg-tool verify <smb1|smb2u|smb3> [--frames N] [--press spec | --movie f.smbgmov] [--quiet]\n"
         "  smbg-tool state-test <smb1|smb2j|smb2u|smb3|smw> [--movie-out f.smbgmov]");
     return 2;
 }
@@ -299,16 +297,21 @@ int run_generic(const smbg::RomSet& roms, smbg::GameId id, int frames, const std
     return 0;
 }
 
+// Executed-instruction coverage, per CPU window ($8000/$A000/$C000/$E000) and ROM offset,
+// plus a bitmap of CPU addresses for code run from RAM. Read by recomp6502.
 struct Coverage {
     smbg::nes::Nes* nes;
-    std::vector<uint8_t> prg_bits, ram_bits;
+    size_t prg_size;
+    std::vector<uint8_t> window_bits[4];
+    std::vector<uint8_t> ram_bits;
 };
 
 void on_exec(void* ctx, uint16_t pc) {
     auto* c = static_cast<Coverage*>(ctx);
     const int32_t off = c->nes->mapper()->prg_offset(pc);
-    if (off >= 0) {
-        if (size_t(off / 8) < c->prg_bits.size()) c->prg_bits[size_t(off / 8)] |= uint8_t(1 << (off & 7));
+    if (off >= 0 && pc >= 0x8000) {
+        auto& bits = c->window_bits[(pc - 0x8000) >> 13];
+        if (size_t(off / 8) < bits.size()) bits[size_t(off / 8)] |= uint8_t(1 << (off & 7));
     } else {
         c->ram_bits[pc / 8] |= uint8_t(1 << (pc & 7));
     }
@@ -374,7 +377,8 @@ int cmd_run(int argc, char** argv) {
         std::printf("%s\n", err.c_str());
         return 2;
     }
-    Coverage cov{&nes, std::vector<uint8_t>((prg_size + 7) / 8), std::vector<uint8_t>(0x10000 / 8)};
+    Coverage cov{&nes, prg_size, {}, std::vector<uint8_t>(0x10000 / 8)};
+    for (auto& b : cov.window_bits) b.assign((prg_size + 7) / 8, 0);
     if (!coverage.empty()) {
         nes.cpu().on_exec = on_exec;
         nes.cpu().on_exec_ctx = &cov;
@@ -410,12 +414,20 @@ int cmd_run(int argc, char** argv) {
     if (!wav.empty() && !write_wav(wav, audio, 48000)) std::printf("could not write %s\n", wav.c_str());
     if (!ram.empty()) write_all(ram, nes.ram(), 0x800);
     if (!coverage.empty()) {
-        std::vector<uint8_t> out = cov.prg_bits;
+        // "SMBGCOV2", u32 prg size, 4 window bitmaps, RAM bitmap
+        std::vector<uint8_t> out = {'S', 'M', 'B', 'G', 'C', 'O', 'V', '2'};
+        const uint32_t sz = uint32_t(prg_size);
+        out.insert(out.end(), reinterpret_cast<const uint8_t*>(&sz), reinterpret_cast<const uint8_t*>(&sz) + 4);
+        size_t prg_hit = 0;
+        for (const auto& b : cov.window_bits) {
+            out.insert(out.end(), b.begin(), b.end());
+            for (uint8_t v : b) prg_hit += size_t(__builtin_popcount(v));
+        }
         out.insert(out.end(), cov.ram_bits.begin(), cov.ram_bits.end());
         write_all(coverage, out.data(), out.size());
-        size_t prg_hit = 0;
-        for (uint8_t v : cov.prg_bits) prg_hit += size_t(__builtin_popcount(v));
-        std::printf("coverage: %zu instruction starts in PRG ROM\n", prg_hit);
+        size_t ram_hit = 0;
+        for (uint8_t v : cov.ram_bits) ram_hit += size_t(__builtin_popcount(v));
+        std::printf("coverage: %zu instruction starts in program ROM, %zu in RAM\n", prg_hit, ram_hit);
     }
     return nes.cpu().jammed() ? 1 : 0;
 }
@@ -430,7 +442,8 @@ int cmd_verify(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
     int frames = 3600;
-    std::string press_spec, movie_path;
+    std::string press_spec, movie_path, add_entries;
+    int watch = -1, watch_from = 0;  // --watch <hex addr>: log every write there (debugging)
     std::vector<fs::path> dirs;
     bool quiet = false;
     for (int i = 3; i < argc; ++i) {
@@ -441,17 +454,26 @@ int cmd_verify(int argc, char** argv) {
         else if (a == "--movie" && next) movie_path = argv[++i];
         else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
         else if (a == "--quiet") quiet = true;
+        else if (a == "--add-entries" && next) add_entries = argv[++i];
+        else if (a == "--watch" && next) watch = int(std::strtol(argv[++i], nullptr, 16));
+        else if (a == "--watch-from" && next) watch_from = std::atoi(argv[++i]);
         else return usage();
     }
-    if (game != "smb1") {
-        std::printf("verify: only smb1 is recompiled so far\n");
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else {
+        std::printf("verify: %s isn't recompiled (yet)\n", game.c_str());
         return 2;
     }
-    const smbg::rt::Module& module = smbg::rt::kModule_smb1;
-    if (module.function_count == 0) {
-        std::printf("verify: the smb1 recompilation is a stub (ROM wasn't found at build time)\n");
+    const smbg::rt::Module* module_ptr = smbg::recompiled_module(id);
+    if (!module_ptr) {
+        std::printf("verify: the %s recompilation is a stub (ROM wasn't found at build time)\n", game.c_str());
         return 77;  // CTest treats this as "skipped"
     }
+    const smbg::rt::Module& module = *module_ptr;
 
     smbg::Movie movie;
     std::vector<Press> presses;
@@ -471,7 +493,7 @@ int cmd_verify(int argc, char** argv) {
     smbg::RomSet roms = smbg::import_roms(dirs);
     smbg::nes::CartInfo cart;
     std::string err;
-    if (!smbg::make_nes_cart(roms, smbg::GameId::SMB1, cart, &err)) {
+    if (!smbg::make_nes_cart(roms, id, cart, &err)) {
         std::printf("%s\n", err.c_str());
         return 2;
     }
@@ -486,6 +508,49 @@ int cmd_verify(int argc, char** argv) {
     smbg::rt::Runner runner;
     runner.attach(&rec, module);
 
+    // Instruction traces for diagnosing a mismatch: the interpreter logs each instruction
+    // start (with the ROM offset it ran from); the recompiled code logs instruction boundaries.
+    struct RefTrace {
+        smbg::nes::Nes* nes;
+        uint16_t pc[256];
+        int32_t off[256];
+        uint8_t pos;
+    } ref_trace{&ref, {}, {}, 0};
+    ref.cpu().on_exec = [](void* ctx, uint16_t pc) {
+        auto* t = static_cast<RefTrace*>(ctx);
+        t->pc[t->pos] = pc;
+        t->off[t->pos] = t->nes->mapper()->prg_offset(pc);
+        ++t->pos;
+    };
+    ref.cpu().on_exec_ctx = &ref_trace;
+    runner.state().tracing = true;
+
+    // --watch: print each write to one address, with the code doing it, on both sides.
+    struct Watch {
+        const char* side;
+        int* frame;
+        int from;
+        const uint16_t* pcs;
+        const uint8_t* pos;
+        bool interp;
+    };
+    int cur_frame = 0;
+    Watch wref{"interpreter", &cur_frame, watch_from, ref_trace.pc, &ref_trace.pos, true};
+    Watch wrec{"recompiled ", &cur_frame, watch_from, runner.state().trace, &runner.state().trace_pos, false};
+    auto on_watch = [](void* ctx, uint16_t addr, uint8_t v) {
+        auto* w = static_cast<Watch*>(ctx);
+        if (*w->frame < w->from) return;
+        // interpreter trace = current instruction; recompiled trace = previous boundary = current instruction
+        const uint16_t pc = w->pcs[uint8_t(*w->pos - 1)];
+        std::printf("  frame %d %s: write $%04X = %02X  (instruction at $%04X)\n", *w->frame, w->side, addr, v, pc);
+    };
+    if (watch >= 0) {
+        ref.watch_addr = rec.watch_addr = watch;
+        ref.on_watch = rec.on_watch = on_watch;
+        ref.on_watch_ctx = &wref;
+        rec.on_watch_ctx = &wrec;
+    }
+
     auto mismatch = [&](int f, const char* what, long detail) {
         std::printf("MISMATCH at frame %d: %s", f, what);
         if (detail >= 0) std::printf(" (at $%04lX)", detail);
@@ -493,11 +558,18 @@ int cmd_verify(int argc, char** argv) {
                     ref.cpu().y, ref.cpu().s, ref.cpu().p, (unsigned long long)ref.cycles());
         std::printf("  recompiled:  A=%02X X=%02X Y=%02X S=%02X P=%02X cycles=%llu\n", rec.cpu().a, rec.cpu().x,
                     rec.cpu().y, rec.cpu().s, rec.cpu().p, (unsigned long long)rec.cycles());
+        const auto& rt = runner.state();
+        std::printf("  last instructions (interpreter: address/ROM offset | recompiled: address):\n");
+        for (int k = 32; k >= 1; --k) {
+            const uint8_t ri = uint8_t(ref_trace.pos - k), ci = uint8_t(rt.trace_pos - k);
+            std::printf("    %04X/%05X   |   %04X\n", ref_trace.pc[ri], unsigned(ref_trace.off[ri] < 0 ? 0 : ref_trace.off[ri]), rt.trace[ci]);
+        }
         return 1;
     };
 
     int furthest = 0;
     for (int f = 0; f < frames; ++f) {
+        cur_frame = f;
         uint16_t b = 0;
         if (!movie.frames.empty()) {
             const auto& mf = movie.frames[size_t(f)];
@@ -530,17 +602,55 @@ int cmd_verify(int argc, char** argv) {
         // SMB1 keeps the current world / level (0-based) at $075F / $075C.
         // (Before the game initializes them they hold power-on garbage: ignore that.)
         const uint8_t w = ref.ram()[0x75F], l = ref.ram()[0x75C];
-        if (w < 8 && l < 4) furthest = std::max(furthest, w * 4 + l);
+        if (id == smbg::GameId::SMB1 && w < 8 && l < 4) furthest = std::max(furthest, w * 4 + l);
     }
-    std::printf("furthest level reached: %d-%d\n", furthest / 4 + 1, furthest % 4 + 1);
-    std::printf("verify smb1: %d frames identical (cycles, registers, RAM, picture). "
+    if (id == smbg::GameId::SMB1) std::printf("furthest level reached: %d-%d\n", furthest / 4 + 1, furthest % 4 + 1);
+    std::printf("verify %s: %d frames identical (cycles, registers, RAM, picture). "
                 "%llu interpreter fallbacks",
-                frames, (unsigned long long)runner.fallbacks());
-    if (!runner.fallback_addresses().empty()) {
+                game.c_str(), frames, (unsigned long long)runner.fallbacks());
+    if (runner.fallbacks() && !runner.fallback_addresses().empty()) {
         std::printf(" at:");
         for (uint16_t a : runner.fallback_addresses()) std::printf(" $%04X", a);
     }
+    if (runner.patched_runs())
+        std::printf(" (+%llu runs of code the game patched in RAM, interpreted by design)",
+                    (unsigned long long)runner.patched_runs());
     std::printf("\n");
+    // --add-entries: append the fallback sites to the game's entry list (recomp6502 config),
+    // so the next build compiles them.
+    if (!add_entries.empty() && !runner.fallback_sites().empty()) {
+        std::set<std::string> lines;
+        {
+            std::ifstream in(add_entries);
+            std::string line;
+            while (std::getline(in, line))
+                if (line.rfind("entry ", 0) == 0) lines.insert(line);
+        }
+        size_t added = 0;
+        for (const auto& s : runner.fallback_sites()) {
+            char buf[64];
+            if (id == smbg::GameId::LostLevels) {
+                // FDS: BIOS by address; disk code in RAM by address + its bytes (which file).
+                if (s.addr >= 0xE000) {
+                    std::snprintf(buf, sizeof(buf), "entry %04X", s.addr);
+                } else if (s.addr >= 0x6000) {
+                    std::snprintf(buf, sizeof(buf), "entry %04X @%02X%02X%02X%02X%02X%02X%02X%02X", s.addr, s.sig[0],
+                                  s.sig[1], s.sig[2], s.sig[3], s.sig[4], s.sig[5], s.sig[6], s.sig[7]);
+                } else {
+                    continue;  // code in the console's own 2 KB RAM: stays interpreted
+                }
+            } else {
+                if (s.rom_offset < 0 || s.addr < 0x8000) continue;  // code in RAM: not a ROM entry
+                std::snprintf(buf, sizeof(buf), "entry %04X $%05X", s.addr, unsigned(s.rom_offset));
+            }
+            if (lines.insert(buf).second) ++added;
+        }
+        std::ofstream out(add_entries, std::ios::trunc);
+        out << "# Entry points found from emulator coverage and verifier fallbacks\n"
+               "# (code only indirect jumps or bank switches reach). Addresses and ROM offsets only.\n";
+        for (const auto& l : lines) out << l << "\n";
+        std::printf("added %zu entry points to %s\n", added, add_entries.c_str());
+    }
     return runner.fallbacks() ? 3 : 0;
 }
 

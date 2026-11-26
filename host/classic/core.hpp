@@ -7,6 +7,10 @@
 
 #include "rom/importer.hpp"
 
+namespace smbg::rt {
+struct Module;
+}
+
 namespace smbg {
 
 // What the front end needs from an emulator core, NES or SNES. SDL-free so the
@@ -65,5 +69,7 @@ std::unique_ptr<ClassicCore> make_classic_core(const RomSet& roms, GameId game,
                                                const std::filesystem::path& save_dir, bool recompiled,
                                                std::string* error);
 bool has_recompilation(GameId game);
+// The generated module for a recompiled game, or null.
+const rt::Module* recompiled_module(GameId game);
 
 }  // namespace smbg

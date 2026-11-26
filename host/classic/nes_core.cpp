@@ -9,7 +9,11 @@
 namespace fs = std::filesystem;
 
 namespace smbg::rt {
-extern const Module kModule_smb1;  // generated from the user's ROM (build/generated)
+// Generated from the user's ROMs at build time (build/generated); stubs if a ROM was missing.
+extern const Module kModule_smb1;
+extern const Module kModule_smb2u;
+extern const Module kModule_smb3;
+extern const Module kModule_smb2j;
 }
 
 namespace smbg {
@@ -20,8 +24,15 @@ std::unique_ptr<ClassicCore> make_snes_core(const RomSet& roms, GameId game, con
 namespace {
 
 const rt::Module* recompilation_for(GameId game) {
-    if (game == GameId::SMB1 && rt::kModule_smb1.function_count > 0) return &rt::kModule_smb1;
-    return nullptr;
+    const rt::Module* m = nullptr;
+    switch (game) {
+        case GameId::SMB1: m = &rt::kModule_smb1; break;
+        case GameId::SMB2USA: m = &rt::kModule_smb2u; break;
+        case GameId::SMB3: m = &rt::kModule_smb3; break;
+        case GameId::LostLevels: m = &rt::kModule_smb2j; break;
+        default: break;
+    }
+    return (m && m->function_count > 0) ? m : nullptr;
 }
 
 class NesCore final : public ClassicCore {
@@ -120,6 +131,7 @@ private:
 }  // namespace
 
 bool has_recompilation(GameId game) { return recompilation_for(game) != nullptr; }
+const rt::Module* recompiled_module(GameId game) { return recompilation_for(game); }
 
 std::unique_ptr<ClassicCore> make_classic_core(const RomSet& roms, GameId game, const fs::path& save_dir,
                                                bool recompiled, std::string* error) {

@@ -25,7 +25,7 @@ constexpr Color kGreen{96, 220, 120};
 constexpr Color kRed{240, 88, 72};
 
 // Shown in the menu footer: the milestone this build belongs to.
-constexpr const char* kBuildLabel = "M3";
+constexpr const char* kBuildLabel = "M4";
 
 // Menu motion, in real time (not frames) so it looks the same at 60, 144 or 180 Hz.
 constexpr uint64_t kBackgroundMsPerPixel = 125;  // background grid drift: 8 px per second
@@ -48,8 +48,15 @@ std::vector<ClassicEntry> classic_entries() {
         {GameId::SMB3, "SUPER MARIO BROS. 3", "1988 - NES", false},
         {GameId::SMW, "SUPER MARIO WORLD", "1990 - Super NES", false},
     };
+    // Dev entries (M3/M4 testing): the static recompilations, where the build made them.
     if (has_recompilation(GameId::SMB1))
-        v.push_back({GameId::SMB1, "SMB1 RECOMPILED", "M3 test: the static recompilation", true});
+        v.push_back({GameId::SMB1, "SMB1 RECOMPILED", "Test build: the static recompilation", true});
+    if (has_recompilation(GameId::LostLevels))
+        v.push_back({GameId::LostLevels, "LOST LVLS RECOMPILED", "Test build: the static recompilation", true});
+    if (has_recompilation(GameId::SMB2USA))
+        v.push_back({GameId::SMB2USA, "SMB2 RECOMPILED", "Test build: the static recompilation", true});
+    if (has_recompilation(GameId::SMB3))
+        v.push_back({GameId::SMB3, "SMB3 RECOMPILED", "Test build: the static recompilation", true});
     return v;
 }
 
@@ -67,7 +74,7 @@ struct MenuItem {
 };
 
 constexpr MenuItem kMainItems[] = {
-    {"STORY MODE", "Play all five games in order, joined by cutscenes, with widescreen and smooth high frame rates."},
+    {"STORY MODE", "SMB1 to Super Mario World in order, joined by cutscenes, in widescreen and smooth high frame rates."},
     {"CLASSIC MODE", "The original games, emulated exactly. Glitches and all."},
     {"REMIX MODE", "Crossover power-ups, missions and remixed levels."},
     {"FREEPLAY", "Play any level you have reached, from any game."},
@@ -85,7 +92,7 @@ struct ModeInfo {
 
 const ModeInfo& mode_info(Mode m) {
     static const ModeInfo kInfo[] = {
-        {"STORY MODE", "All five games in order, with dialogue-free cutscenes between them.",
+        {"STORY MODE", "SMB1, SMB2, SMB3 and Super Mario World, joined by dialogue-free cutscenes. Finish SMB1 to unlock The Lost Levels bonus adventure.",
          "Arrives in M8 (enhancements in M6-M7).", true},
         {"CLASSIC MODE", "Each game emulated exactly as the original hardware plays it.",
          "All five games are playable.", false},
@@ -310,6 +317,9 @@ bool App::init(const AppOptions& opts) {
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
         if (key == "smb1-recomp") start_classic(GameId::SMB1, true);
+        if (key == "smb2j-recomp") start_classic(GameId::LostLevels, true);
+        if (key == "smb2u-recomp") start_classic(GameId::SMB2USA, true);
+        if (key == "smb3-recomp") start_classic(GameId::SMB3, true);
     }
     else if (opts.start_screen == "remix") { screen_ = Screen::ModeInfo; mode_ = Mode::Remix; }
     else if (opts.start_screen == "freeplay") { screen_ = Screen::ModeInfo; mode_ = Mode::Freeplay; }
@@ -550,7 +560,8 @@ void App::draw_classic_select() {
     const int count = int(kGames.size());
     if (classic_index_ >= count) classic_index_ = 0;
 
-    const float panel_w = 250, top = 58, step = 16;
+    // Up to 9 entries: tighten the spacing when the recompiled test entries are present.
+    const float panel_w = 250, top = count > 6 ? 56.0f : 58.0f, step = count > 6 ? 14.0f : 16.0f;
     fill_rect(renderer_, cx - panel_w / 2, top - 6, panel_w, step * float(count) + 8, Color{8, 8, 24, 170});
     for (int i = 0; i < count; ++i) {
         const ClassicEntry& g = kGames[size_t(i)];
@@ -561,7 +572,7 @@ void App::draw_classic_select() {
         if (sel) fill_rect(renderer_, cx - panel_w / 2, y - 4, panel_w, step, Color{60, 64, 120, 200});
         font_.draw(renderer_, x, y, g.title, sel ? kWhite : (avail ? kGrey : kDim));
         if (!roms_.has(g.id)) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("--"), y, "--", kRed);
-        else if (g.recompiled) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("M3"), y, "M3", kGold);
+        else if (g.recompiled) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width("RC"), y, "RC", kGold);
         if (sel && cursor_visible()) font_.draw(renderer_, x - 14, y, ">", kGold);
     }
 
@@ -861,13 +872,16 @@ void App::draw_mode_info() {
     }
 
     y += 10;
-    font_.draw_centered(renderer_, cx, y, m.needs_all ? "NEEDS ALL FIVE GAMES:" : "PLAYS ANY GAME YOU HAVE:", kDim);
+    font_.draw_centered(renderer_, cx, y, m.needs_all ? "USES THESE GAMES:" : "PLAYS ANY GAME YOU HAVE:", kDim);
     y += 14;
     const float col = cx - 110;
     for (int i = 0; i < int(GameId::FdsBios); ++i) {
         const bool have = roms_.has(GameId(i));
         font_.draw(renderer_, col, y, have ? "OK" : "--", have ? kGreen : kRed);
-        font_.draw(renderer_, col + 28, y, short_name(GameId(i)), have ? kWhite : kGrey);
+        // In Story Mode The Lost Levels is the bonus adventure, not part of the main story.
+        const bool bonus = mode_ == Mode::Story && GameId(i) == GameId::LostLevels;
+        font_.draw(renderer_, col + 28, y, bonus ? "The Lost Levels (bonus)" : short_name(GameId(i)),
+                   have ? (bonus ? kGrey : kWhite) : kGrey);
         y += 11;
     }
 

@@ -175,6 +175,7 @@ void Nes::cpu_fetch_known(uint16_t addr, uint8_t v) {
 }
 
 void Nes::cpu_write(uint16_t addr, uint8_t v) {
+    if (int32_t(addr) == watch_addr && on_watch) on_watch(on_watch_ctx, addr, v);
     begin_cycle(false);
     open_bus_ = v;
     if (addr < 0x2000) {

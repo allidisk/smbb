@@ -66,6 +66,11 @@ public:
     // A read cycle of program ROM whose value the caller already knows (recompiled code
     // fetching its own opcode/operand bytes): identical timing, DMA and open-bus effects.
     void cpu_fetch_known(uint16_t addr, uint8_t v);
+
+    // Debugging: called on every CPU write to `watch_addr` (when set).
+    int32_t watch_addr = -1;
+    void (*on_watch)(void* ctx, uint16_t addr, uint8_t v) = nullptr;
+    void* on_watch_ctx = nullptr;
     void cpu_write(uint16_t addr, uint8_t v);
 
 private:

@@ -332,7 +332,8 @@ public:
     uint8_t* work_ram() override { return ram_; }
     size_t work_ram_size() const override { return sizeof(ram_); }
 
-    int32_t prg_offset(uint16_t) const override { return -1; }  // code runs from RAM
+    // The BIOS is the only ROM; disk code runs from RAM.
+    int32_t prg_offset(uint16_t addr) const override { return addr >= 0xE000 ? int32_t(addr - 0xE000) : -1; }
 
     std::vector<uint8_t> save_data() const override {
         if (!dirty_) return {};

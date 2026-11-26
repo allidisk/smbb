@@ -35,19 +35,38 @@ struct Rt {
     bool unwinding = false;
     uint16_t ret_target = 0;
 
-    // Provided by the generated module: address -> recompiled entry point (or null).
-    EntryFn (*lookup)(uint16_t addr) = nullptr;
+    // Provided by the generated module: recompiled entry point for CPU address `addr`,
+    // which the mapper currently maps to program-ROM `offset` (-1: not ROM), or null.
+    // `wram` is the cartridge/RAM-adapter RAM at $6000 (FDS: picks which disk file's
+    // code is loaded there).
+    EntryFn (*lookup)(uint16_t addr, int32_t offset, const uint8_t* wram) = nullptr;
 
     // Host hooks
     void (*yield)(Rt& r) = nullptr;  // called when the PPU finishes a frame
     void* host = nullptr;
-    uint64_t fallbacks = 0;            // entries that had to be interpreted
+    uint64_t fallbacks = 0;            // entries that had to be interpreted (unknown code)
+    uint64_t patched_runs = 0;         // code the game patched in RAM, run on the interpreter
     void (*on_fallback)(Rt& r, uint16_t addr) = nullptr;
+
+    // Debug trace: the last instruction boundaries (next PC values), when enabled.
+    bool tracing = false;
+    uint16_t trace[256] = {};
+    uint8_t trace_pos = 0;
+    SMBG_RT_INLINE void trace_pc(uint16_t pc) {
+        if (tracing) trace[trace_pos++] = pc;
+    }
 
     // ---- bus ----------------------------------------------------------------
     SMBG_RT_INLINE uint8_t rd(uint16_t a) { return nes->cpu_read(a); }
     SMBG_RT_INLINE void wr(uint16_t a, uint8_t v) { nes->cpu_write(a, v); }
     SMBG_RT_INLINE void known(uint16_t a, uint8_t v) { nes->cpu_fetch_known(a, v); }
+    // An operand byte: compiled-in for ROM code, read from memory for code in RAM.
+    template <bool RAM>
+    SMBG_RT_INLINE uint8_t operand(uint16_t a, uint8_t compiled) {
+        if constexpr (RAM) return rd(a);
+        known(a, compiled);
+        return compiled;
+    }
     SMBG_RT_INLINE void push(uint8_t v) { wr(uint16_t(0x100 | cpu->s--), v); }
     SMBG_RT_INLINE uint8_t pull() { return rd(uint16_t(0x100 | ++cpu->s)); }
 
@@ -63,6 +82,8 @@ struct Rt {
     // Runs the code at `addr`: a recompiled entry if there is one, else the interpreter.
     void call(uint16_t addr);
     void fallback(uint16_t addr);
+    void run_patched(uint16_t addr);  // known code the game modified: interpret, not "unknown"
+    void interpret(uint16_t addr);
 };
 
 using nes::Cpu;
@@ -71,6 +92,7 @@ using nes::Cpu;
 // frame if the PPU finished one. Mirrors the interpreter's step() + run_frame() order.
 // Returns true if control is unwinding past the caller (it must return immediately).
 SMBG_RT_INLINE bool poll(Rt& r, uint16_t next_pc) {
+    r.trace_pc(next_pc);
     if (r.cpu->interrupt_due()) {
         const uint16_t handler = r.cpu->take_interrupt(next_pc);
         r.check_frame();
@@ -129,8 +151,9 @@ SMBG_RT_INLINE uint8_t ror(Rt& r, uint8_t v) {
 // ---- Straight-line instructions ---------------------------------------------
 // Everything except control flow. OPC is the opcode byte; `pc` is the instruction's
 // address; b1/b2 are the following two ROM bytes (operands, or the byte implied
-// instructions dummy-read).
-template <uint8_t OPC>
+// instructions dummy-read). RAM = the code lives in RAM (FDS): operands are read from
+// memory at run time, because games may patch their own instructions there.
+template <uint8_t OPC, bool RAM = false>
 SMBG_RT_INLINE void exec(Rt& r, uint16_t pc, uint8_t b1, uint8_t b2) {
     using namespace nes::op6502;
     constexpr Op op = kOp[OPC];
@@ -138,39 +161,40 @@ SMBG_RT_INLINE void exec(Rt& r, uint16_t pc, uint8_t b1, uint8_t b2) {
     constexpr Kind kind = kind_of(op);
     Cpu& c = *r.cpu;
 
-    r.known(pc, OPC);
+    if constexpr (RAM) r.rd(pc);  // (code in RAM: a real fetch)
+    else r.known(pc, OPC);
 
     uint16_t addr = 0, base = 0;
     if constexpr (mode == IMP || mode == ACC) {
-        if constexpr (op != PHA && op != PHP && op != PLA && op != PLP) r.known(uint16_t(pc + 1), b1);
+        if constexpr (op != PHA && op != PHP && op != PLA && op != PLP) b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
     } else if constexpr (mode == IMM) {
-        r.known(uint16_t(pc + 1), b1);
+        b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
         addr = uint16_t(pc + 1);
     } else if constexpr (mode == ZP) {
-        r.known(uint16_t(pc + 1), b1);
+        b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
         addr = b1;
     } else if constexpr (mode == ZPX || mode == ZPY) {
-        r.known(uint16_t(pc + 1), b1);
+        b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
         r.rd(b1);
         addr = uint8_t(b1 + (mode == ZPX ? c.x : c.y));
     } else if constexpr (mode == ABS) {
-        r.known(uint16_t(pc + 1), b1);
-        r.known(uint16_t(pc + 2), b2);
+        b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
+        b2 = r.operand<RAM>(uint16_t(pc + 2), b2);
         addr = uint16_t(b1 | (b2 << 8));
     } else if constexpr (mode == ABX || mode == ABY) {
-        r.known(uint16_t(pc + 1), b1);
-        r.known(uint16_t(pc + 2), b2);
+        b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
+        b2 = r.operand<RAM>(uint16_t(pc + 2), b2);
         base = uint16_t(b1 | (b2 << 8));
         addr = uint16_t(base + (mode == ABX ? c.x : c.y));
         if (kind != K_READ || ((addr ^ base) & 0xFF00)) r.rd(uint16_t((base & 0xFF00) | (addr & 0xFF)));
     } else if constexpr (mode == IZX) {
-        r.known(uint16_t(pc + 1), b1);
+        b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
         r.rd(b1);
         const uint8_t z = uint8_t(b1 + c.x);
         addr = r.rd(z);
         addr = uint16_t(addr | (r.rd(uint8_t(z + 1)) << 8));
     } else if constexpr (mode == IZY) {
-        r.known(uint16_t(pc + 1), b1);
+        b1 = r.operand<RAM>(uint16_t(pc + 1), b1);
         base = r.rd(b1);
         base = uint16_t(base | (r.rd(uint8_t(b1 + 1)) << 8));
         addr = uint16_t(base + c.y);
@@ -387,6 +411,17 @@ SMBG_RT_INLINE uint16_t brk(Rt& r, uint16_t pc, uint8_t b1) {
     const uint8_t hi = r.rd(uint16_t(vec + 1));
     c.suppress_interrupt_poll();
     return uint16_t(lo | (hi << 8));
+}
+
+// Code in RAM (FDS) can be patched by the game itself. Before each such instruction the
+// compiled code checks - without a bus cycle - that its bytes are still the ones it was
+// compiled from; if not, that stretch runs on the interpreter instead (Rt::fallback).
+SMBG_RT_INLINE bool patched(Rt& r, uint16_t pc, uint8_t opc, int len, uint8_t b1, uint8_t b2) {
+    nes::Mapper* m = r.nes->mapper();
+    if (m->cpu_read(pc, 0) != opc) return true;
+    if (len >= 2 && m->cpu_read(uint16_t(pc + 1), 0) != b1) return true;
+    if (len >= 3 && m->cpu_read(uint16_t(pc + 2), 0) != b2) return true;
+    return false;
 }
 
 // KIL/JAM: the CPU stops; the machine keeps running (frames still complete).

@@ -112,7 +112,7 @@ add_library(smbg_classic STATIC
   host/classic/snes_core.cpp
   host/classic/movie.cpp)
 target_include_directories(smbg_classic PUBLIC host)
-target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_rt_nes smbg_recomp_smb1)
+target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
 smbg_target_defaults(smbg_classic)
 
 # ---------------------------------------------------------------------------
@@ -146,6 +146,9 @@ function(smbg_recompile game)
   target_compile_options(smbg_recomp_${game} PRIVATE -O2 -Wno-unused-label)
 endfunction()
 smbg_recompile(smb1)
+smbg_recompile(smb2u)
+smbg_recompile(smb3)
+smbg_recompile(smb2j)
 
 # ---------------------------------------------------------------------------
 # Main application
@@ -168,7 +171,7 @@ smbg_target_defaults(SuperMarioBeginnings)
 # smbg-tool: console companion (ROM check now; recompiler/verifier helpers later)
 # ---------------------------------------------------------------------------
 add_executable(smbg-tool tools/smbg-tool/main.cpp)
-target_link_libraries(smbg-tool PRIVATE smbg_classic smbg_recomp_smb1 miniz)
+target_link_libraries(smbg-tool PRIVATE smbg_classic miniz)
 smbg_target_defaults(smbg-tool)
 
 # ---------------------------------------------------------------------------

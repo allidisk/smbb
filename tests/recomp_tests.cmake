@@ -1,13 +1,23 @@
-# Recompilation lockstep tests: the recompiled game and the interpreter run side by side
-# on recorded input and must match exactly (cycles, registers, RAM, picture) every frame.
-# Skipped (exit 77) when the build had no ROM to recompile. The movies are synthetic
-# button presses (no game data).
+# Recompilation lockstep tests: each recompiled game and the interpreter run side by side
+# on recorded input and must match exactly (cycles, registers, RAM, picture) every frame,
+# with no unknown code falling back to the interpreter. Skipped (exit 77) when the build
+# had no ROM to recompile. The movies are synthetic button presses (no game data).
+
+# Super Mario Bros.
 foreach(movie smb1_bot_run smb1_resets)
   add_test(NAME recomp_${movie} COMMAND smbg-tool verify smb1 --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov --quiet)
   set_tests_properties(recomp_${movie} PROPERTIES LABELS recomp SKIP_RETURN_CODE 77)
 endforeach()
-add_test(NAME recomp_smb1_attract COMMAND smbg-tool verify smb1 --frames 3600 --quiet)
-set_tests_properties(recomp_smb1_attract PROPERTIES LABELS recomp SKIP_RETURN_CODE 77)
+
+# Attract mode (no input) for every recompiled game, then a bot run through gameplay.
+foreach(game smb1 smb2u smb3 smb2j)
+  add_test(NAME recomp_${game}_attract COMMAND smbg-tool verify ${game} --frames 3600 --quiet)
+  set_tests_properties(recomp_${game}_attract PROPERTIES LABELS recomp SKIP_RETURN_CODE 77)
+endforeach()
+foreach(game smb2u smb3 smb2j)
+  add_test(NAME recomp_${game}_bot_run COMMAND smbg-tool verify ${game} --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov --quiet)
+  set_tests_properties(recomp_${game}_bot_run PROPERTIES LABELS recomp SKIP_RETURN_CODE 77)
+endforeach()
 
 # Save states: save -> play -> load -> replay must reproduce the pictures exactly, for
 # every Classic game.

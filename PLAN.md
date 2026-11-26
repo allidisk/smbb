@@ -366,9 +366,9 @@ In every world:
   - Pick any theme for any SMB1 or Lost Levels level, or turn on Theme Randomizer.
   - The themes are available to SMB1-style crossover levels.
 
-### 5.6 Extras (Vault and Manuals)
+### 5.6 Extras (Vault, Manuals and Jukebox)
 
-A new **EXTRAS** item in the main menu opens a submenu with two entries.
+A new **EXTRAS** item in the main menu opens a submenu with three entries: **VAULT**, **MANUALS** and **JUKEBOX**.
 
 #### VAULT: more Mario games, emulated as they are
 
@@ -398,8 +398,8 @@ Every game found in **`ROMs/Bonus/`** is listed and playable through the Classic
 - **Super Mario Kart's DSP-1 chip:** bsnes can either emulate the chip's program from a firmware dump, or use its built-in high-level re-implementation (HLE), which plays Mario Kart correctly. The Vault turns HLE on just for that game; Super Mario World's settings don't change. If you drop the firmware dump in later, the accurate path is used instead.
 - **Game Boy / Game Boy Color: SameBoy** (MIT license), one of the most accurate GB/GBC emulators. Its source is already in our build, inside bsnes for Super Game Boy support. The Vault uses it directly as a standalone Game Boy, so there's nothing new to download.
   - **Display:** the GB screen is 160×144 (10:9), scaled with black bars, never stretched. The original Game Boy's green-tinted palette and the Game Boy Pocket's grey are both options for black-and-white games; GBC games use their real colors.
-  - **Boot ROMs:** SameBoy includes its own open-source boot ROMs, so no Nintendo boot ROM is needed.
-- **Game Boy Advance: mGBA** (MPL-2.0), the reference-quality GBA emulator, built as a library like bsnes. It has a built-in replacement for the GBA's BIOS. If you supply a real `gba_bios.bin` in `ROMs/` it uses that instead (optional). Screen 240×160 (3:2), scaled with black bars.
+  - **Boot ROMs:** the real GB and GBC boot ROMs from `ROMs/BIOS/` (found by checksum) are used, for the authentic startup screens.
+- **Game Boy Advance: mGBA** (MPL-2.0), the reference-quality GBA emulator, built as a library like bsnes. It boots through the real GBA BIOS from `ROMs/BIOS/` (found by checksum) for the original startup animation. Screen 240×160 (3:2), scaled with black bars.
 - **Controls:**
   - **GB:** A/B on the bottom/right face buttons (positional, like the real Game Boy).
   - **GBA:** adds L/R on the shoulders.
@@ -420,6 +420,52 @@ Every PDF in **`EXTRAS/Manuals/`**, shown in an **in-app manual viewer**.
 - **Rendering:** pages are rendered with **PDFium** (the PDF engine in Chrome, BSD-style license) through its prebuilt Windows library. It's the only option that's both reliable on scanned PDFs and license-compatible, since MuPDF is AGPL. Pages are drawn lazily and cached, so even the 54 MB Wario Land 4 manual opens instantly.
 - **Fallback:** an "Open in your PDF reader" option opens the file in Windows' default PDF app.
 - **Placement:** an optional "show manual" in the pause menu opens the current game's manual without quitting.
+
+#### JUKEBOX: every song, unlocked by hearing it
+
+Pick a game, and the Jukebox lists every song in it. **A song is locked until you've heard it in-game.** Locked songs show as **???** with their track number, so you can see what's still missing. Each game shows its progress, e.g. "SMB3 · 23 / 41".
+
+**Which games**
+
+| Entry | Songs come from | Phase |
+|---|---|---|
+| Super Mario Bros. | the game's own sound engine | 1 |
+| The Lost Levels | the game's own sound engine (FDS audio included) | 1 |
+| Super Mario Bros. 2 | the game's own sound engine | 1 |
+| Super Mario Bros. 3 | the game's own sound engine | 1 |
+| Super Mario World | the game's own SPC700 sound driver | 1 |
+| New world themes (§5.5) | the Super Mario Maker 2 Ogg tracks in `mus/smb1/` | 1 |
+| Vault games | each game's own sound engine, added one game at a time | 2 |
+
+**Unlocking: "heard in-game"**
+- **What counts:** a song unlocks once it has actually played in-game for **at least 1 second**. A song that's requested and immediately replaced doesn't count, and neither does seeing it in a list.
+- **Where it counts:** every place the game runs: Story, Remix, Freeplay, Classic (emulated and recompiled), the Lost Levels adventure and, in phase 2, the Vault. A song heard in Classic SMB3 unlocks it in the Jukebox's SMB3 list.
+  - The new world themes only play in Story and Remix, so that's where they unlock.
+- **Detection: a per-game "music probe".** After each frame, the host reads the game's own "song now playing" variable through `system_ram()` and maps it to a track.
+  - The addresses come from the disassemblies we already use. SMB1 and the Lost Levels have their area/event music variables, SMB2 and SMB3 their music registers, and SMW its music register mirrored to the SPC700 port.
+  - The probe only reads RAM, so it works the same in the emulator and in the recompiled code, and it can't change gameplay.
+  - The probe tables live in `games/<game>/tracks.cfg`, next to `recomp.cfg`.
+- **Muted music still counts:** with music volume at 0, the song still "plays", so it unlocks. This is an easy switch to flip if you'd rather it didn't (decision log row 21).
+- **Ignored sources:** save-state loads and rewinds don't unlock anything by themselves; only playing does. Movie playback in the verifier never touches your save.
+- **Storage:** the unlocks are saved in `saves/jukebox.cfg`, one line per game listing the heard track numbers. It's human-readable, so it's easy to reset.
+
+**Playback: the real game music, not recordings**
+- **How:** each song is played by **the game's own sound code**, run on its own without the rest of the game, the way NSF/SPC music rips work. The host sets up the sound engine's RAM, requests the song, and calls the engine once per frame. The audio comes out of our APU (NES/FDS) or bsnes's SPC700 and DSP (SMW).
+  - The result is exact, needs no audio files in the repo, and works from the user's ROMs alone, like everything else.
+- **NES games:** the sound engine routines are already recompiled. The Jukebox calls them directly, with the right bank mapped, like an NSF player.
+- **Super Mario World:** run bsnes headless until the game has uploaded its sound driver and samples, snapshot the SPC700 side, then start each song from that snapshot through the SPC port.
+- **New world themes:** the Ogg files play directly. Their loop points are already used in Story.
+- **Track info:** each track has a name and an in-game context, e.g. "Underground · World 1-2", written by us in `tracks.cfg` and shown only once unlocked. Jingles (course clear, game over, 1-Up) are listed too, in their own "Jingles" group at the end.
+- **Looping:** songs that loop play twice and then fade out, and jingles play once. An option switches to **loop forever**.
+
+**Screen**
+- **Game list:** each game with its progress, then the track list for the chosen game.
+- **Track list:** track number, name (or ???), and a short "heard in" hint once unlocked.
+- **Now-playing bar:** title, game, loop count, and a simple level meter.
+- **Controls:** Confirm plays, Back stops and goes back, and Left/Right skip to the previous/next *unlocked* track. A shuffle option plays unlocked tracks from all games.
+- **Volume:** the Jukebox uses the music volume setting. The menu's own music pauses while a track plays.
+
+**Phase 2: Vault games.** Each Vault game needs its own music probe and sound-only harness. GB and GBC games have well-known sound engines (GBS rips exist for all of them), and Wario Land 4 uses Nintendo's standard GBA sound library, whose "start song" call is easy to find. They're added one game at a time, and a game shows up in the Jukebox once its probe is in.
 
 #### Files and git
 - **Not committed:** `ROMs/Bonus/` (already covered by the `ROMs/` rule) and `EXTRAS/` are user-supplied Nintendo material, so neither goes into the repo. `.gitignore` gets `/EXTRAS/`.
@@ -638,6 +684,21 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
   4. **Done when:** Yoshi's Island holds full speed with no audio crackle in those scenes on your PC.
 - 🛑 **Test:** play each Vault game for a few minutes, and page through a few manuals, including the 54 MB one.
 
+### MJ — Extras: Jukebox (§5.6)
+- **When:** any time after MX. It doesn't block anything.
+  - SMW works with the emulated build now; the M5 recompiled build reports the same RAM, so the probe carries over.
+  - The new-world-theme entry is there from the start, but those songs can only unlock once Story or Remix plays them.
+- **Phase 1:**
+  - Music probes, unlock tracking and `saves/jukebox.cfg`, hooked into every mode.
+  - `tracks.cfg` for SMB1, the Lost Levels, SMB2, SMB3 and SMW: probe values, names and contexts.
+  - The sound-only players: NES engines via the recompiled code, and SMW's SPC700 from a snapshot.
+  - The Jukebox screen.
+- **Phase 2:** Vault games, one at a time (GB/GBC via SameBoy, Wario Land 4 via mGBA, Mario Kart and Yoshi's Island via bsnes).
+- **Checks:**
+  - A test confirms each game's probe unlocks the right tracks during the recorded movie runs.
+  - Every track in each `tracks.cfg` plays from the sound-only player without crashing.
+- 🛑 **Test:** play a bit of each game, then check that exactly the songs you heard are unlocked, and play a few.
+
 ### M11 — Polish & packaging
 - Museum, medals/coins, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static), installer optional.
 - 🛑 **Final test.**
@@ -684,3 +745,4 @@ All original questions are answered. New questions get added here as milestones 
 | 18 | Theme assets in git | Music converted to Ogg Vorbis q6 (16 MB) and committed; FLAC originals kept local |
 | 19 | The Lost Levels in Story Mode | Removed from the main story (SMB1 → SMB2 → SMB3 → SMW). It becomes a self-contained **bonus adventure** unlocked by finishing SMB1 in Story, with its own cutscenes L0–L2 (§5.1a, §6.2) |
 | 20 | Extras menu | **VAULT**: every game in ROMs/Bonus, emulated as-is (NES, SNES, plus new GB/GBC and GBA cores). **MANUALS**: PDFs in EXTRAS/Manuals, credited to vimm.net (§5.6) |
+| 21 | Jukebox | **JUKEBOX** in Extras: pick a game, see every song; a song unlocks only after it has played in-game for 1 s, in any mode. Played by the game's own sound code, not recordings. Muted music still counts (easy to flip). Phase 1: the five main games + new world themes; phase 2: Vault games (§5.6) |

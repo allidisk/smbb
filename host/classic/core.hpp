@@ -38,6 +38,13 @@ public:
     // A=8, X=9, L=10, R=11).
     virtual void set_buttons(uint16_t buttons) = 0;
 
+    // Which button layout set_buttons() expects (NES bits, or libretro-style SNES bits,
+    // which Game Boy / GBA cores also use: B, A, L, R, Start, Select, D-pad).
+    enum class InputLayout { NES, SNES };
+    virtual InputLayout input_layout() const { return InputLayout::SNES; }
+    // Shape of the visible picture on a real screen (4:3 TV, 10:9 Game Boy, 3:2 GBA).
+    virtual double display_aspect() const { return 4.0 / 3.0; }
+
     virtual Video video() = 0;
     virtual Crop visible() const = 0;  // in the current frame's pixels
     virtual double frame_hz() const = 0;

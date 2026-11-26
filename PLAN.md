@@ -366,6 +366,65 @@ In every world:
   - Pick any theme for any SMB1 or Lost Levels level, or turn on Theme Randomizer.
   - The themes are available to SMB1-style crossover levels.
 
+### 5.6 Extras (Vault and Manuals)
+
+A new **EXTRAS** item in the main menu opens a submenu with two entries.
+
+#### VAULT: more Mario games, emulated as they are
+
+Every game found in **`ROMs/Bonus/`** is listed and playable through the Classic Mode player: original hardware behavior, 4:3, save states, recording and the pause menu. Nothing is recompiled or enhanced, and nothing ties into Story, Remix or Freeplay.
+
+**What's in `ROMs/Bonus/` now:**
+
+| Game | System | Emulator |
+|---|---|---|
+| Mario Bros. | NES | our NES core (ready) |
+| Dr. Mario | NES | our NES core (ready) |
+| Super Mario Kart | SNES (DSP-1 chip) | bsnes (ready; see note) |
+| Super Mario World 2: Yoshi's Island | SNES (Super FX 2 chip) | bsnes (ready) |
+| Super Mario Land | Game Boy | **new: SameBoy** |
+| Super Mario Land 2: 6 Golden Coins | Game Boy | **new: SameBoy** |
+| Wario Land: Super Mario Land 3 | Game Boy | **new: SameBoy** |
+| Wario Land II | Game Boy (Super Game Boy enhanced) | **new: SameBoy** |
+| Wario Land 3 | Game Boy Color | **new: SameBoy** |
+| Wario Land 4 | Game Boy Advance | **new: mGBA** |
+
+**How it works**
+- **Folder-driven:** the Vault is built from whatever is in `ROMs/Bonus/`. Add or remove files and the list follows. Files can be `.zip`, `.nes`, `.sfc`/`.smc`, `.gb`, `.gbc` or `.gba`.
+- **Display names:** taken from the No-Intro file name with the region and revision tags stripped, e.g. "Wario Land II". The system comes from the file's header.
+- **Unsupported files** (other systems, or anything that doesn't parse) are listed greyed out with a reason, never hidden.
+- **Saves:** battery saves for Vault games go to `saves/vault/<game>.sav`.
+- **Mapper support:** Mario Bros. is NROM and Dr. Mario is MMC1, both already supported. A future Vault NES game with an unsupported mapper shows "mapper not supported yet".
+- **Super Mario Kart's DSP-1 chip:** bsnes can either emulate the chip's program from a firmware dump, or use its built-in high-level re-implementation (HLE), which plays Mario Kart correctly. The Vault turns HLE on just for that game; Super Mario World's settings don't change. If you drop the firmware dump in later, the accurate path is used instead.
+- **Game Boy / Game Boy Color: SameBoy** (MIT license), one of the most accurate GB/GBC emulators. Its source is already in our build, inside bsnes for Super Game Boy support. The Vault uses it directly as a standalone Game Boy, so there's nothing new to download.
+  - **Display:** the GB screen is 160×144 (10:9), scaled with black bars, never stretched. The original Game Boy's green-tinted palette and the Game Boy Pocket's grey are both options for black-and-white games; GBC games use their real colors.
+  - **Boot ROMs:** SameBoy includes its own open-source boot ROMs, so no Nintendo boot ROM is needed.
+- **Game Boy Advance: mGBA** (MPL-2.0), the reference-quality GBA emulator, built as a library like bsnes. It has a built-in replacement for the GBA's BIOS. If you supply a real `gba_bios.bin` in `ROMs/` it uses that instead (optional). Screen 240×160 (3:2), scaled with black bars.
+- **Controls:**
+  - **GB:** A/B on the bottom/right face buttons (positional, like the real Game Boy).
+  - **GBA:** adds L/R on the shoulders.
+  - **Keyboard:** same layout as SNES minus X/Y.
+
+#### MANUALS: the original instruction booklets
+
+Every PDF in **`EXTRAS/Manuals/`**, shown in an **in-app manual viewer**.
+
+**Source, credited on the Manuals screen and in the collection credits: [Vimm's Lair, vimm.net](https://vimm.net/manual/)** (scanned original game manuals).
+
+**What's there now (15 PDFs, 168 MB):** Super Mario Bros., The Lost Levels, Super Mario Bros. 2, Super Mario Bros. 3, Super Mario World, plus every Vault game. Each manual is matched to its game by title, so:
+- the Vault and Classic game lists get a **"Manual"** shortcut where one exists;
+- the Manuals menu itself lists them all, main games first, then Vault games.
+
+**Viewer:**
+- **Controls:** one page at a time, sized to the screen. Left/right turns pages, up/down scrolls, a button zooms in 2×, and Back closes it. It works with the gamepad and the keyboard, so it's fine on a couch.
+- **Rendering:** pages are rendered with **PDFium** (the PDF engine in Chrome, BSD-style license) through its prebuilt Windows library. It's the only option that's both reliable on scanned PDFs and license-compatible, since MuPDF is AGPL. Pages are drawn lazily and cached, so even the 54 MB Wario Land 4 manual opens instantly.
+- **Fallback:** an "Open in your PDF reader" option opens the file in Windows' default PDF app.
+- **Placement:** an optional "show manual" in the pause menu opens the current game's manual without quitting.
+
+#### Files and git
+- **Not committed:** `ROMs/Bonus/` (already covered by the `ROMs/` rule) and `EXTRAS/` are user-supplied Nintendo material, so neither goes into the repo. `.gitignore` gets `/EXTRAS/`.
+- **Release folder:** the importer looks for `ROMs/Bonus/` and `EXTRAS/Manuals/` next to the exe as well as in the project root, so your friend can drop their own copies in.
+
 ---
 
 ## 6. Cutscenes
@@ -479,6 +538,9 @@ Super Mario All-Stars/
 ├── assets/remix/             Remix power-up sprite sheets (placeholders → your art; hot-reloaded)
 ├── assets/ui/                original menu/UI art
 ├── assets/tilesets/, mus/    SMB1-style world themes from Super Mario Maker 2 (§5.5)
+├── ROMs/Bonus/               Vault games (gitignored; user supplies)
+├── EXTRAS/Manuals/           manual PDFs from vimm.net (gitignored; user supplies)
+├── gb/, gba/ (via cmake)     SameBoy + mGBA cores for the Vault
 ├── classic/                  emulator cores
 ├── tests/movies/             input movies for verification
 └── generated/                (gitignored) recompiler output, built from your ROM
@@ -554,6 +616,18 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - Every crossover power-up ships with placeholder sheets in `assets/remix/`, plus the frame list for each.
 - 🛑 **Test:** Remix content. Pick which crossover power-ups to expand next. You get the list of placeholder sheets to replace with your art.
 
+### MX — Extras: Vault + Manuals (§5.6)
+- **When:** whenever you want it. It does not depend on M5–M10, and nothing later depends on it.
+- **Phase 1:**
+  - The EXTRAS menu, the Vault scanner and list, and the NES/SNES Vault games (Mario Bros., Dr. Mario, Super Mario Kart with DSP-1 HLE, Yoshi's Island).
+  - The Manuals menu with the PDFium viewer, the vimm.net credit, and Manual shortcuts.
+- **Phase 2:**
+  - SameBoy for Game Boy and Game Boy Color: Super Mario Land 1 and 2, Wario Land, Wario Land II, Wario Land 3.
+  - mGBA for Game Boy Advance: Wario Land 4.
+  - GB palette options and GBA BIOS handling.
+- **Built:** both phases, except the GB palette options. Every system boots through the real BIOS from `ROMs\BIOS`. mGBA 0.10.5 is built as a library (`cmake/mgba.cmake`). Notes: `docs/milestones/MX.md`.
+- 🛑 **Test:** play each Vault game for a few minutes, and page through a few manuals, including the 54 MB one.
+
 ### M11 — Polish & packaging
 - Museum, medals/coins, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static), installer optional.
 - 🛑 **Final test.**
@@ -599,3 +673,4 @@ All original questions are answered. New questions get added here as milestones 
 | 17 | Theme gameplay effects | None: visual and music only |
 | 18 | Theme assets in git | Music converted to Ogg Vorbis q6 (16 MB) and committed; FLAC originals kept local |
 | 19 | The Lost Levels in Story Mode | Removed from the main story (SMB1 → SMB2 → SMB3 → SMW). It becomes a self-contained **bonus adventure** unlocked by finishing SMB1 in Story, with its own cutscenes L0–L2 (§5.1a, §6.2) |
+| 20 | Extras menu | **VAULT**: every game in ROMs/Bonus, emulated as-is (NES, SNES, plus new GB/GBC and GBA cores). **MANUALS**: PDFs in EXTRAS/Manuals, credited to vimm.net (§5.6) |

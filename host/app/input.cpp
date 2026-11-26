@@ -30,6 +30,9 @@ void Input::handle_event(const SDL_Event& e, std::vector<MenuAction>& out) {
                         out.push_back(MenuAction::Pause);
                     }
                     break;
+                case SDLK_M:
+                    if (!e.key.repeat) out.push_back(MenuAction::Alt);
+                    break;
                 case SDLK_BACKSPACE: case SDLK_X:
                     if (!e.key.repeat) out.push_back(MenuAction::Back);
                     break;
@@ -65,6 +68,9 @@ void Input::handle_event(const SDL_Event& e, std::vector<MenuAction>& out) {
                     break;
                 case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_BACK:
                     out.push_back(MenuAction::Back);
+                    break;
+                case SDL_GAMEPAD_BUTTON_NORTH:
+                    out.push_back(MenuAction::Alt);
                     break;
                 case SDL_GAMEPAD_BUTTON_GUIDE:
                     out.push_back(MenuAction::Pause);

@@ -60,29 +60,41 @@ public:
     }
 
     bool init(const RomSet& roms, GameId game, const fs::path& save_dir, std::string* error) {
+        const LoadedRom* rom = roms.get(game);
+        if (!rom) {
+            if (error) *error = "ROM not found";
+            return false;
+        }
+        return init_rom(rom->data, "smw", save_dir, false, error);
+    }
+
+    // Any Super NES game. `key` names the private ROM copy and the battery save (<key>.srm).
+    // `prefer_hle`: use bsnes' built-in re-implementations of add-on chips (e.g. Super Mario
+    // Kart's DSP-1) instead of requiring their firmware dumps.
+    bool init_rom(const std::vector<uint8_t>& data, const std::string& key, const fs::path& save_dir,
+                  bool prefer_hle, std::string* error) {
         auto fail = [&](const std::string& m) {
             if (error) *error = m;
             return false;
         };
         if (g_active) return fail("another Super NES game is already running");
-        const LoadedRom* rom = roms.get(game);
-        if (!rom) return fail("ROM not found");
+        prefer_hle_ = prefer_hle;
 
         std::error_code ec;
         fs::create_directories(save_dir, ec);
         save_dir_ = save_dir.string();
 
         // bsnes loads from a path and names its save after it: give it a private copy of
-        // the verified ROM called smw.sfc, so the battery save becomes saves/smw.srm.
+        // the ROM called <key>.sfc, so the battery save becomes <save_dir>/<key>.srm.
         const fs::path tmp = fs::temp_directory_path(ec) / "SuperMarioBeginnings";
         fs::create_directories(tmp, ec);
-        rom_path_ = (tmp / "smw.sfc").string();
+        rom_path_ = (tmp / (key + ".sfc")).string();
         {
             std::ofstream f(rom_path_, std::ios::binary | std::ios::trunc);
-            if (!f.write(reinterpret_cast<const char*>(rom->data.data()), std::streamsize(rom->data.size())))
+            if (!f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size())))
                 return fail("could not write the temporary ROM copy");
         }
-        srm_path_ = save_dir / "smw.srm";
+        srm_path_ = save_dir / (key + ".srm");
         system_dir_ = tmp.string();
 
         g_active = this;
@@ -100,8 +112,8 @@ public:
 
         retro_game_info info{};
         info.path = rom_path_.c_str();
-        info.data = rom->data.data();
-        info.size = rom->data.size();
+        info.data = data.data();
+        info.size = data.size();
         if (!retro_load_game(&info)) {
             g_active = nullptr;
             return fail("bsnes could not load the game");
@@ -189,6 +201,10 @@ private:
         switch (cmd) {
             case RETRO_ENVIRONMENT_GET_VARIABLE: {
                 auto* v = static_cast<retro_variable*>(data);
+                if (self && v->key && std::strcmp(v->key, "bsnes_coprocessor_prefer_hle") == 0) {
+                    v->value = self->prefer_hle_ ? "ON" : "OFF";
+                    return true;
+                }
                 auto it = kOptions.find(v->key ? v->key : "");
                 if (it == kOptions.end()) return false;
                 v->value = it->second.c_str();
@@ -256,6 +272,7 @@ private:
     std::string rom_path_, save_dir_, system_dir_;
     fs::path srm_path_;
     bool loaded_ = false;
+    bool prefer_hle_ = false;
     double fps_ = 60.0988;
     int rate_ = 48000;
     uint16_t buttons_ = 0;
@@ -268,6 +285,15 @@ private:
 };
 
 }  // namespace
+
+std::unique_ptr<ClassicCore> make_snes_vault_core(const std::vector<uint8_t>& rom, const std::string& key,
+                                                  const fs::path& save_dir, std::string* error) {
+    auto core = std::make_unique<SnesCore>();
+    // Vault games may use add-on chips whose firmware isn't supplied (Super Mario Kart's
+    // DSP-1): bsnes' built-in versions of those chips play them correctly.
+    if (!core->init_rom(rom, key, save_dir, true, error)) return nullptr;
+    return core;
+}
 
 std::unique_ptr<ClassicCore> make_snes_core(const RomSet& roms, GameId game, const fs::path& save_dir,
                                             std::string* error) {

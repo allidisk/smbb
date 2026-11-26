@@ -19,3 +19,6 @@ disksys.rom
 
 # Lossless music originals (the Ogg Vorbis conversions next to them are committed)
 *.flac
+
+# Extras supplied by the user (game manuals from vimm.net): not for the repo
+/EXTRAS/

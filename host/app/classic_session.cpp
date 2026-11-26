@@ -15,7 +15,17 @@ bool ClassicSession::start(SDL_Renderer* renderer, const RomSet& roms, GameId ga
     stop();
     auto core = make_classic_core(roms, game, save_dir, recompiled, error);
     if (!core) return false;
+    const KnownRom* info = find_known_by_id(game);
+    if (!start_core(renderer, std::move(core), info ? info->key : "game", movie_dir)) return false;
+    game_ = game;
+    recompiled_ = recompiled;
+    return true;
+}
 
+bool ClassicSession::start_core(SDL_Renderer* renderer, std::unique_ptr<ClassicCore> core, const std::string& key,
+                                const fs::path& movie_dir) {
+    stop();
+    if (!core) return false;
     SDL_AudioSpec spec{SDL_AUDIO_F32, core->audio_channels(), core->audio_rate()};
     stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
     if (stream_) SDL_ResumeAudioStreamDevice(stream_);
@@ -24,14 +34,13 @@ bool ClassicSession::start(SDL_Renderer* renderer, const RomSet& roms, GameId ga
     core->power();
     core_ = std::move(core);
     renderer_ = renderer;
-    game_ = game;
+    game_ = GameId::Count;  // (not one of the collection's five games)
+    recompiled_ = false;
     acc_ = 0;
     paused_ = false;
     vsync_count_ = 0;
-    recompiled_ = recompiled;
-    const KnownRom* info = find_known_by_id(game);
     movie_ = Movie{};
-    movie_.game_key = info ? info->key : "game";
+    movie_.game_key = key;
     movie_dir_ = movie_dir;
     reset_pending_ = false;
     return true;
@@ -165,7 +174,8 @@ void ClassicSession::draw(SDL_Renderer* r, int ww, int wh) {
     if (!tex_ || !core_) return;
     const ClassicCore::Crop c = core_->visible();
     SDL_FRect src{float(c.x), float(c.y), float(c.w), float(c.h)};
-    SDL_FRect dst = view::fit_rect(ww, wh, 4, 3);
+    // Each system's real screen shape: 4:3 (NES/SNES), 10:9 (Game Boy), 3:2 (GBA).
+    SDL_FRect dst = view::fit_rect(ww, wh, int(core_->display_aspect() * 10000), 10000);
     SDL_RenderTexture(r, tex_, &src, &dst);
 }
 

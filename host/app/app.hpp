@@ -7,6 +7,8 @@
 
 #include "app/audio.hpp"
 #include "app/classic_session.hpp"
+#include "app/manual_viewer.hpp"
+#include "classic/vault.hpp"
 #include "app/input.hpp"
 #include "app/logo.hpp"
 #include "app/text.hpp"
@@ -25,7 +27,7 @@ struct AppOptions {
     int window_w = 1280, window_h = 720;
 };
 
-enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing };
+enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing, Extras, Vault, Manuals, ManualView };
 enum class Mode { Story, Classic, Remix, Freeplay };
 
 class App {
@@ -55,6 +57,15 @@ private:
     void draw_mode_info();
     void draw_footer_status();
     void draw_classic_select();
+    void draw_extras();
+    void draw_vault();
+    void draw_manuals();
+    void draw_manual_overlay();
+    void rescan_extras();
+    void start_vault(int index);
+    void open_manual(int index, Screen back_to);
+    void draw_list(const std::vector<std::string>& rows, const std::vector<std::string>& tags,
+                   const std::vector<bool>& dim, int selected, float top, int visible_rows);
     void draw_pause();
     void draw_toast();
     bool do_save_state();
@@ -77,6 +88,11 @@ private:
     RomSet roms_;
 
     ClassicSession classic_;
+    Extras extras_;
+    ManualViewer manual_viewer_;
+    int extras_index_ = 0, vault_index_ = 0, manual_index_ = 0;
+    Screen manual_back_ = Screen::Manuals;  // where Back from the manual viewer goes
+    Screen return_screen_ = Screen::ClassicSelect;  // where Quit (pause menu) and Back (manual) go
     std::filesystem::path save_dir_;
     std::filesystem::path movie_dir_;
     double display_hz_ = 60.0;

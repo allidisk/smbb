@@ -43,12 +43,16 @@ public:
         module_ = module;
         nes::CartInfo cart;
         if (!make_nes_cart(roms, game, cart, error)) return false;
-        if (!nes_.load(std::move(cart), error)) return false;
-
         const KnownRom* info = find_known_by_id(game);
+        return init_cart(std::move(cart), info ? info->key : "game", save_dir, error);
+    }
+
+    // Any cartridge (Vault games): `save_key` names its battery save file.
+    bool init_cart(nes::CartInfo cart, const std::string& save_key, const fs::path& save_dir, std::string* error) {
+        if (!nes_.load(std::move(cart), error)) return false;
         std::error_code ec;
         fs::create_directories(save_dir, ec);
-        save_path_ = save_dir / (std::string(info ? info->key : "game") + ".sav");
+        save_path_ = save_dir / (save_key + ".sav");
         std::ifstream f(save_path_, std::ios::binary);
         if (f) {
             std::vector<uint8_t> save((std::istreambuf_iterator<char>(f)), {});
@@ -76,6 +80,7 @@ public:
         if (++frames_ % 60 == 0 && nes_.mapper()->save_dirty()) flush_save();
     }
     void set_buttons(uint16_t b) override { nes_.set_buttons(0, uint8_t(b)); }
+    InputLayout input_layout() const override { return InputLayout::NES; }
 
     Video video() override {
         nes_.frame_rgba(rgba_.data());
@@ -129,6 +134,15 @@ private:
 };
 
 }  // namespace
+
+std::unique_ptr<ClassicCore> make_nes_vault_core(const std::vector<uint8_t>& ines, const std::string& key,
+                                                 const fs::path& save_dir, std::string* error) {
+    nes::CartInfo cart;
+    if (!nes::parse_ines(ines, cart, error)) return nullptr;
+    auto core = std::make_unique<NesCore>();
+    if (!core->init_cart(std::move(cart), key, save_dir, error)) return nullptr;
+    return core;
+}
 
 bool has_recompilation(GameId game) { return recompilation_for(game) != nullptr; }
 const rt::Module* recompiled_module(GameId game) { return recompilation_for(game); }

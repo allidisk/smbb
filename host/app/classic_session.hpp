@@ -26,6 +26,11 @@ public:
     bool active() const { return core_ != nullptr; }
     GameId game() const { return game_; }
     bool recompiled() const { return recompiled_; }
+    bool uses_nes_layout() const { return core_ && core_->input_layout() == ClassicCore::InputLayout::NES; }
+
+    // Vault games: play an already-built core (key names its recorded movies).
+    bool start_core(SDL_Renderer* renderer, std::unique_ptr<ClassicCore> core, const std::string& key,
+                    const std::filesystem::path& movie_dir);
 
     // Advance by real time. On displays at a whole multiple of the console's rate
     // (60/120/180/240 Hz) one frame is locked to every k refreshes; otherwise frames

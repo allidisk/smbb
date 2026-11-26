@@ -5,7 +5,7 @@
 
 namespace smbg {
 
-enum class MenuAction { Up, Down, Left, Right, Confirm, Back, Pause };
+enum class MenuAction { Up, Down, Left, Right, Confirm, Back, Pause, Alt };  // Alt: M key / North button
 
 // Turns keyboard and gamepad events into menu actions. Gamepads hot-plug.
 // Gameplay input is polled separately (poll_nes_buttons) so held buttons work.

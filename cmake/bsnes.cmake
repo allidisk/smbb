@@ -42,7 +42,7 @@ set(_bsnes_c
 add_library(smbg_bsnes STATIC ${_bsnes_cpp} ${_bsnes_c})
 set_target_properties(smbg_bsnes PROPERTIES CXX_STANDARD 17 C_STANDARD 11)
 target_include_directories(smbg_bsnes PRIVATE ${_b} ${bsnes_core_SOURCE_DIR})
-target_include_directories(smbg_bsnes INTERFACE ${_b}/target-libretro)  # libretro.h
+target_include_directories(smbg_bsnes INTERFACE ${_b}/target-libretro ${_b}/gb/Core)  # libretro.h, SameBoy
 target_compile_definitions(smbg_bsnes PRIVATE
   BUILD_PERFORMANCE GB_INTERNAL GB_DISABLE_DEBUGGER GB_DISABLE_CHEATS _GNU_SOURCE
   GB_VERSION="1.0.2" NDEBUG)

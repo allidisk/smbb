@@ -102,17 +102,25 @@ target_include_directories(smbg_nes PUBLIC ${CMAKE_SOURCE_DIR})
 smbg_target_defaults(smbg_nes)
 target_compile_options(smbg_nes PRIVATE -O2)
 
+# PDFium (manual viewer)
+include(${CMAKE_SOURCE_DIR}/cmake/pdfium.cmake)
+
 # bsnes (Super Mario World)
 include(${CMAKE_SOURCE_DIR}/cmake/bsnes.cmake)
+include(${CMAKE_SOURCE_DIR}/cmake/mgba.cmake)
 
 # smbg_classic: glue between verified ROMs and the emulator cores
 add_library(smbg_classic STATIC
   host/classic/nes_carts.cpp
   host/classic/nes_core.cpp
   host/classic/snes_core.cpp
-  host/classic/movie.cpp)
+  host/classic/movie.cpp
+  host/classic/vault.cpp
+  host/classic/gb_core.cpp
+  host/classic/gba_core.cpp)
 target_include_directories(smbg_classic PUBLIC host)
-target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
+target_link_libraries(smbg_classic PRIVATE miniz)
+target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_mgba smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
 smbg_target_defaults(smbg_classic)
 
 # ---------------------------------------------------------------------------
@@ -162,9 +170,13 @@ add_executable(SuperMarioBeginnings WIN32
   host/app/view.cpp
   host/app/logo.cpp
   host/app/classic_session.cpp
+  host/app/manual_viewer.cpp
   ${SMBG_EMBEDDED_SOURCES})
 target_include_directories(SuperMarioBeginnings PRIVATE host ${stb_SOURCE_DIR})
 target_link_libraries(SuperMarioBeginnings PRIVATE smbg_classic SDL3::SDL3-static)
+add_custom_command(TARGET SuperMarioBeginnings POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SMBG_PDFIUM_DLL} $<TARGET_FILE_DIR:SuperMarioBeginnings>
+  COMMENT "Copying pdfium.dll next to the exe")
 smbg_target_defaults(SuperMarioBeginnings)
 
 # ---------------------------------------------------------------------------

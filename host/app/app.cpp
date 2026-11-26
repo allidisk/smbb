@@ -78,6 +78,7 @@ constexpr MenuItem kMainItems[] = {
     {"CLASSIC MODE", "The original games, emulated exactly. Glitches and all."},
     {"REMIX MODE", "Crossover power-ups, missions and remixed levels."},
     {"FREEPLAY", "Play any level you have reached, from any game."},
+    {"EXTRAS", "The Vault of more Mario games, and the original instruction manuals."},
     {"ROM CHECK", "See which game files were found, and what is missing."},
     {"QUIT", "Close the collection."},
 };
@@ -230,8 +231,10 @@ int App::run(const AppOptions& opts) {
         if (screen_ == Screen::Playing && !paused_) {
             // While the combo is held, don't also send Select+Start to the game.
             const uint16_t buttons = combo ? 0
-                                   : (classic_.game() == GameId::SMW ? input_.poll_snes_buttons()
-                                                                     : input_.poll_nes_buttons());
+                                   : (classic_.uses_nes_layout() ? input_.poll_nes_buttons()
+                                                                 : input_.poll_snes_buttons());
+
+
             classic_.update(dt, display_hz_, buttons);
         }
 
@@ -301,6 +304,7 @@ bool App::init(const AppOptions& opts) {
     save_dir_ = exe_dir / "saves";    // portable: saves live next to the exe
     movie_dir_ = exe_dir / "movies";  // input recordings of every Classic session
     rescan_roms();
+    rescan_extras();
 
     splash_start_ms_ = SDL_GetTicks();
     if (opts.start_screen == "splash") screen_ = Screen::Splash;
@@ -310,6 +314,11 @@ bool App::init(const AppOptions& opts) {
         splash_frozen_ = true;
     }
     else if (opts.start_screen == "romcheck") screen_ = Screen::RomCheck;
+    else if (opts.start_screen == "extras") screen_ = Screen::Extras;
+    else if (opts.start_screen == "vault") screen_ = Screen::Vault;
+    else if (opts.start_screen == "manuals") screen_ = Screen::Manuals;
+    else if (opts.start_screen.rfind("manual:", 0) == 0) open_manual(std::atoi(opts.start_screen.c_str() + 7), Screen::Manuals);
+    else if (opts.start_screen.rfind("vault:", 0) == 0) start_vault(std::atoi(opts.start_screen.c_str() + 6));
     else if (opts.start_screen == "story") { screen_ = Screen::ModeInfo; mode_ = Mode::Story; }
     else if (opts.start_screen == "classic") { screen_ = Screen::ClassicSelect; }
     else if (opts.start_screen.rfind("play:", 0) == 0) {
@@ -374,13 +383,55 @@ void App::start_classic(GameId game, bool recompiled) {
     message_.clear();
     paused_ = false;
     pause_index_ = 0;
+    return_screen_ = Screen::ClassicSelect;
     screen_ = Screen::Playing;
 }
 
 void App::stop_classic() {
     classic_.stop();
     paused_ = false;
-    screen_ = Screen::ClassicSelect;
+    screen_ = return_screen_;
+}
+
+void App::rescan_extras() {
+    std::vector<fs::path> roots;
+    for (const auto& d : rom_dirs_)
+        if (d.filename() != "ROMs") roots.push_back(d);  // the search roots (not their ROMs/ subfolders)
+    extras_ = scan_extras(roots);
+    SDL_Log("Extras: %zu Vault games, %zu manuals, BIOS: GB %s, GBC %s, GBA %s", extras_.vault.size(),
+            extras_.manuals.size(), extras_.bios.gb.empty() ? "no" : "yes", extras_.bios.gbc.empty() ? "no" : "yes",
+            extras_.bios.gba.empty() ? "no" : "yes");
+}
+
+void App::start_vault(int index) {
+    const VaultGame& g = extras_.vault[size_t(index)];
+    std::string err;
+    auto core = make_vault_core(g, extras_.bios, save_dir_, &err);
+    if (!core || !classic_.start_core(renderer_, std::move(core), "vault-" + g.key, movie_dir_)) {
+        message_ = "Can't start " + g.title + ": " + err;
+        audio_.ui_back();
+        return;
+    }
+    message_.clear();
+    audio_.ui_confirm();
+    return_screen_ = Screen::Vault;
+    paused_ = false;
+    pause_index_ = 0;
+    screen_ = Screen::Playing;
+}
+
+void App::open_manual(int index, Screen back_to) {
+    if (index < 0 || size_t(index) >= extras_.manuals.size()) return;
+    std::string err;
+    if (!manual_viewer_.open(renderer_, extras_.manuals[size_t(index)].path, &err)) {
+        message_ = "Can't open the manual: " + err;
+        audio_.ui_back();
+        return;
+    }
+    message_.clear();
+    audio_.ui_confirm();
+    manual_back_ = back_to;
+    screen_ = Screen::ManualView;
 }
 
 // ---------------------------------------------------------------------------
@@ -415,6 +466,9 @@ void App::on_action(MenuAction a) {
                     mode_ = Mode(menu_index_);
                     screen_ = Screen::ModeInfo;
                 } else if (menu_index_ == 4) {
+                    screen_ = Screen::Extras;
+                    message_.clear();
+                } else if (menu_index_ == 5) {
                     screen_ = Screen::RomCheck;
                 } else {
                     running_ = false;
@@ -444,12 +498,77 @@ void App::on_action(MenuAction a) {
                     audio_.ui_confirm();
                     start_classic(e.id, e.recompiled);
                 }
+            } else if (a == MenuAction::Alt) {
+                const int m = manual_for_game(extras_, entries[size_t(classic_index_)].id);
+                if (m >= 0) open_manual(m, Screen::ClassicSelect);
             } else if (a == MenuAction::Back) {
                 audio_.ui_back();
                 screen_ = Screen::MainMenu;
             }
             break;
         }
+
+        case Screen::Extras:
+            if (a == MenuAction::Up || a == MenuAction::Down) {
+                extras_index_ = 1 - extras_index_;
+                audio_.ui_move();
+            } else if (a == MenuAction::Confirm) {
+                audio_.ui_confirm();
+                message_.clear();
+                screen_ = extras_index_ == 0 ? Screen::Vault : Screen::Manuals;
+            } else if (a == MenuAction::Back) {
+                audio_.ui_back();
+                screen_ = Screen::MainMenu;
+            }
+            break;
+
+        case Screen::Vault: {
+            const int n = int(extras_.vault.size());
+            if ((a == MenuAction::Up || a == MenuAction::Down) && n > 0) {
+                vault_index_ = (vault_index_ + (a == MenuAction::Up ? -1 : 1) + n) % n;
+                message_.clear();
+                audio_.ui_move();
+            } else if (a == MenuAction::Confirm && n > 0) {
+                start_vault(vault_index_);
+            } else if (a == MenuAction::Alt && n > 0) {
+                open_manual(extras_.vault[size_t(vault_index_)].manual, Screen::Vault);
+            } else if (a == MenuAction::Back) {
+                audio_.ui_back();
+                screen_ = Screen::Extras;
+            }
+            break;
+        }
+
+        case Screen::Manuals: {
+            const int n = int(extras_.manuals.size());
+            if ((a == MenuAction::Up || a == MenuAction::Down) && n > 0) {
+                manual_index_ = (manual_index_ + (a == MenuAction::Up ? -1 : 1) + n) % n;
+                audio_.ui_move();
+            } else if (a == MenuAction::Confirm && n > 0) {
+                open_manual(manual_index_, Screen::Manuals);
+            } else if (a == MenuAction::Back) {
+                audio_.ui_back();
+                screen_ = Screen::Extras;
+            }
+            break;
+        }
+
+        case Screen::ManualView:
+            if (a == MenuAction::Right) manual_viewer_.next_page();
+            else if (a == MenuAction::Left) manual_viewer_.prev_page();
+            else if (a == MenuAction::Down) { if (manual_viewer_.zoomed()) manual_viewer_.scroll(0.2f); else manual_viewer_.next_page(); }
+            else if (a == MenuAction::Up) { if (manual_viewer_.zoomed()) manual_viewer_.scroll(-0.2f); else manual_viewer_.prev_page(); }
+            else if (a == MenuAction::Confirm) manual_viewer_.toggle_zoom();
+            else if (a == MenuAction::Alt) {
+                // Open in the system's PDF reader instead.
+                const std::string url = "file:///" + fs::absolute(manual_viewer_.path()).generic_string();
+                SDL_OpenURL(url.c_str());
+            } else if (a == MenuAction::Back) {
+                audio_.ui_back();
+                manual_viewer_.close();
+                screen_ = manual_back_;
+            }
+            break;
 
         case Screen::Playing:
             if (!paused_) {
@@ -529,6 +648,10 @@ void App::render() {
         case Screen::RomCheck: draw_rom_check(); break;
         case Screen::ModeInfo: draw_mode_info(); break;
         case Screen::ClassicSelect: draw_classic_select(); break;
+        case Screen::Extras: draw_extras(); break;
+        case Screen::Vault: draw_vault(); break;
+        case Screen::Manuals: draw_manuals(); break;
+        case Screen::ManualView: draw_manual_overlay(); break;
         case Screen::Playing: if (paused_) draw_pause(); break;
     }
     if (screen_ == Screen::Playing) draw_toast();
@@ -541,7 +664,11 @@ void App::render() {
     SDL_GetCurrentRenderOutputSize(renderer_, &ww, &wh);
     const SDL_FRect dst = view::fit_rect(ww, wh, view_w_, view::kHeight);
     if (playing) classic_.draw(renderer_, ww, wh);
-    else if (screen_ != Screen::Splash) draw_background(dst);
+    else if (screen_ == Screen::ManualView) {
+        // Leave room for the title bar and the controls bar (each ~18/240 of the view).
+        const float bar = dst.h * 18.0f / 240.0f;
+        manual_viewer_.draw(renderer_, SDL_FRect{dst.x, dst.y + bar, dst.w, dst.h - 2 * bar});
+    } else if (screen_ != Screen::Splash) draw_background(dst);
     if (!playing || paused_ || toast_visible()) {
         // Drawing translucent shapes onto a cleared (transparent) canvas leaves its colors
         // already multiplied by alpha, so composite it as premultiplied: exact colors.
@@ -643,6 +770,138 @@ void App::draw_toast() {
     fill_rect(renderer_, x, y, w, h, Color{12, 12, 34, 225});
     fill_rect(renderer_, x, y + h - 2, w, 2, kGold);
     font_.draw(renderer_, x + 8, y + 4, toast_, kWhite);
+}
+
+void App::draw_list(const std::vector<std::string>& rows, const std::vector<std::string>& tags,
+                    const std::vector<bool>& dim, int selected, float top, int visible_rows) {
+    const float cx = view_w_ * 0.5f, panel_w = float(view_w_ - 20), step = 14;
+    const int n = int(rows.size());
+    int first = 0;
+    if (n > visible_rows) first = std::clamp(selected - visible_rows / 2, 0, n - visible_rows);
+    const int shown = std::min(n, visible_rows);
+    fill_rect(renderer_, cx - panel_w / 2, top - 5, panel_w, step * float(shown) + 6, Color{8, 8, 24, 170});
+    for (int k = 0; k < shown; ++k) {
+        const int i = first + k;
+        const float y = top + float(k) * step;
+        const bool sel = i == selected;
+        if (sel) fill_rect(renderer_, cx - panel_w / 2, y - 4, panel_w, step, Color{60, 64, 120, 200});
+        const float x = cx - panel_w / 2 + 20;
+        std::string label = rows[size_t(i)];
+        // Fit the title in the space left of its tag.
+        const size_t room = size_t(std::max(4.0f, (panel_w - 36 - float(Font::width(tags[size_t(i)]))) / Font::kCell));
+        if (label.size() > room) label = label.substr(0, room - 1) + ".";
+        font_.draw(renderer_, x, y, label, dim[size_t(i)] ? kDim : (sel ? kWhite : kGrey));
+        const std::string& tag = tags[size_t(i)];
+        if (!tag.empty()) font_.draw(renderer_, cx + panel_w / 2 - 8 - Font::width(tag), y, tag, sel ? kGold : kDim);
+        if (sel && cursor_visible()) font_.draw(renderer_, x - 14, y, ">", kGold);
+    }
+    if (first > 0) font_.draw_centered(renderer_, cx, top - 14, "^", kDim);
+    if (first + shown < n) font_.draw_centered(renderer_, cx, top + step * float(shown) + 2, "v", kDim);
+}
+
+void App::draw_extras() {
+    const float cx = view_w_ * 0.5f;
+    logo_.draw_centered(cx, 8, "EXTRAS", 24, LogoStyle::Gold);
+    static constexpr const char* kItems[2] = {"VAULT", "MANUALS"};
+    char vault_info[64], manual_info[64];
+    SDL_snprintf(vault_info, sizeof(vault_info), "%zu more Mario games, emulated as they are.", extras_.vault.size());
+    SDL_snprintf(manual_info, sizeof(manual_info), "%zu original instruction manuals.", extras_.manuals.size());
+    const char* kInfo[2] = {vault_info, manual_info};
+    const float panel_w = 200, top = 70, step = 22;
+    fill_rect(renderer_, cx - panel_w / 2, top - 8, panel_w, step * 2 + 6, Color{8, 8, 24, 170});
+    for (int i = 0; i < 2; ++i) {
+        const bool sel = i == extras_index_;
+        const float y = top + i * step;
+        font_.draw_centered(renderer_, cx, y, kItems[i], sel ? kWhite : kGrey, 1);
+        if (sel && cursor_visible()) font_.draw(renderer_, cx - 60, y, ">", kGold);
+    }
+    const size_t max_chars = size_t((view_w_ - 24) / Font::kCell);
+    float y = 140;
+    for (auto& line : Font::wrap(kInfo[extras_index_], max_chars)) {
+        font_.draw_centered(renderer_, cx, y, line, kGrey);
+        y += 11;
+    }
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
+    font_.draw(renderer_, 8, fy, "CONFIRM: OPEN", kGrey);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK: MENU")), fy, "BACK: MENU", kGrey);
+}
+
+void App::draw_vault() {
+    const float cx = view_w_ * 0.5f;
+    logo_.draw_centered(cx, 6, "VAULT", 24, LogoStyle::Gold);
+    if (extras_.vault.empty()) {
+        font_.draw_centered(renderer_, cx, 90, "No games found.", kGrey);
+        font_.draw_centered(renderer_, cx, 104, "Put them in ROMs\\Bonus and come back.", kDim);
+    } else {
+        std::vector<std::string> rows, tags;
+        std::vector<bool> dim;
+        for (const auto& g : extras_.vault) {
+            rows.push_back(g.title);
+            tags.push_back(g.problem.empty() ? system_name(g.system) : "--");
+            dim.push_back(!g.problem.empty());
+        }
+        draw_list(rows, tags, dim, vault_index_, 44, 10);
+        const VaultGame& g = extras_.vault[size_t(vault_index_)];
+        const size_t max_chars = size_t((view_w_ - 24) / Font::kCell);
+        float y = 192;
+        std::string info = !message_.empty() ? message_
+                         : !g.problem.empty() ? "Can't play: " + g.problem
+                         : g.file_name;
+        for (auto& line : Font::wrap(info, max_chars)) {
+            if (y > 206) break;
+            font_.draw_centered(renderer_, cx, y, line, !message_.empty() || !g.problem.empty() ? kRed : kDim);
+            y += 10;
+        }
+    }
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
+    font_.draw(renderer_, 8, fy, "CONFIRM: PLAY", kGrey);
+    const bool has_manual = !extras_.vault.empty() && extras_.vault[size_t(vault_index_)].manual >= 0;
+    if (has_manual) font_.draw_centered(renderer_, cx, fy, "M/Y: MANUAL", kGold);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK")), fy, "BACK", kGrey);
+}
+
+void App::draw_manuals() {
+    const float cx = view_w_ * 0.5f;
+    logo_.draw_centered(cx, 6, "MANUALS", 24, LogoStyle::Gold);
+    if (extras_.manuals.empty()) {
+        font_.draw_centered(renderer_, cx, 90, "No manuals found.", kGrey);
+        font_.draw_centered(renderer_, cx, 104, "Put the PDFs in EXTRAS\\Manuals.", kDim);
+    } else {
+        std::vector<std::string> rows, tags;
+        std::vector<bool> dim;
+        for (const auto& m : extras_.manuals) {
+            rows.push_back(m.title);
+            char size[16];
+            SDL_snprintf(size, sizeof(size), "%.1fMB", double(m.size) / (1024.0 * 1024.0));
+            tags.push_back(size);
+            dim.push_back(false);
+        }
+        draw_list(rows, tags, dim, manual_index_, 44, 10);
+        if (!message_.empty()) font_.draw_centered(renderer_, cx, 192, message_, kRed);
+    }
+    // Credit, as asked: the scans come from Vimm's Lair.
+    font_.draw_centered(renderer_, cx, 204, "Manual scans: Vimm's Lair (vimm.net)", kGold);
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
+    font_.draw(renderer_, 8, fy, "CONFIRM: READ", kGrey);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width("BACK")), fy, "BACK", kGrey);
+}
+
+void App::draw_manual_overlay() {
+    // Title bar and controls bar around the page (drawn at full resolution underneath).
+    fill_rect(renderer_, 0, 0, float(view_w_), 18, Color{12, 12, 30, 235});
+    std::string title = manual_viewer_.path().stem().string();
+    if (title.size() > 30) title = title.substr(0, 29) + ".";
+    font_.draw(renderer_, 8, 5, title, kWhite);
+    char page[32];
+    SDL_snprintf(page, sizeof(page), "%d / %d", manual_viewer_.page() + 1, manual_viewer_.page_count());
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width(page)), 5, page, kGold);
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 235});
+    font_.draw(renderer_, 8, fy, manual_viewer_.zoomed() ? "<> PAGE  ^v SCROLL" : "<> PAGE  A: ZOOM", kGrey);
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width("vimm.net")), fy, "vimm.net", kDim);
 }
 
 void App::draw_pause() {
@@ -761,7 +1020,7 @@ void App::draw_main_menu() {
     logo_.draw_centered(cx, 34, "BEGINNINGS", 30, LogoStyle::Gold);
     font_.draw_centered(renderer_, cx, 70, "THE 2D COLLECTION", kGrey);
 
-    const float panel_w = 200, top = 90, step = 14;
+    const float panel_w = 200, top = 86, step = 13;  // 7 items
     fill_rect(renderer_, cx - panel_w / 2, top - 6, panel_w, step * kMainCount + 8, Color{8, 8, 24, 170});
     for (int i = 0; i < kMainCount; ++i) {
         const bool sel = (i == menu_index_);

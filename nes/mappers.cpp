@@ -119,6 +119,7 @@ public:
     void chr_write(uint16_t addr, uint8_t v) override {
         if (chr_ram_) info_.chr[chr_index(addr)] = v;
     }
+    uint64_t chr_key() const override { return uint64_t(control_ & 0x10) << 16 | uint64_t(chr0_) << 8 | chr1_; }
     int32_t prg_offset(uint16_t addr) const override { return addr >= 0x8000 ? int32_t(prg_index(addr)) : -1; }
 
 private:
@@ -196,6 +197,11 @@ public:
         }
     }
     uint8_t chr_read(uint16_t addr) override { return chr_at(chr_bank(addr), addr); }
+    uint64_t chr_key() const override {
+        uint64_t k = select_ & 0x80;
+        for (int i = 0; i < 6; ++i) k = k << 8 | regs_[i];
+        return k;
+    }
     void chr_write(uint16_t addr, uint8_t v) override {
         if (chr_ram_) chr_at(chr_bank(addr), addr) = v;
     }

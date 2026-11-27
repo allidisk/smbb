@@ -27,6 +27,8 @@ struct AppOptions {
     // play:smb1 | play:smb2j | play:smb2u | play:smb3 | play:smw | play:smb1-recomp
     std::string start_screen = "splash";
     int window_w = 1280, window_h = 720;
+    bool fullscreen = false;  // start in fullscreen
+    std::string movie_path;  // testing: play this recording's input instead of the controller
 };
 
 enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing, Extras, Vault, Manuals, ManualView, Jukebox, JukeboxTracks };

@@ -108,6 +108,29 @@ uint8_t Ppu::read_reg(uint16_t addr) {
 
 void Ppu::write_reg(uint16_t addr, uint8_t v) {
     io_latch_ = v;
+    // Frame capture: a write that changes the picture while a line is being drawn makes that
+    // line raw (status-bar splits, mid-frame VRAM writes). Writes that only matter from the
+    // next line on (nametable select, sprite settings, NMI enable: SMB1 rewrites $2000 at the
+    // end of its frame logic, on whatever line that is) are captured with that line.
+    if (capture && scanline_ < 240 && dot_ >= 1 && dot_ <= 256) {
+        bool changes = false;
+        switch (addr & 7) {
+            case 0: changes = ((v ^ ctrl_) & 0x10) != 0; break;          // background pattern table
+            case 1: changes = v != mask_; break;                          // rendering, clipping, color
+            case 5: changes = !w_ && (v & 7) != fine_x_; break;           // fine X applies at once
+            case 6: changes = w_; break;                                  // second write: v = t now
+            case 7: changes = true; break;                                // VRAM write mid-frame
+            default: break;
+        }
+        if (changes) capturing_.lines[size_t(scanline_)].raw = true;
+    }
+    // During the next line's tile prefetch (dots 321-340, after its setup was captured at
+    // dot 320): a change to what those first tiles are fetched from makes the next line raw
+    // (SMB3's status-bar IRQ writes here).
+    if (capture && (scanline_ < 239 || scanline_ == 261) && dot_ >= 321) {
+        const bool changes = ((addr & 7) == 0 && ((v ^ ctrl_) & 0x10)) || ((addr & 7) == 6 && w_) || (addr & 7) == 7;
+        if (changes) capturing_.lines[size_t(scanline_ == 261 ? 0 : scanline_ + 1)].raw = true;
+    }
     switch (addr & 7) {
         case 0:
             ctrl_ = v;
@@ -335,6 +358,33 @@ void Ppu::render_pixel() {
     frame_[size_t(y * kWidth + x)] = uint16_t(color | ((mask_ & 0xE0) << 1));
 }
 
+// Frame capture: at dot 320 of the line before `next_line` (pre-render line for line 0),
+// v holds where that line's first tile will be fetched from.
+void Ppu::capture_line_setup(int next_line) {
+    FrameCapture& c = capturing_;
+    if (next_line == 0) {
+        // A new frame: OAM, palette and nametables as they'll be drawn, and fresh CHR.
+        c.chr.clear();
+        capture_key_ = ~0ull;
+        c.oam = oam_;
+        c.palette = palette_;
+        for (unsigned a = 0; a < 0x1000; ++a) c.nt[a] = mapper_->ppu_peek_nt(uint16_t(0x2000 + a));
+        for (auto& l : c.lines) l = FrameCapture::Line{};
+    }
+    const uint64_t key = mapper_->chr_key();
+    if (key != capture_key_ || c.chr.empty()) {
+        capture_key_ = key;
+        c.chr.emplace_back();
+        auto& t = c.chr.back();
+        for (unsigned a = 0; a < 0x2000; ++a) t[a] = mapper_->chr_peek(uint16_t(a));
+    }
+    FrameCapture::Line& l = c.lines[size_t(next_line)];
+    l.v = v_;
+    l.ctrl = ctrl_;
+    l.mask = mask_;
+    l.chr = uint8_t(c.chr.size() - 1);
+}
+
 void Ppu::step() {
     ++total_dots_;
     const bool rendering_delayed = rendering_prev_;  // $2001 changes reach this logic a dot late
@@ -386,7 +436,25 @@ void Ppu::step() {
             }
             if (dot_ == 337 || dot_ == 339) bus_read(uint16_t(0x2000 | (v_ & 0x0FFF)));
             if (pre && dot_ >= 280 && dot_ <= 304) copy_y();
+            if (capture && visible && dot_ == 1) {
+                // Rendering came on after the previous line's tile prefetch: the first tiles come
+                // from stale shift registers, which the capture can't describe.
+                if (!capture_prefetched_) capturing_.lines[size_t(scanline_)].raw = true;
+                // CHR banks switched during the prefetch (after the dot-320 snapshot).
+                if (mapper_->chr_key() != capture_key_) capturing_.lines[size_t(scanline_)].raw = true;
+                capturing_.lines[size_t(scanline_)].fine_x = fine_x_;
+                capturing_.lines[size_t(scanline_)].mask = mask_;
+                capturing_.lines[size_t(scanline_)].palette = palette_;
+            }
         } else if (visible && dot_ >= 1 && dot_ <= 256) {
+            if (capture && dot_ == 1) {  // rendering off on this line
+                auto& cl = capturing_.lines[size_t(scanline_)];
+                cl.mask = mask_;
+                cl.raw = true;
+                cl.palette = palette_;
+                const uint16_t pa = v_ & 0x3FFF;
+                cl.off_color = pa >= 0x3F00 ? palette_read(pa) : palette_read(0x3F00);
+            }
             // Rendering off: the backdrop (or the palette entry v points at) is shown.
             const uint16_t a = v_ & 0x3FFF;
             const uint8_t c = a >= 0x3F00 ? palette_read(a) : palette_read(0x3F00);
@@ -395,11 +463,33 @@ void Ppu::step() {
         }
     }
 
+    // (Whether or not rendering is on, so every frame and line is captured.)
+    if (capture && (visible || pre) && dot_ == 320 && (pre || scanline_ < 239)) capture_line_setup(pre ? 0 : scanline_ + 1);
+    // Both prefetched tiles need rendering on for the whole prefetch (dots 321-336): rendering
+    // switched on mid-prefetch leaves the second tile half-fetched.
+    if (capture && (visible || pre) && dot_ == 321) capture_prefetched_ = rendering();
+    if (capture && (visible || pre) && dot_ == 336) capture_prefetched_ = capture_prefetched_ && rendering();
+    // CHR banks switched while the line was being drawn (after its setup at dot 320 of the
+    // line before): its pixels mix two bank layouts, so keep the PPU's own.
+    if (capture && visible && dot_ == 256 && mapper_->chr_key() != capture_key_) capturing_.lines[size_t(scanline_)].raw = true;
+
     if (scanline_ == 241 && dot_ == 1) {
         if (!suppress_vbl_) status_ |= 0x80;
         suppress_vbl_ = false;
         frame_ready_ = true;
         ++frame_count_;
+        if (capture) {
+            capturing_.frame = frame_count_;
+            capturing_.raw_pixels.clear();
+            for (int y = 0; y < 240; ++y) {
+                auto& cl = capturing_.lines[size_t(y)];
+                if (!cl.raw) continue;
+                cl.raw_index = uint16_t(capturing_.raw_pixels.size());
+                capturing_.raw_pixels.emplace_back();
+                std::copy(frame_.begin() + y * kWidth, frame_.begin() + (y + 1) * kWidth, capturing_.raw_pixels.back().begin());
+            }
+            *capture = capturing_;
+        }
     }
     if (pre && dot_ == 1) status_ &= ~0xE0;
 

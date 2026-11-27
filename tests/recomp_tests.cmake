@@ -41,3 +41,24 @@ foreach(game smb1 smb2u smb3 smw themes)
   add_test(NAME jukebox_${game} COMMAND smbg-tool jukebox ${game} --check WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   set_tests_properties(jukebox_${game} PROPERTIES LABELS jukebox SKIP_RETURN_CODE 77)
 endforeach()
+
+# Save states in the recompiled NES games (M6): the parked native call stack is part of the
+# state; save -> play -> load -> replay must reproduce the pictures exactly.
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME savestate_${game}_recompiled COMMAND smbg-tool state-test ${game} --recompiled)
+  set_tests_properties(savestate_${game}_recompiled PROPERTIES LABELS savestate SKIP_RETURN_CODE 77)
+endforeach()
+
+# Enhanced renderer (M6): the reference compositor rebuilds every captured frame exactly as
+# the PPU drew it, in each NES game's bot run.
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME compose_${game} COMMAND smbg-tool compose-test ${game} --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov --pair-check)
+  set_tests_properties(compose_${game} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+endforeach()
+
+# Run-ahead (M6): each frame run ahead in the recompiled game must match the real frame that
+# follows whenever the input doesn't change (the temp state restores everything).
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME runahead_${game} COMMAND smbg-tool runahead-test ${game} --recompiled --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
+  set_tests_properties(runahead_${game} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+endforeach()

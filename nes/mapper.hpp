@@ -44,6 +44,9 @@ public:
     virtual uint8_t chr_read(uint16_t addr) = 0;
     virtual void chr_write(uint16_t addr, uint8_t v) { (void)addr; (void)v; }
     virtual uint8_t chr_peek(uint16_t addr) { return chr_read(addr); }
+    // A fingerprint of the CHR bank layout (bank registers): changes whenever what
+    // chr_peek returns can change by banking. 0 for boards without CHR banking.
+    virtual uint64_t chr_key() const { return 0; }
 
     // Called for every PPU bus address (lets MMC3 watch A12).
     virtual void ppu_bus_notify(uint16_t addr) { (void)addr; }
@@ -72,6 +75,9 @@ public:
         if (addr < 0x2000) chr_write(addr, v);
         else ciram_[nt_index(addr)] = v;
     }
+
+    // A nametable byte without bus side effects (frame capture).
+    uint8_t ppu_peek_nt(uint16_t addr) const { return ciram_[nt_index(addr)]; }
 
     Mirroring mirroring = Mirroring::Horizontal;
     const uint64_t* ppu_dots = nullptr;  // PPU clock, for A12 filtering

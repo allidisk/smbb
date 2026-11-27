@@ -642,7 +642,8 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - 🛑 **Test:** SMW playable as a recomp. **All 5 recomps done.**
 
 ### M6 — Story Mode enhancements, part 1 (high refresh rate + QoL)
-- Fixed-tick and interpolated renderer for all 5 games. No-flicker, rewind, save states, settings menu.
+- Fixed-tick and interpolated renderer for all 5 games, with **1 frame of run-ahead by default** so interpolation adds no latency (decision row 23). No-flicker, rewind, save states, settings menu.
+- **Order:** save states for the recompiled games (the native call stack is part of the state; it's needed for run-ahead, rewind and quick saves), then the frame compositor (rebuilds each frame from PPU state; also the base for M7 widescreen), then interpolation, then run-ahead.
 - Independent music and sound effects for all 5 games. Infinite-lives toggle with the 1-Up → coin swaps.
 - 🛑 **Test:** 120/144/240 Hz smoothness. Look hardest for interpolation artifacts (teleports, scrolling seams). Listen for music dropouts during heavy sound-effect moments: jumping, stomping, coins, pipes.
 
@@ -755,3 +756,4 @@ All original questions are answered. New questions get added here as milestones 
 | 20 | Extras menu | **VAULT**: every game in ROMs/Bonus, emulated as-is (NES, SNES, plus new GB/GBC and GBA cores). **MANUALS**: PDFs in EXTRAS/Manuals, credited to vimm.net (§5.6) |
 | 21 | Jukebox | **JUKEBOX** in Extras: pick a game, see every song; a song unlocks only after it has played in-game for 1 s, in any mode. Played by the game's own sound code, not recordings. Muted music still counts (easy to flip). Phase 1: the five main games + new world themes; phase 2: Vault games (§5.6) |
 | 22 | SNES runtime for the SMW recomp | bsnes is the hardware: recompiled control flow calling bsnes's own per-opcode routines (exact by construction); no second PPU/SPC implementation. Recompiled SMW has no save states (native call stack), like the NES recomps (§8 M5) |
+| 23 | Latency of interpolated high-refresh rendering | **Run-ahead by default.** Interpolation draws between the last two game frames, which adds one frame (16.7 ms) of display latency. One frame of run-ahead cancels it: every frame the game also runs one frame ahead with the current input, and that is what's shown. The net result is at least as responsive as the original hardware. Both can be turned off in settings (§8 M6) |

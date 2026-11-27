@@ -1,0 +1,296 @@
+#include "app/enhanced_nes.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "nes/compositor.hpp"
+#include "nes/nes.hpp"
+
+namespace smbg {
+
+namespace {
+constexpr int kRowW = 264;            // a line's background, plus 8 spare pixels for the sub-pixel shift
+constexpr int kStripH = 244;          // a band strip: its lines plus padding rows
+constexpr int kCellW = 10, kCellH = 18;  // a sprite cell: 8x16 plus a transparent border
+// The scene is drawn into a picture at exactly kScale times the NES resolution with plain
+// nearest-neighbour sampling, so every quad lands on whole pixels (no seams between bands
+// or sprites, no shimmer) while positions still move in 1/kScale-pixel steps. That one
+// picture is then scaled to the window with pixel-art filtering.
+constexpr int kScale = 4;
+
+uint8_t pal_entry(const nes::FrameCapture::Line& l, int i) {
+    i &= 0x1F;
+    if ((i & 0x13) == 0x10) i &= ~0x10;
+    return l.palette[size_t(i)] & 0x3F;
+}
+uint32_t rgba(const nes::FrameCapture::Line& l, uint8_t col) {
+    const uint8_t grey = (l.mask & 1) ? 0x30 : 0x3F;
+    return nes::palette_rgba()[size_t(((col & grey) | ((l.mask & 0xE0) << 1)) & 0x1FF)];
+}
+// Linear vertical plane position (two nametables of 240 lines) of a line's first pixel;
+// -1 when the line sits in the attribute rows (no sensible blend).
+int linear_y(const nes::LineScroll& s) {
+    const int cy = (s.y >> 3) & 31;
+    if (cy >= 30) return -1;
+    return ((s.y >> 8) & 1) * 240 + cy * 8 + (s.y & 7);
+}
+int to_ppu_y(int lin) {  // back to the PPU layout (256 per nametable)
+    lin = ((lin % 480) + 480) % 480;
+    const int nty = lin >= 240 ? 1 : 0;
+    return nty * 256 + (lin - nty * 240);
+}
+int wrap(int d, int m) {  // signed difference in [-m/2, m/2)
+    d %= m;
+    if (d < -m / 2) d += m;
+    if (d >= m / 2) d -= m;
+    return d;
+}
+double frac(double v) { return v - std::floor(v); }
+}  // namespace
+
+EnhancedNesView::~EnhancedNesView() {
+    for (SDL_Texture* t : strips_) SDL_DestroyTexture(t);
+    for (SDL_Texture* t : {back_, sprites_, scene_})
+        if (t) SDL_DestroyTexture(t);
+}
+
+void EnhancedNesView::push(const nes::FrameCapture& c) {
+    prev_ = std::move(cur_);
+    cur_ = c;
+    have_ = std::min(have_ + 1, 2);
+    if (have_ >= 2) nes::pair_sprites(prev_, cur_, pair_);
+}
+
+SDL_Texture* EnhancedNesView::make_texture(int w, int h) {
+    SDL_Texture* t = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (t) {
+        SDL_SetTextureScaleMode(t, SDL_SCALEMODE_NEAREST);  // drawn at a whole-number scale (kScale)
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    }
+    return t;
+}
+
+void EnhancedNesView::ensure_textures(SDL_Renderer* r) {
+    if (renderer_ == r && back_) return;
+    renderer_ = r;
+    back_ = make_texture(1, 240);
+    scene_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 256 * kScale, 240 * kScale);
+    if (scene_) SDL_SetTextureScaleMode(scene_, SDL_SCALEMODE_PIXELART);  // sharp at any window scale
+    sprites_ = make_texture(kCellW, kCellH * 64);
+    back_px_.assign(240, 0);
+    sp_px_.assign(size_t(kCellW * kCellH * 64), 0);
+    strip_px_.assign(size_t(kRowW * kStripH), 0);
+}
+
+void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, int crop_y, int crop_h) {
+    if (!have_) return;
+    ensure_textures(r);
+    alpha = std::clamp(alpha, 0.0, 1.0);
+    const bool blend = options.interpolate && have_ >= 2;
+    const auto& C = cur_;
+    const auto& P = prev_;
+    // Everything below draws into scene_ at kScale; the last step scales it into dst.
+    const SDL_FRect out = dst;
+    SDL_Texture* prev_target = SDL_GetRenderTarget(r);
+    SDL_SetRenderTarget(r, scene_);
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    SDL_RenderClear(r);
+    const double sx = kScale, sy = kScale, top = 0;
+    const SDL_FRect area{0, 0, float(256 * kScale), float(240 * kScale)};
+    auto q = [](double v) { return float(std::lround(v)); };  // whole scene pixels
+
+    // ---- per line: blended scroll, backdrop
+    LinePos pos[240];
+    for (int y = 0; y < 240; ++y) {
+        const auto& cl = C.lines[size_t(y)];
+        LinePos& lp = pos[y];
+        lp.raw = cl.raw && cl.raw_index < C.raw_pixels.size();
+        const nes::LineScroll sc = nes::line_scroll(C, y);
+        const int ly_c = linear_y(sc);
+        lp.x = sc.x;
+        lp.y = ly_c >= 0 ? ly_c : -1;
+        lp.ppu_y = sc.y;
+        lp.snap = true;
+        if (blend && !lp.raw && sc.rendering && ly_c >= 0 && !P.lines[size_t(y)].raw) {
+            const nes::LineScroll sp = nes::line_scroll(P, y);
+            const int ly_p = linear_y(sp);
+            if (sp.rendering && ly_p >= 0) {
+                const int dx = wrap(sc.x - sp.x, 512), dy = wrap(ly_c - ly_p, 480);
+                if (std::abs(dx) <= 16 && std::abs(dy) <= 16) {
+                    lp.snap = false;
+                    lp.x = sp.x + dx * alpha;
+                    lp.y = ly_p + dy * alpha;
+                }
+            }
+        }
+        back_px_[size_t(y)] = (cl.mask & 0x18) && !lp.raw ? rgba(cl, pal_entry(cl, 0)) : rgba(cl, cl.off_color);
+    }
+
+    // One line's background row (264 px) at its blended integer position; `dy` rows below
+    // it for padding. Raw lines: the PPU's own pixels (opaque).
+    auto fill_row = [&](uint32_t* row, int line, int dy) {
+        std::fill(row, row + kRowW, 0u);
+        const auto& cl = C.lines[size_t(line)];
+        if (pos[line].raw) {
+            const auto& src = C.raw_pixels[cl.raw_index];
+            for (int x = 0; x < kRowW; ++x) row[x] = nes::palette_rgba()[size_t(src[size_t(std::min(x, 255))] & 0x1FF)];
+            return;
+        }
+        if (C.chr.empty() || !(cl.mask & 0x08)) return;
+        const int ix = int(std::floor(pos[line].x));
+        const int py = pos[line].y >= 0 ? to_ppu_y(int(std::floor(pos[line].y)) + dy) : pos[line].ppu_y;
+        int cur_tile = -1;
+        uint8_t pix[8] = {}, tpal = 0;
+        for (int x = 0; x < kRowW; ++x) {
+            const int px = (ix + x) & 511;
+            if ((px >> 3) != cur_tile) {
+                cur_tile = px >> 3;
+                nes::bg_tile_row(C, line, cur_tile, py, pix, &tpal);
+            }
+            if (const uint8_t p = pix[px & 7]) row[x] = rgba(cl, pal_entry(cl, tpal * 4 + p));
+        }
+    };
+
+    // ---- bands: runs of lines with the same sub-pixel offset (and raw-ness)
+    struct Band {
+        int y0, y1;
+        double fx, fy;
+        bool raw;
+        SDL_Texture* tex;
+    };
+    std::vector<Band> bands;
+    for (int y0 = crop_y; y0 < crop_y + crop_h;) {
+        const double fx = pos[y0].raw ? 0 : frac(pos[y0].x), fy = pos[y0].raw || pos[y0].y < 0 ? 0 : frac(pos[y0].y);
+        int y1 = y0 + 1;
+        while (y1 < crop_y + crop_h && pos[y1].raw == pos[y0].raw) {
+            const double gx = pos[y1].raw ? 0 : frac(pos[y1].x), gy = pos[y1].raw || pos[y1].y < 0 ? 0 : frac(pos[y1].y);
+            if (std::fabs(gx - fx) > 1e-6 || std::fabs(gy - fy) > 1e-6) break;
+            ++y1;
+        }
+        bands.push_back(Band{y0, y1, fx, fy, pos[y0].raw, nullptr});
+        y0 = y1;
+    }
+    // Strip textures: row 0 repeats the first line, rows 1..n are the band, then two rows
+    // continuing below it (the sub-pixel shift shows a sliver of the next row).
+    while (strips_.size() < bands.size()) strips_.push_back(make_texture(kRowW, kStripH));
+    for (size_t b = 0; b < bands.size(); ++b) {
+        Band& bd = bands[b];
+        bd.tex = strips_[b];
+        const int n = bd.y1 - bd.y0;
+        fill_row(&strip_px_[0], bd.y0, 0);
+        for (int i = 0; i < n; ++i) fill_row(&strip_px_[size_t((1 + i) * kRowW)], bd.y0 + i, 0);
+        for (int k = 1; k <= 2; ++k) fill_row(&strip_px_[size_t((n + k) * kRowW)], bd.y1 - 1, bd.raw ? 0 : k);
+        SDL_Rect rows{0, 0, kRowW, n + 3};
+        SDL_UpdateTexture(bd.tex, &rows, strip_px_.data(), kRowW * 4);
+    }
+
+    // ---- sprites: pair each with the previous frame's, blend positions
+    struct Spr {
+        double x, y;
+        int idx;
+        bool behind;
+    };
+    std::vector<Spr> spr;
+    const int h = (C.lines[120].ctrl & 0x20) ? 16 : 8;
+    std::fill(sp_px_.begin(), sp_px_.end(), 0u);
+    for (int i = 0; i < 64; ++i) {
+        const int y = C.oam[size_t(i * 4)];
+        if (y >= 239) continue;
+        const uint8_t tile = C.oam[size_t(i * 4 + 1)], attr = C.oam[size_t(i * 4 + 2)];
+        const int x = C.oam[size_t(i * 4 + 3)];
+        double bx = x, by = y;
+        if (blend) {
+            const int best = pair_[i];  // see nes::pair_sprites (computed once per game frame)
+            if (best >= 0) {
+                bx = P.oam[size_t(best * 4 + 3)] + (x - P.oam[size_t(best * 4 + 3)]) * alpha;
+                by = P.oam[size_t(best * 4)] + (y - P.oam[size_t(best * 4)]) * alpha;
+            }
+        }
+        // Its pixels, with the palette and banks of the line it starts on.
+        const int line = std::min(239, y + 1);
+        const auto& cl = C.lines[size_t(line)];
+        if (C.chr.empty() || !(cl.mask & 0x10)) continue;
+        const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
+        for (int rr0 = 0; rr0 < h; ++rr0) {
+            const int rr = (attr & 0x80) ? h - 1 - rr0 : rr0;
+            int addr;
+            if (h == 16) addr = ((tile & 1) ? 0x1000 : 0) | ((tile & 0xFE) << 4) | ((rr & 8) << 1) | (rr & 7);
+            else addr = ((cl.ctrl & 0x08) ? 0x1000 : 0) | (tile << 4) | (rr & 7);
+            const uint8_t lo = chr[size_t(addr)], hi = chr[size_t(addr + 8)];
+            for (int px = 0; px < 8; ++px) {
+                const int bit = (attr & 0x40) ? px : 7 - px;
+                const uint8_t col = uint8_t(((lo >> bit) & 1) | (((hi >> bit) & 1) << 1));
+                if (col)
+                    sp_px_[size_t((i * kCellH + 1 + rr0) * kCellW + 1 + px)] = rgba(cl, pal_entry(cl, 16 + (attr & 3) * 4 + col));
+            }
+        }
+        spr.push_back(Spr{bx, by, i, (attr & 0x20) != 0});
+    }
+    if (!options.no_flicker) {
+        // The PPU's 8-per-line limit: drop sprites beyond the 8th on any of their lines.
+        int count[240] = {};
+        std::vector<Spr> kept;
+        for (const auto& s : spr) {
+            bool ok = true;
+            const int y0 = C.oam[size_t(s.idx * 4)] + 1;
+            for (int y = y0; y < y0 + h && y < 240; ++y) ok &= count[y] < 8;
+            if (!ok) continue;
+            for (int y = y0; y < y0 + h && y < 240; ++y) ++count[y];
+            kept.push_back(s);
+        }
+        spr = kept;
+    }
+    SDL_UpdateTexture(back_, nullptr, back_px_.data(), 4);
+    SDL_UpdateTexture(sprites_, nullptr, sp_px_.data(), kCellW * 4);
+
+    // ---- draw, clipped to the destination
+    SDL_Rect clip{0, crop_y * kScale, 256 * kScale, crop_h * kScale};
+    SDL_SetRenderClipRect(r, &clip);
+    SDL_RenderTexture(r, back_, nullptr, &area);
+    auto draw_sprites = [&](bool behind) {
+        for (auto it = spr.rbegin(); it != spr.rend(); ++it) {  // lower slots on top
+            if (it->behind != behind) continue;
+            SDL_FRect s{0, float(it->idx * kCellH), float(kCellW), float(h + 2)};
+            SDL_FRect d{q((it->x - 1) * sx), q(it->y * sy), float(kCellW * sx), float((h + 2) * sy)};
+            SDL_RenderTexture(r, sprites_, &s, &d);
+        }
+    };
+    auto draw_bands = [&](bool raw) {
+        for (const Band& bd : bands) {
+            if (bd.raw != raw) continue;
+            // Band edges on whole screen pixels, so neighbouring bands meet without a seam.
+            const int ya = int(std::lround(top + bd.y0 * sy)), yb = int(std::lround(top + bd.y1 * sy));
+            SDL_Rect band{clip.x, ya, clip.w, yb - ya}, both;
+            if (!SDL_GetRectIntersection(&band, &clip, &both)) continue;
+            SDL_SetRenderClipRect(r, &both);
+            const int n = bd.y1 - bd.y0;
+            SDL_FRect s{0, 1, float(kRowW), float(n + 1)};
+            SDL_FRect d{q(-bd.fx * sx), q((bd.y0 - bd.fy) * sy), float(kRowW * sx), float((n + 1) * sy)};
+            SDL_RenderTexture(r, bd.tex, &s, &d);
+        }
+        SDL_SetRenderClipRect(r, &clip);
+    };
+    draw_sprites(true);
+    draw_bands(false);
+    draw_sprites(false);
+    // Left-column masking (the games hide the leftmost 8 pixels while scrolling).
+    for (int y = crop_y; y < crop_y + crop_h; ++y) {
+        const auto& cl = C.lines[size_t(y)];
+        if ((cl.mask & 0x18) && !(cl.mask & 0x02) && !pos[y].raw) {
+            const int ya = int(std::lround(top + y * sy)), yb = int(std::lround(top + (y + 1) * sy));
+            SDL_FRect d{0, float(ya), float(8 * sx), float(yb - ya)};
+            SDL_SetRenderDrawColor(r, Uint8(back_px_[size_t(y)] & 0xFF), Uint8((back_px_[size_t(y)] >> 8) & 0xFF),
+                                   Uint8((back_px_[size_t(y)] >> 16) & 0xFF), 255);
+            SDL_RenderFillRect(r, &d);
+        }
+    }
+    draw_bands(true);  // raw lines: exactly as the PPU drew them, over everything
+    SDL_SetRenderClipRect(r, nullptr);
+
+    // The finished picture, cropped to the visible lines, into the window.
+    SDL_SetRenderTarget(r, prev_target);
+    const SDL_FRect src{0, float(crop_y * kScale), float(256 * kScale), float(crop_h * kScale)};
+    SDL_RenderTexture(r, scene_, &src, &out);
+}
+
+}  // namespace smbg

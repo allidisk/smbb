@@ -94,6 +94,7 @@ smbg_target_defaults(smbg_rom)
 add_library(smbg_nes STATIC
   nes/cpu.cpp
   nes/ppu.cpp
+  nes/compositor.cpp
   nes/apu.cpp
   nes/mappers.cpp
   nes/fds.cpp
@@ -152,7 +153,8 @@ smbg_target_defaults(recomp6502)
 
 add_library(smbg_rt_nes STATIC runtime/nes/runner.cpp)
 target_include_directories(smbg_rt_nes PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(smbg_rt_nes PUBLIC smbg_nes)
+target_link_libraries(smbg_rt_nes PUBLIC smbg_nes PRIVATE smbg_bsnes)  # libco (coroutines), built with bsnes
+target_include_directories(smbg_rt_nes PRIVATE ${bsnes_core_SOURCE_DIR}/libco)
 smbg_target_defaults(smbg_rt_nes)
 
 # Generated from the user's own ROM at build time (into build/, never committed).
@@ -226,6 +228,7 @@ add_executable(SuperMarioBeginnings WIN32
   host/app/logo.cpp
   host/app/classic_session.cpp
   host/app/manual_viewer.cpp
+  host/app/enhanced_nes.cpp
   ${SMBG_EMBEDDED_SOURCES})
 target_include_directories(SuperMarioBeginnings PRIVATE host ${stb_SOURCE_DIR})
 target_link_libraries(SuperMarioBeginnings PRIVATE smbg_classic SDL3::SDL3-static)

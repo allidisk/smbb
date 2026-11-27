@@ -2,8 +2,9 @@
 
 #include <algorithm>
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include <cstring>
+
+#include "libco.h"
 
 namespace smbg::rt {
 
@@ -65,8 +66,18 @@ void jam(Rt& r) {
 // ---------------------------------------------------------------------------
 // Runner
 
-Runner::~Runner() {
-    if (game_fiber_) DeleteFiber(game_fiber_);
+namespace {
+Runner* g_current = nullptr;  // the runner whose coroutine is starting (libco entry has no argument)
+// amd64 libco keeps the saved registers at the start of the block (stack pointer first).
+constexpr size_t kHead = 256;
+}  // namespace
+
+Runner::~Runner() = default;
+
+void Runner::new_coroutine() {
+    if (!block_) block_ = std::make_unique<uint8_t[]>(kStack);
+    g_current = this;
+    game_ = co_derive(block_.get(), unsigned(kStack), &Runner::fiber_main);
 }
 
 void Runner::attach(nes::Nes* nes, const Module& module) {
@@ -78,8 +89,7 @@ void Runner::attach(nes::Nes* nes, const Module& module) {
     rt_.on_fallback = &Runner::on_fallback;
     rt_.host = this;
     start_pc_ = nes->cpu().pc;  // reset vector target
-    if (game_fiber_) DeleteFiber(game_fiber_);
-    game_fiber_ = CreateFiber(1 << 20, reinterpret_cast<LPFIBER_START_ROUTINE>(&Runner::fiber_main), this);
+    new_coroutine();
 }
 
 void Runner::reset() {
@@ -87,18 +97,42 @@ void Runner::reset() {
     nes->reset();  // runs the CPU's 7-cycle reset sequence and loads the reset vector
     rt_.unwinding = false;
     start_pc_ = nes->cpu().pc;
-    if (game_fiber_) DeleteFiber(game_fiber_);  // drop the abandoned call stack
-    game_fiber_ = CreateFiber(1 << 20, reinterpret_cast<LPFIBER_START_ROUTINE>(&Runner::fiber_main), this);
+    new_coroutine();  // drop the abandoned call stack
 }
 
 void Runner::run_frame() {
-    host_fiber_ = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiber(nullptr);
-    SwitchToFiber(game_fiber_);
+    host_ = co_active();
+    g_current = this;
+    co_switch(game_);
 }
 
 void Runner::on_yield(Rt& r) {
     auto* self = static_cast<Runner*>(r.host);
-    SwitchToFiber(self->host_fiber_);
+    co_switch(self->host_);
+}
+
+Runner::Snapshot Runner::save() const {
+    Snapshot s;
+    s.rt = rt_;
+    s.start_pc = start_pc_;
+    s.head.assign(block_.get(), block_.get() + kHead);
+    // The parked coroutine's stack pointer is the first saved register: copy from just
+    // below it (red zone / alignment slack) to the top of the block.
+    uint64_t sp = 0;
+    std::memcpy(&sp, block_.get(), sizeof sp);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(block_.get());
+    size_t at = (sp > base + kHead + 256 && sp < base + kStack) ? size_t(sp - base) - 256 : kHead;
+    s.stack_at = at;
+    s.stack.assign(block_.get() + at, block_.get() + kStack);
+    return s;
+}
+
+void Runner::load(const Snapshot& s) {
+    rt_ = s.rt;
+    start_pc_ = s.start_pc;
+    std::memcpy(block_.get(), s.head.data(), s.head.size());
+    std::memcpy(block_.get() + s.stack_at, s.stack.data(), s.stack.size());
+    game_ = block_.get();  // the handle is the block
 }
 
 void Runner::on_fallback(Rt& r, uint16_t addr) {
@@ -108,12 +142,12 @@ void Runner::on_fallback(Rt& r, uint16_t addr) {
     const int32_t off = r.nes->mapper()->prg_offset(addr);
     FallbackSite site{addr, off, {}};
     for (int i = 0; i < 8; ++i) site.sig[i] = r.nes->mapper()->cpu_read(uint16_t(addr + i), 0);  // no side effects in RAM/ROM
-    auto& s = self->fallback_sites_;
-    if (std::find(s.begin(), s.end(), site) == s.end()) s.push_back(site);
+    auto& f = self->fallback_sites_;
+    if (std::find(f.begin(), f.end(), site) == f.end()) f.push_back(site);
 }
 
-void Runner::fiber_main(void* p) {
-    auto* self = static_cast<Runner*>(p);
+void Runner::fiber_main() {
+    Runner* self = g_current;
     Rt& r = self->rt_;
     // Trampoline: if control unwinds past the outermost frame (a return address that no
     // C frame expects), just continue executing at that address.

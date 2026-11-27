@@ -204,6 +204,20 @@ int App::run(const AppOptions& opts) {
                 toggle_fullscreen();
                 continue;
             }
+            // Enhanced renderer test (M6, NES games): F9 toggles it, F10 toggles run-ahead.
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing &&
+                (e.key.key == SDLK_F9 || e.key.key == SDLK_F10)) {
+                if (e.key.key == SDLK_F9) {
+                    if (classic_.set_enhanced(!classic_.enhanced()))
+                        show_toast(classic_.enhanced() ? "ENHANCED: SMOOTH + NO FLICKER" : "ENHANCED: OFF");
+                    else
+                        show_toast("ENHANCED: NES GAMES ONLY (FOR NOW)");
+                } else {
+                    classic_.set_run_ahead(!classic_.run_ahead());
+                    show_toast(classic_.run_ahead() ? "RUN-AHEAD: ON" : "RUN-AHEAD: OFF");
+                }
+                continue;
+            }
             // Quick save / load while a game is running: F5 saves, F8 loads.
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing &&
                 (e.key.key == SDLK_F5 || e.key.key == SDLK_F8)) {
@@ -281,6 +295,12 @@ bool App::init(const AppOptions& opts) {
         return false;
     }
     SDL_SetRenderVSync(renderer_, 1);
+    if (opts.fullscreen) SDL_SetWindowFullscreen(window_, true);
+    {
+        int vs = 0;
+        SDL_GetRenderVSync(renderer_, &vs);
+        SDL_Log("Renderer: %s, vsync %d", SDL_GetRendererName(renderer_), vs);
+    }
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
 
     target_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET,
@@ -338,7 +358,9 @@ bool App::init(const AppOptions& opts) {
     else if (opts.start_screen == "story") { screen_ = Screen::ModeInfo; mode_ = Mode::Story; }
     else if (opts.start_screen == "classic") { screen_ = Screen::ClassicSelect; }
     else if (opts.start_screen.rfind("play:", 0) == 0) {
-        const std::string key = opts.start_screen.substr(5);
+        std::string key = opts.start_screen.substr(5);
+        const bool enh = key.size() > 4 && key.substr(key.size() - 4) == "+enh";  // enhanced renderer test
+        if (enh) key.resize(key.size() - 4);
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
         if (key == "smb1-recomp") start_classic(GameId::SMB1, true);
@@ -346,6 +368,12 @@ bool App::init(const AppOptions& opts) {
         if (key == "smb2u-recomp") start_classic(GameId::SMB2USA, true);
         if (key == "smb3-recomp") start_classic(GameId::SMB3, true);
         if (key == "smw-recomp") start_classic(GameId::SMW, true);
+        if (enh) classic_.set_enhanced(true);
+        if (!opts.movie_path.empty()) {
+            Movie mv;
+            std::string err;
+            if (mv.load(opts.movie_path, &err)) classic_.play_movie(mv.frames);
+        }
     }
     else if (opts.start_screen == "remix") { screen_ = Screen::ModeInfo; mode_ = Mode::Remix; }
     else if (opts.start_screen == "freeplay") { screen_ = Screen::ModeInfo; mode_ = Mode::Freeplay; }

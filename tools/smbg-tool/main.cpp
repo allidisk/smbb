@@ -31,6 +31,12 @@
 //   smbg-tool ram-watch <game> <addr>[,<addr>...] [--press spec | --movie file] [--frames N] [--png-dir d]
 //       Print every change of some RAM bytes (SNES: work RAM offsets), with screenshots.
 //
+//   smbg-tool compose-test <nes game> [--movie m | --press spec] [--frames N] [--png prefix]
+//   smbg-tool compose-test ... --pair-check   (sprite pairing must not swap halves of an object)
+//   smbg-tool runahead-test <nes game> --movie m [--recompiled]   (run-ahead frames match the real ones)
+//       Re-render every captured frame with the enhanced renderer's reference and compare
+//       it with the PPU's own picture.
+//
 //   smbg-tool bench-vault <index|title words|recording.smbgmov> [--frames N] [--press spec] [--window N] [--png <file>] [--png-every N <prefix>]
 //       Time a Vault game headless: per-frame cost, the slowest windows, and how many
 //       frames miss the 60 fps budget. --png saves the frame at the slowest window.
@@ -57,6 +63,7 @@
 #include "libretro.h"
 #include "runtime/snes/runner.hpp"
 #include "miniz.h"
+#include "nes/compositor.hpp"
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
 
@@ -707,9 +714,11 @@ int cmd_state_test(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
     std::string movie_out;
+    bool recompiled = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--movie-out" && i + 1 < argc) movie_out = argv[++i];
+        else if (a == "--recompiled") recompiled = true;
         else return usage();
     }
     smbg::GameId id;
@@ -725,11 +734,12 @@ int cmd_state_test(int argc, char** argv) {
     std::string err;
     const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
     const TempDir temp_dir_cleanup{save_dir};  // removed when the command finishes
-    auto core = smbg::make_classic_core(roms, id, save_dir, false, &err);
+    auto core = smbg::make_classic_core(roms, id, save_dir, recompiled, &err);
     if (!core) {
         std::printf("%s\n", err.c_str());
-        return 2;
+        return recompiled ? 77 : 2;
     }
+    if (recompiled) std::printf("state-test %s: recompiled\n", game.c_str());
     core->power();
 
     // Bot input: press Start a few times, then run right and jump rhythmically.
@@ -1317,6 +1327,315 @@ int cmd_ram_watch(int argc, char** argv) {
     return 0;
 }
 
+// ---- compose-test: the enhanced renderer's reference against the PPU ------------------
+int cmd_compose_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string key = argv[2];
+    int frames = 3600, dump_frame = -1, log_frame = -1;
+    bool sprite_dips = false, pair_check = false;
+    smbg::nes::FrameCapture prev_cap;
+    int torn_old = 0, torn_new = 0, torn_worse = 0;  // worse: the new pairing swaps where the old did not
+    std::vector<int> vis_count;
+    std::string press_spec, movie_path, png_prefix;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--frames" && next) frames = std::atoi(argv[++i]);
+        else if (a == "--press" && next) press_spec = argv[++i];
+        else if (a == "--movie" && next) movie_path = argv[++i];
+        else if (a == "--png" && next) png_prefix = argv[++i];  // first mismatch: <prefix>_ppu.png / _composed.png
+        else if (a == "--dump" && next) dump_frame = std::atoi(argv[++i]);
+        else if (a == "--sprite-dips") sprite_dips = true;
+        else if (a == "--pair-check") pair_check = true;  // sprites of one object swapped by the pairing (old vs new)  // frames where visible sprites drop for one frame
+        else if (a == "--log-writes" && next) log_frame = std::atoi(argv[++i]);  // PPU/mapper writes in that frame  // print that frame's first capture lines
+    }
+    smbg::GameId id{};
+    bool found = false;
+    for (const auto& k : smbg::known_roms())
+        if (key == k.key && smbg::is_nes_game(k.id)) id = k.id, found = true;
+    if (!found) {
+        std::fprintf(stderr, "compose-test: not an NES game: %s\n", key.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    smbg::nes::CartInfo cart;
+    std::string err;
+    if (!smbg::make_nes_cart(roms, id, cart, &err)) {
+        std::fprintf(stderr, "compose-test: %s\n", err.c_str());
+        return 77;
+    }
+    std::vector<smbg::MovieFrame> input;
+    if (!movie_path.empty()) {
+        smbg::Movie mv;
+        if (!mv.load(movie_path, &err)) {
+            std::fprintf(stderr, "compose-test: %s\n", err.c_str());
+            return 2;
+        }
+        input = mv.frames;
+        frames = int(input.size());
+    } else {
+        std::vector<Press> presses;
+        if (!press_spec.empty() && !parse_presses(press_spec, presses)) return 2;
+        input.resize(size_t(frames));
+        for (int f = 0; f < frames; ++f)
+            for (const auto& p : presses)
+                if (f >= p.start && f < p.start + p.length) input[size_t(f)].buttons |= p.button;
+    }
+    smbg::nes::Nes nes;
+    if (!nes.load(std::move(cart), &err)) return 2;
+    smbg::nes::FrameCapture cap;
+    nes.ppu().capture = &cap;
+    nes.power();
+    std::vector<uint16_t> composed(256 * 240);
+    std::vector<int> raw_hist(240);
+    int same = 0, first_bad = -1, worst = 0, bad_frames = 0;
+    for (int f = 0; f < frames; ++f) {
+        if (input[size_t(f)].flags & smbg::MovieFrame::kReset) nes.reset();
+        nes.set_buttons(0, uint8_t(input[size_t(f)].buttons));
+        if (f == log_frame) {
+            nes.watch_addr = 0x2000;
+            nes.watch_end = 0xFFFF;
+            nes.on_watch_ctx = &nes;
+            nes.on_watch = [](void* ctx, uint16_t a, uint8_t v) {
+                auto* n = static_cast<smbg::nes::Nes*>(ctx);
+                if ((a >= 0x2000 && a < 0x4000) || a >= 0x8000)
+                    std::printf("    write $%04X = %02X at line %d dot %d\n", a, v, n->ppu().scanline(), n->ppu().dot());
+            };
+        }
+        nes.run_frame();
+        nes.on_watch = nullptr;
+        if (f == dump_frame) {
+            for (int y = 0; y < 4; ++y) {
+                const auto& L = cap.lines[size_t(y)];
+                std::printf("  line %d: v=%04X fine_x=%d ctrl=%02X mask=%02X chr=%d raw=%d\n", y, L.v, L.fine_x, L.ctrl, L.mask, L.chr, int(L.raw));
+            }
+            std::printf("  chr sets %zu, raw lines %zu; PPU line 0:", cap.chr.size(), cap.raw_pixels.size());
+            for (int x = 0; x < 32; ++x) std::printf(" %02X", nes.frame_indices()[x] & 0x3F);
+            std::printf("\n");
+        }
+        if (f < 2) continue;  // the capture starts on the first pre-render line
+        for (int y = 0; y < 240; ++y) raw_hist[size_t(y)] += cap.lines[size_t(y)].raw;
+        if (pair_check && f >= 3) {
+            // The pairing before motion agreement: nearest within 16 px, greedy.
+            int old_pair[64], new_pair[64];
+            bool used[64] = {};
+            for (int i = 0; i < 64; ++i) {
+                old_pair[i] = -1;
+                if (cap.oam[size_t(i * 4)] >= 239) continue;
+                int bestd = 1 << 30;
+                for (int j = 0; j < 64; ++j) {
+                    if (used[j] || prev_cap.oam[size_t(j * 4)] >= 239) continue;
+                    const int dx = cap.oam[size_t(i * 4 + 3)] - prev_cap.oam[size_t(j * 4 + 3)], dy = cap.oam[size_t(i * 4)] - prev_cap.oam[size_t(j * 4)];
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 > 256) continue;
+                    const int cost = d2 * 4 + (j != i ? 3 : 0) + (prev_cap.oam[size_t(j * 4 + 1)] != cap.oam[size_t(i * 4 + 1)] ? 2 : 0);
+                    if (cost < bestd) old_pair[i] = j, bestd = cost;
+                }
+                if (old_pair[i] >= 0) used[old_pair[i]] = true;
+            }
+            smbg::nes::pair_sprites(prev_cap, cap, new_pair);
+            auto torn = [&](const int* pr) {
+                for (int i = 0; i < 64; ++i)
+                    for (int k = i + 1; k < 64; ++k) {
+                        if (pr[i] < 0 || pr[k] < 0) continue;
+                        const int ax = cap.oam[size_t(i * 4 + 3)], ay = cap.oam[size_t(i * 4)];
+                        const int bx = cap.oam[size_t(k * 4 + 3)], by = cap.oam[size_t(k * 4)];
+                        if (!((std::abs(ax - bx) == 8 && ay == by) || (ax == bx && std::abs(ay - by) == 8))) continue;
+                        // Torn: their partners were touching too, but arranged differently (a swap).
+                        const int pox = prev_cap.oam[size_t(pr[k] * 4 + 3)] - prev_cap.oam[size_t(pr[i] * 4 + 3)];
+                        const int poy = prev_cap.oam[size_t(pr[k] * 4)] - prev_cap.oam[size_t(pr[i] * 4)];
+                        const bool prev_touch = (std::abs(pox) == 8 && poy == 0) || (pox == 0 && std::abs(poy) == 8);
+                        if (prev_touch && (pox != bx - ax || poy != by - ay)) return true;
+                    }
+                return false;
+            };
+            const bool to = torn(old_pair), tn = torn(new_pair);
+            torn_old += to;
+            torn_new += tn;
+            torn_worse += tn && !to;
+            if (tn && !to) std::printf("  frame %d: the new pairing swaps sprites of an object\n", f);
+            if (std::getenv("SMBG_PAIR_BIG"))  // sprites the new pairing moves more than 6 px
+                for (int i = 0; i < 64; ++i)
+                    if (new_pair[i] >= 0) {
+                        const int dx = cap.oam[size_t(i * 4 + 3)] - prev_cap.oam[size_t(new_pair[i] * 4 + 3)];
+                        const int dy = cap.oam[size_t(i * 4)] - prev_cap.oam[size_t(new_pair[i] * 4)];
+                        if (std::abs(dx) > 6 || std::abs(dy) > 6)
+                            std::printf("  frame %d: sprite %d (%d,%d) t%02X <- %d, move %d,%d\n", f, i, cap.oam[size_t(i * 4 + 3)],
+                                        cap.oam[size_t(i * 4)], cap.oam[size_t(i * 4 + 1)], new_pair[i], dx, dy);
+                    }
+            if (tn && !to && std::getenv("SMBG_PAIR_DEBUG"))
+                for (int i = 0; i < 64; ++i)
+                    if (new_pair[i] >= 0)
+                        std::printf("    %d (%d,%d) <- %d move %d,%d (old: %d)\n", i, cap.oam[size_t(i * 4 + 3)], cap.oam[size_t(i * 4)], new_pair[i],
+                                    cap.oam[size_t(i * 4 + 3)] - prev_cap.oam[size_t(new_pair[i] * 4 + 3)],
+                                    cap.oam[size_t(i * 4)] - prev_cap.oam[size_t(new_pair[i] * 4)], old_pair[i]);
+        }
+        if (pair_check) prev_cap = cap;
+        if (sprite_dips) {
+            int n = 0, raws = 0;
+            for (int i = 0; i < 64; ++i) n += cap.oam[size_t(i * 4)] < 239;
+            for (int y = 40; y < 240; ++y) raws += cap.lines[size_t(y)].raw;
+            vis_count.push_back(n);
+            if (const char* e = std::getenv("SMBG_OAM_FRAMES")) {  // "a-b": print visible OAM of those frames
+                int a = 0, b = -1;
+                std::sscanf(e, "%d-%d", &a, &b);
+                if (f >= a && f <= b) {
+                    std::printf("  frame %d OAM:", f);
+                    for (int i = 0; i < 64; ++i)
+                        if (cap.oam[size_t(i * 4)] < 239)
+                            std::printf(" [%d %d,%d t%02X a%02X]", i, cap.oam[size_t(i * 4 + 3)], cap.oam[size_t(i * 4)], cap.oam[size_t(i * 4 + 1)], cap.oam[size_t(i * 4 + 2)]);
+                    std::printf("\n");
+                }
+            }
+            const size_t k = vis_count.size();
+            if (k >= 3 && vis_count[k - 2] < vis_count[k - 3] && vis_count[k - 2] < vis_count[k - 1])
+                std::printf("  dip at frame %d: %d -> %d -> %d sprites\n", f - 1, vis_count[k - 3], vis_count[k - 2], vis_count[k - 1]);
+            if (raws && raws < 200) std::printf("  frame %d: %d raw playfield lines\n", f, raws);
+        }
+        smbg::nes::compose(cap, composed.data());
+        const uint16_t* ppu = nes.frame_indices();
+        int diff = 0;
+        for (int i = 0; i < 256 * 240; ++i) diff += composed[size_t(i)] != ppu[i];
+        if (!diff) {
+            ++same;
+            continue;
+        }
+        ++bad_frames;
+        worst = std::max(worst, diff);
+        if (first_bad < 0) {
+            first_bad = f;
+            int lines = 0;
+            for (int y = 0; y < 240; ++y)
+                for (int x = 0; x < 256; ++x)
+                    if (composed[size_t(y * 256 + x)] != ppu[y * 256 + x]) {
+                        ++lines;
+                        if (lines <= 6) std::printf("  frame %d: line %d differs from x=%d\n", f, y, x);
+                        break;
+                    }
+            std::printf("  frame %d: %d pixels on %d lines differ\n", f, diff, lines);
+            if (!png_prefix.empty()) {
+                auto to_rgba = [&](const uint16_t* idx, const std::string& path) {
+                    std::vector<uint32_t> rgba(256 * 240);
+                    const auto& pal = smbg::nes::palette_rgba();
+                    for (int i = 0; i < 256 * 240; ++i) rgba[size_t(i)] = pal[idx[i] & 0x1FF];
+                    smbg::ClassicCore::Video v{rgba.data(), 256, 240, 256, smbg::ClassicCore::PixelFormat::RGBA32};
+                    write_png_video(path, v);
+                };
+                to_rgba(ppu, png_prefix + "_ppu.png");
+                to_rgba(composed.data(), png_prefix + "_composed.png");
+            }
+        }
+    }
+    std::printf("  raw lines (line: frames):");
+    for (int y = 0; y < 240; ++y)
+        if (raw_hist[size_t(y)]) std::printf(" %d:%d", y, raw_hist[size_t(y)]);
+    std::printf("\n");
+    if (pair_check)
+        std::printf("  pair-check: sprites swapped in %d frames (old pairing), %d (new), %d only by the new\n", torn_old, torn_new, torn_worse);
+    std::printf("compose-test %s: %d of %d frames identical to the PPU", key.c_str(), same, frames - 2);
+    if (bad_frames) std::printf(" (%d differ, worst %d pixels; first at frame %d)", bad_frames, worst, first_bad);
+    std::printf("\n");
+    return (bad_frames || torn_worse) ? 1 : 0;  // swaps: only counted with --pair-check
+}
+
+// smbg-tool runahead-test <game> --movie <file> [--recompiled]: plays a recording the way the
+// app's enhanced renderer does (each frame, then one frame ahead and back) and checks that
+// every run-ahead frame matches the real frame that follows when the input is unchanged, and
+// that the sprite pairing over the shown frames has no big jumps.
+int cmd_runahead_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    std::string movie_path;
+    bool recompiled = false;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--recompiled") recompiled = true;
+        else return usage();
+    }
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else return usage();
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "runahead-test: %s\n", err.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    auto core = smbg::make_classic_core(roms, id, save_dir, recompiled, &err);
+    if (!core) {
+        std::printf("%s\n", err.c_str());
+        return 77;
+    }
+    smbg::nes::FrameCapture cap, ahead, prev_shown;
+    if (!core->set_frame_capture(&cap)) {
+        std::printf("runahead-test: no frame capture for this core\n");
+        return 2;
+    }
+    core->power();
+    const int frames = int(mv.frames.size());
+    std::vector<uint16_t> a(256 * 240), b(256 * 240);
+    int mismatches = 0, compared = 0, jumps = 0;
+    const int big = std::getenv("SMBG_BIG") ? std::atoi(std::getenv("SMBG_BIG")) : 6;
+    bool have_ahead = false, have_prev = false;
+    for (int f = 0; f < frames; ++f) {
+        const auto& in = mv.frames[size_t(f)];
+        if (in.flags & smbg::MovieFrame::kReset) core->reset();
+        core->set_buttons(in.buttons);
+        core->run_frame();
+        core->audio().clear();
+        // The run-ahead frame shown last tick predicted this one.
+        if (have_ahead && f >= 3 && mv.frames[size_t(f - 1)].buttons == in.buttons && !(in.flags & smbg::MovieFrame::kReset)) {
+            ++compared;
+            smbg::nes::compose(cap, a.data());
+            smbg::nes::compose(ahead, b.data());
+            if (a != b || std::memcmp(cap.oam.data(), ahead.oam.data(), cap.oam.size()) != 0) {
+                if (++mismatches <= 10) std::printf("  frame %d: the run-ahead frame differs from the real one\n", f);
+            }
+        }
+        if (!core->save_temp_state()) {
+            std::printf("runahead-test: no temp states\n");
+            return 2;
+        }
+        core->set_buttons(in.buttons);
+        core->run_frame();
+        core->audio().clear();
+        ahead = cap;
+        have_ahead = true;
+        core->load_temp_state();
+        // The pairing the enhanced renderer would use between the last two shown frames.
+        if (have_prev && f >= 3) {
+            int pr[64];
+            smbg::nes::pair_sprites(prev_shown, ahead, pr);
+            for (int i = 0; i < 64; ++i) {
+                if (pr[i] < 0 && std::getenv("SMBG_UNPAIRED") && ahead.oam[size_t(i * 4)] < 239)
+                    std::printf("  frame %d: sprite %d (%d,%d) t%02X a%02X unpaired\n", f, i, ahead.oam[size_t(i * 4 + 3)], ahead.oam[size_t(i * 4)], ahead.oam[size_t(i * 4 + 1)], ahead.oam[size_t(i * 4 + 2)]);
+                if (pr[i] < 0) continue;
+                const int dx = ahead.oam[size_t(i * 4 + 3)] - prev_shown.oam[size_t(pr[i] * 4 + 3)];
+                const int dy = ahead.oam[size_t(i * 4)] - prev_shown.oam[size_t(pr[i] * 4)];
+                const int x = ahead.oam[size_t(i * 4 + 3)];
+                if ((std::abs(dx) > big || std::abs(dy) > big) && x >= 0) {
+                    if (++jumps <= 400)
+                        std::printf("  frame %d: sprite %d (%d,%d) t%02X <- %d, move %d,%d\n", f, i, x, ahead.oam[size_t(i * 4)],
+                                    ahead.oam[size_t(i * 4 + 1)], pr[i], dx, dy);
+                }
+            }
+        }
+        prev_shown = ahead;
+        have_prev = true;
+    }
+    std::printf("runahead-test %s: %d of %d predicted frames match the real one; %d big sprite moves\n", game.c_str(),
+                compared - mismatches, compared, jumps);
+    return mismatches ? 1 : 0;
+}
+
 int cmd_bench_vault(int argc, char** argv) {
     if (argc < 3) return usage();
     // <game> is a Vault index or title words, or a recording (vault-<key>_<date>.smbgmov).
@@ -1470,6 +1789,8 @@ int main(int argc, char** argv) {
     if (cmd == "jukebox") return cmd_jukebox(argc, argv);
     if (cmd == "jukebox-scan") return cmd_jukebox_scan(argc, argv);
     if (cmd == "ram-watch") return cmd_ram_watch(argc, argv);
+    if (cmd == "compose-test") return cmd_compose_test(argc, argv);
+    if (cmd == "runahead-test") return cmd_runahead_test(argc, argv);
     if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
     return usage();
 }

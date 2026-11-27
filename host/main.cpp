@@ -24,6 +24,10 @@ int main(int argc, char** argv) {
             opts.rom_dirs.emplace_back(argv[++i]);
         } else if (!std::strcmp(a, "--screen") && has_next) {
             opts.start_screen = argv[++i];
+        } else if (!std::strcmp(a, "--fullscreen")) {
+            opts.fullscreen = true;
+        } else if (!std::strcmp(a, "--movie") && has_next) {
+            opts.movie_path = argv[++i];
         } else if (!std::strcmp(a, "--screenshot") && has_next) {
             opts.screenshot_path = argv[++i];
         } else if (!std::strcmp(a, "--screenshot-delay") && has_next) {

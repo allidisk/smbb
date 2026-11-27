@@ -2,11 +2,17 @@
 // Runs a recompiled NES game.
 //
 // The generated code is ordinary nested C calls, so it can't simply "return" at the end
-// of a video frame. It runs on its own fiber (a separate stack); when the PPU finishes a
-// frame the runtime switches back to the host, and the next run_frame() switches back in
-// exactly where it left off.
+// of a video frame. It runs on its own coroutine (libco: a separate stack in one block of
+// memory we own); when the PPU finishes a frame the runtime switches back to the host, and
+// the next run_frame() switches back in exactly where it left off.
+//
+// Save states: between frames the game's coroutine is parked, so its whole state is the
+// machine (Nes snapshot) plus the live part of that stack block and the runtime struct.
+// Restoring copies them back into the same block, so every pointer on the stack stays
+// valid. (In-session only: the stack holds code and object addresses of this run.)
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -52,14 +58,27 @@ public:
     const std::vector<FallbackSite>& fallback_sites() const { return fallback_sites_; }
     Rt& state() { return rt_; }  // for debugging (tracing)
 
+    // The recompiled side of a save state (pair it with the Nes snapshot).
+    struct Snapshot {
+        std::vector<uint8_t> head, stack;  // coroutine register area, and the live stack
+        size_t stack_at = 0;               // where the live stack starts in the block
+        Rt rt;
+        uint16_t start_pc = 0;
+    };
+    Snapshot save() const;
+    void load(const Snapshot& s);
+
 private:
-    static void fiber_main(void* self);
+    static void fiber_main();
     static void on_yield(Rt& r);
     static void on_fallback(Rt& r, uint16_t addr);
+    void new_coroutine();
 
+    static constexpr size_t kStack = 1 << 20;
     Rt rt_;
-    void* host_fiber_ = nullptr;
-    void* game_fiber_ = nullptr;
+    void* host_ = nullptr;
+    void* game_ = nullptr;
+    std::unique_ptr<uint8_t[]> block_;  // the game coroutine's memory (registers + stack)
     uint16_t start_pc_ = 0;
     std::vector<uint16_t> fallback_addrs_;
     std::vector<FallbackSite> fallback_sites_;

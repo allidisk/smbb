@@ -68,6 +68,9 @@ void ClassicSession::stop() {
     movie_.frames.clear();
     listener_.attach(nullptr);
     heard_.clear();
+    if (core_ && enhanced_) core_->set_frame_capture(nullptr);
+    enhanced_ = false;
+    view_.clear();
     core_.reset();  // the SNES core also writes its battery save on unload
     if (stream_) SDL_DestroyAudioStream(stream_);
     if (tex_) SDL_DestroyTexture(tex_);
@@ -109,6 +112,11 @@ bool ClassicSession::load_state() {
 }
 
 void ClassicSession::run_one_frame(uint16_t buttons) {
+    if (playback_pos_ < playback_.size()) {
+        const MovieFrame& m = playback_[playback_pos_++];
+        if (m.flags & MovieFrame::kReset) core_->reset();
+        buttons = m.buttons;
+    }
     core_->set_buttons(buttons);
     movie_.frames.push_back(MovieFrame{buttons, uint8_t(reset_pending_ ? MovieFrame::kReset : 0)});
     reset_pending_ = false;
@@ -135,6 +143,7 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
 
     core_->run_frame();
     ++stat_frames_;
+    if (enhanced_ && !run_ahead_) view_.push(capture_);
     {
         size_t n = 0;
         const uint8_t* ram = core_->system_ram(&n);
@@ -147,6 +156,30 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
         SDL_PutAudioStreamData(stream_, samples.data(), int(samples.size() * sizeof(float)));
     }
     samples.clear();
+
+    // Run-ahead: show one frame further, played with the same input, then step back. The
+    // picture is then a frame earlier than the game's own, which cancels the frame of
+    // latency interpolation adds. (Audio, recordings and unlocks follow the real frame.)
+    if (enhanced_ && run_ahead_) {
+        if (core_->save_temp_state()) {
+            core_->set_buttons(buttons);
+            core_->run_frame();
+            view_.push(capture_);
+            core_->audio().clear();
+            core_->load_temp_state();
+        } else {
+            view_.push(capture_);
+        }
+    }
+}
+
+bool ClassicSession::set_enhanced(bool on) {
+    if (!core_) return false;
+    if (on && !core_->set_frame_capture(&capture_)) return false;
+    if (!on) core_->set_frame_capture(nullptr);
+    enhanced_ = on;
+    view_.clear();
+    return true;
 }
 
 void ClassicSession::upload_frame() {
@@ -172,6 +205,7 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
     const int k = int(std::lround(display_hz / hz));
     const bool locked = k >= 1 && std::fabs(display_hz / k - hz) < 0.75;
     stat_locked_ = locked;
+    ++stat_updates_;
     report_pacing();
     // Locked to vsync the game runs at display_hz / k, a little off its own rate (a Game
     // Boy game on a 180 Hz display: 59.99 instead of 59.73 fps). Audio is played back at
@@ -194,6 +228,8 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
             ++ran;
         }
         if (vsync_count_ >= k) vsync_count_ = 0;
+        // The refresh right after a game frame shows 1/k of the way from the previous one.
+        alpha_ = double(vsync_count_ + 1) / k;
     } else {
         acc_ += dt;
         if (acc_ > 0.25) acc_ = 1.0 / hz;  // back from a stall: don't fast-forward
@@ -203,6 +239,7 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
             acc_ -= 1.0 / hz;
             ++ran;
         }
+        alpha_ = std::clamp(acc_ * hz, 0.0, 1.0);
     }
     upload_frame();
 }
@@ -216,11 +253,12 @@ void ClassicSession::report_pacing() {
     }
     const double secs = double(now - stat_start_ns_) / 1e9;
     if (secs < 10.0) return;
-    SDL_Log("Classic pacing: %.2f game fps (wants %.3f), %s, audio queue max %.1f frames, ratio %.4f, audio drops %llu",
-            double(stat_frames_) / secs, core_->frame_hz(), stat_locked_ ? "locked to vsync" : "free-running",
-            stat_queue_max_, stat_ratio_, (unsigned long long)stat_drops_);
+    SDL_Log("Classic pacing: %.2f game fps (wants %.3f), %.1f presents/s, %s, audio queue max %.1f frames, ratio %.4f, audio drops %llu",
+            double(stat_frames_) / secs, core_->frame_hz(), double(stat_updates_) / secs,
+            stat_locked_ ? "locked to vsync" : "free-running", stat_queue_max_, stat_ratio_, (unsigned long long)stat_drops_);
     stat_start_ns_ = now;
     stat_frames_ = 0;
+    stat_updates_ = 0;
     stat_drops_ = 0;
     stat_queue_max_ = 0;
 }
@@ -231,6 +269,10 @@ void ClassicSession::draw(SDL_Renderer* r, int ww, int wh) {
     SDL_FRect src{float(c.x), float(c.y), float(c.w), float(c.h)};
     // Each system's real screen shape: 4:3 (NES/SNES), 10:9 (Game Boy), 3:2 (GBA).
     SDL_FRect dst = view::fit_rect(ww, wh, int(core_->display_aspect() * 10000), 10000);
+    if (enhanced_ && view_.ready()) {
+        view_.draw(r, dst, alpha_, c.y, c.h);
+        return;
+    }
     SDL_RenderTexture(r, tex_, &src, &dst);
 }
 

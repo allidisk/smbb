@@ -12,6 +12,7 @@ struct Module;
 }
 
 namespace smbg {
+namespace nes { struct FrameCapture; }
 
 // What the front end needs from an emulator core, NES or SNES. SDL-free so the
 // console tool can use it too.
@@ -45,6 +46,9 @@ public:
     // Shape of the visible picture on a real screen (4:3 TV, 10:9 Game Boy, 3:2 GBA).
     virtual double display_aspect() const { return 4.0 / 3.0; }
 
+    // Enhanced renderer (NES): have the PPU describe each frame it draws (null: stop).
+    virtual bool set_frame_capture(nes::FrameCapture* c) { (void)c; return false; }
+
     virtual Video video() = 0;
     virtual Crop visible() const = 0;  // in the current frame's pixels
     virtual double frame_hz() const = 0;
@@ -63,6 +67,9 @@ public:
     virtual bool save_state() { return false; }
     virtual bool load_state() { return false; }
     virtual bool has_state() const { return false; }
+    // A second, temporary slot (run-ahead): never touches the quick-save slot.
+    virtual bool save_temp_state() { return false; }
+    virtual bool load_temp_state() { return false; }
 
     // For tooling (RAM dumps).
     virtual const uint8_t* system_ram(size_t* size) = 0;

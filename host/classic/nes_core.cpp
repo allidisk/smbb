@@ -87,7 +87,11 @@ public:
         nes_.frame_rgba(rgba_.data());
         return Video{rgba_.data(), 256, 240, 256, PixelFormat::RGBA32};
     }
-    Crop visible() const override { return Crop{0, 8, 256, 224}; }  // TVs hid ~8 lines top and bottom
+    Crop visible() const override { return Crop{0, 8, 256, 224}; }
+    bool set_frame_capture(nes::FrameCapture* c) override {
+        nes_.ppu().capture = c;
+        return true;
+    }  // TVs hid ~8 lines top and bottom
     double frame_hz() const override { return 1789773.0 / 29780.5; }
 
     std::vector<float>& audio() override { return audio_; }
@@ -102,19 +106,33 @@ public:
         if (f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) m->clear_save_dirty();
     }
 
-    bool supports_states() const override { return module_ == nullptr; }
+    // Recompiled games too: the machine plus the recompiled code's parked call stack
+    // (runtime/nes/runner.hpp). Kept in memory for this session.
+    bool supports_states() const override { return true; }
     bool save_state() override {
-        if (module_) return false;
         slot_ = nes_.save_state();
+        if (module_) rt_slot_ = runner_.save();
         return true;
     }
     bool load_state() override {
-        if (module_ || !slot_) return false;
+        if (!slot_) return false;
         nes_.load_state(*slot_);
+        if (module_) runner_.load(rt_slot_);
         audio_.clear();
         return true;
     }
     bool has_state() const override { return slot_ != nullptr; }
+    bool save_temp_state() override {
+        temp_ = nes_.save_state();
+        if (module_) rt_temp_ = runner_.save();
+        return true;
+    }
+    bool load_temp_state() override {
+        if (!temp_) return false;
+        nes_.load_state(*temp_);
+        if (module_) runner_.load(rt_temp_);
+        return true;
+    }
 
     const uint8_t* system_ram(size_t* size) override {
         *size = 0x800;
@@ -128,6 +146,9 @@ private:
     const rt::Module* module_ = nullptr;
     rt::Runner runner_;
     std::unique_ptr<nes::Nes::Snapshot> slot_;
+    rt::Runner::Snapshot rt_slot_;
+    std::unique_ptr<nes::Nes::Snapshot> temp_;  // run-ahead
+    rt::Runner::Snapshot rt_temp_;
     std::vector<uint32_t> rgba_;
     std::vector<float> audio_;
     fs::path save_path_;

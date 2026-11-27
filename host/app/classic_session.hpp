@@ -8,6 +8,8 @@
 #include "classic/core.hpp"
 #include "classic/jukebox.hpp"
 #include "classic/movie.hpp"
+#include "app/enhanced_nes.hpp"
+#include "nes/ppu.hpp"
 #include "rom/importer.hpp"
 
 namespace smbg {
@@ -53,6 +55,19 @@ public:
     std::vector<int> take_heard() { return std::move(heard_); }
     const jukebox::Catalog* jukebox_target() const { return listener_.target(); }
 
+    // Enhanced renderer (NES; Story Mode, testable in Classic with F9/F10): interpolated
+    // high-refresh drawing, and run-ahead by one frame (which cancels the frame of latency
+    // interpolation adds). Returns false if this game can't (not an NES core).
+    bool set_enhanced(bool on);
+    bool enhanced() const { return enhanced_; }
+    void set_run_ahead(bool on) { run_ahead_ = on; }
+    bool run_ahead() const { return run_ahead_; }
+    // Testing: take input from a recording instead of the controller.
+    void play_movie(std::vector<MovieFrame> frames) {
+        playback_ = std::move(frames);
+        playback_pos_ = 0;
+    }
+
     // Draws the visible picture at 4:3, centered with black bars.
     void draw(SDL_Renderer* renderer, int window_w, int window_h);
 
@@ -73,12 +88,18 @@ private:
     double vsync_phase_ = 0.0;  // display refreshes elapsed, not yet counted
     double speed_ = 1.0;        // game speed relative to its own rate (see update)
     // Pacing diagnostics, logged every 10 s: game frames run vs. real time, audio queue.
-    uint64_t stat_start_ns_ = 0, stat_frames_ = 0, stat_drops_ = 0;
+    uint64_t stat_start_ns_ = 0, stat_frames_ = 0, stat_drops_ = 0, stat_updates_ = 0;
     double stat_queue_max_ = 0, stat_ratio_ = 1.0;
     bool stat_locked_ = false;
     void report_pacing();
     bool recompiled_ = false;
+    std::vector<MovieFrame> playback_;
+    size_t playback_pos_ = 0;
     jukebox::Listener listener_;
+    bool enhanced_ = false, run_ahead_ = true;
+    nes::FrameCapture capture_;
+    EnhancedNesView view_;
+    double alpha_ = 1.0;  // where between the last two game frames the display is
     std::vector<int> heard_;
 
     // Input recording

@@ -104,8 +104,9 @@ void Nes::run_frame() {
 // ---------------------------------------------------------------------------
 
 void Nes::set_no_slowdown(bool on, const std::vector<uint16_t>& wait_loop) {
-    watch_wait_ = !wait_loop.empty();
-    hold_enabled_ = on && watch_wait_;
+    watch_lag_ = !wait_loop.empty();
+    watch_pc_ = watch_lag_ || !hook_pcs_.empty();
+    hold_enabled_ = on && watch_lag_;
     if (wait_loop != wait_loop_) {
         wait_loop_ = wait_loop;
         lag_frames_ = held_cycles_ = 0;
@@ -113,7 +114,20 @@ void Nes::set_no_slowdown(bool on, const std::vector<uint16_t>& wait_loop) {
     hold_ = {};
 }
 
+void Nes::set_pc_hooks(std::vector<uint16_t> pcs, PcHook fn, void* ctx) {
+    hook_pcs_ = fn ? std::move(pcs) : std::vector<uint16_t>{};
+    hook_fn_ = fn;
+    hook_ctx_ = ctx;
+    watch_pc_ = watch_lag_ || !hook_pcs_.empty();
+}
+
 void Nes::note_pc(uint16_t pc) {
+    for (uint16_t a : hook_pcs_)
+        if (a == pc) {
+            hook_fn_(hook_ctx_, *this, pc);
+            break;
+        }
+    if (!watch_lag_) return;
     bool idle = false;
     for (uint16_t a : wait_loop_) idle |= a == pc;
     hold_.idle = idle;
@@ -127,7 +141,7 @@ void Nes::run_ppu() {
         return;
     }
     while (ppu_clock_ + 4 + uint64_t(ppu_offset) <= master_) {
-        if (watch_wait_ && ppu_.scanline() == 241 && ppu_.dot() == 1) {
+        if (watch_lag_ && ppu_.scanline() == 241 && ppu_.dot() == 1) {
             // Vertical blank is next. A game that reached its wait loop recently but isn't in it
             // now would lag this frame: everything but the CPU waits for it (begin_cycle).
             if (!hold_.done) {

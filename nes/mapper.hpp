@@ -57,6 +57,12 @@ public:
 
     // Maps a CPU address to an offset in PRG ROM (or -1), for coverage logging.
     virtual int32_t prg_offset(uint16_t addr) const { (void)addr; return -1; }
+    // The program ROM itself, for patching game data (M6: the lives counter's fixed tiles), or
+    // null. Copied with the mapper (clone), so a patch is part of every state.
+    virtual uint8_t* prg_rom(size_t* size) {
+        *size = 0;
+        return nullptr;
+    }
 
     // Battery / disk saves. Empty = nothing to save.
     virtual std::vector<uint8_t> save_data() const { return {}; }

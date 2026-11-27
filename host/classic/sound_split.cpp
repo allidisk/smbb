@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -54,10 +55,19 @@ bool parse_sound_split(const std::string& text, SoundSplitSpec& out, std::string
                 if (lo > hi || hi >= 0x800) return fail("own: not internal RAM");
                 out.own.push_back({uint16_t(lo), uint16_t(hi)});
             }
-        } else if (kw == "music" || kw == "effects") {
+        } else if (kw == "music") {
             for (const auto& a : args) {
-                if (!hex(a, v) || v >= 0x800) return fail(kw + " <addr>...");
-                (kw == "music" ? out.music : out.effects).push_back(uint16_t(v));
+                if (!hex(a, v) || v >= 0x800) return fail("music <addr>...");
+                out.music.push_back(uint16_t(v));
+            }
+        } else if (kw == "effects") {  // one effects voice: <addr>[&<mask>]...
+            auto& voice = out.effects.emplace_back();
+            for (const auto& a : args) {
+                const auto amp = a.find('&');
+                uint32_t mask = 0xFF;
+                if (!hex(a.substr(0, amp), v) || v >= 0x800 || (amp != std::string::npos && (!hex(a.substr(amp + 1), mask) || mask > 0xFF)))
+                    return fail("effects <addr>[&<mask>]...");
+                voice.push_back({uint16_t(v), uint8_t(mask)});
             }
         } else {
             return fail("unknown keyword '" + kw + "'");
@@ -84,18 +94,28 @@ const SoundSplitSpec* sound_split_for(GameId game) {
     return it == specs.end() ? nullptr : &it->second;
 }
 
+std::vector<uint16_t> SoundSplitSpec::effect_addrs() const {
+    std::vector<uint16_t> v;
+    for (const auto& voice : effects)
+        for (const auto& r : voice)
+            if (std::find(v.begin(), v.end(), r.addr) == v.end()) v.push_back(r.addr);
+    return v;
+}
+
 bool NesSoundSplit::init(const SoundSplitSpec& spec, const nes::CartInfo& cart, std::string* error) {
     spec_ = spec;
+    effect_addrs_ = spec.effect_addrs();
     owned_.fill(false);
     for (const auto& [lo, hi] : spec.own)
         for (int a = lo; a <= hi; ++a) owned_[size_t(a)] = true;
-    for (auto& v : voice_) {
-        if (!v.nes.load(cart, error)) return false;
-        v.nes.audio_only = true;
-        v.nes.apu().set_output_rate(48000);
-        v.nes.power();
-        v.debt = 0;
-        v.pending.clear();
+    voice_.clear();
+    for (size_t i = 0; i < 1 + spec.effects.size(); ++i) {
+        auto v = std::make_unique<Voice>();
+        if (!v->nes.load(cart, error)) return false;
+        v->nes.audio_only = true;
+        v->nes.apu().set_output_rate(48000);
+        v->nes.power();
+        voice_.push_back(std::move(v));
     }
     synced_ = false;
     called_ = false;
@@ -110,7 +130,7 @@ void NesSoundSplit::game_calls(nes::Nes& game) {
 }
 
 void NesSoundSplit::run_voice(int i, bool call, const nes::Mapper& banks) {
-    Voice& v = voice_[i];
+    Voice& v = *voice_[size_t(i)];
     nes::Nes& n = v.nes;
     nes::Cpu& cpu = n.cpu();
     const uint64_t start = n.cycles();
@@ -125,8 +145,20 @@ void NesSoundSplit::run_voice(int i, bool call, const nes::Mapper& banks) {
             n.apu() = *game_apu_;
             n.apu().samples().clear();
         }
-        // Only this voice's requests.
-        for (uint16_t a : i == 0 ? spec_.effects : spec_.music) ram[a] = 0;
+        // Only this voice's requests: the music voice none of the effects'; an effects voice
+        // none of the music's, and of the effects' only its own bits.
+        if (i == 0) {
+            for (uint16_t a : effect_addrs_) ram[a] = 0;
+        } else {
+            for (uint16_t a : spec_.music) ram[a] = 0;
+            const auto& mine = spec_.effects[size_t(i - 1)];
+            for (uint16_t a : effect_addrs_) {
+                uint8_t mask = 0;
+                for (const auto& r : mine)
+                    if (r.addr == a) mask |= r.mask;
+                ram[a] &= mask;
+            }
+        }
         n.take_mapper(*game_mapper_);
         // JSR to the sound routine with a return address of $FFFF: its RTS lands on $0000,
         // which the sound code never executes. No interrupts.
@@ -150,56 +182,66 @@ void NesSoundSplit::run_voice(int i, bool call, const nes::Mapper& banks) {
 bool NesSoundSplit::run_frame(std::vector<float>& out, const nes::Mapper& banks) {
     const bool call = called_ && game_mapper_;
     if (!call && !synced_) return false;  // not started yet: the game's own sound plays
-    const size_t before[2] = {voice_[0].pending.size(), voice_[1].pending.size()};
-    run_voice(0, call, banks);
-    run_voice(1, call, banks);
+    std::vector<size_t> before;
+    for (const auto& v : voice_) before.push_back(v->pending.size());
+    for (size_t i = 0; i < voice_.size(); ++i) run_voice(int(i), call, banks);
     static const char* dbg = std::getenv("SMBG_SPLIT_DEBUG");  // "lo-hi": per-voice loudness of those frames
     if (dbg) {
         int lo = 0, hi = -1;
         std::sscanf(dbg, "%d-%d", &lo, &hi);
         if (debug_frame_ >= lo && debug_frame_ <= hi) {
-            double r[2] = {};
-            for (int i = 0; i < 2; ++i) {
-                const auto& p = voice_[i].pending;
+            double r[2] = {};  // music; all effects voices together
+            std::string each;  // every effects voice's own loudness
+            for (size_t i = 0; i < voice_.size(); ++i) {
+                const auto& p = voice_[i]->pending;
                 double m = 0, q = 0;
                 const size_t n = p.size() - before[i];
                 for (size_t k = before[i]; k < p.size(); ++k) m += p[k];
                 m /= double(n ? n : 1);
                 for (size_t k = before[i]; k < p.size(); ++k) q += (p[k] - m) * (p[k] - m);
-                r[i] = std::sqrt(q / double(n ? n : 1));
+                const double rms = std::sqrt(q / double(n ? n : 1));
+                r[i ? 1 : 0] += rms;
+                if (i) {
+                    char b[16];
+                    std::snprintf(b, sizeof(b), " %.4f", rms);
+                    each += b;
+                }
             }
-            std::fprintf(stderr, "    frame %d: music %.4f effects %.4f%s\n", debug_frame_, r[0], r[1], call ? "" : " (no call)");
+            std::fprintf(stderr, "    frame %d: music %.4f effects %.4f [%s ]%s\n", debug_frame_, r[0], r[1], each.c_str(),
+                         call ? "" : " (no call)");
         }
     }
     ++debug_frame_;
     if (call) synced_ = true;
     called_ = false;
-    // Mix what both have.
-    auto& a = voice_[0].pending;
-    auto& b = voice_[1].pending;
-    const size_t m = std::min(a.size(), b.size());
-    for (size_t k = 0; k < m; ++k) out.push_back(a[k] + b[k]);
-    a.erase(a.begin(), a.begin() + long(m));
-    b.erase(b.begin(), b.begin() + long(m));
+    // Mix what all of them have.
+    size_t m = SIZE_MAX;
+    for (const auto& v : voice_) m = std::min(m, v->pending.size());
+    const size_t at = out.size();
+    out.resize(at + m, 0.0f);
+    for (auto& v : voice_) {
+        for (size_t k = 0; k < m; ++k) out[at + k] += v->pending[k];
+        v->pending.erase(v->pending.begin(), v->pending.begin() + long(m));
+    }
     return true;
 }
 
 std::unique_ptr<NesSoundSplit::State> NesSoundSplit::save() const {
     auto s = std::make_unique<State>();
-    for (int i = 0; i < 2; ++i) {
-        s->voice[i] = voice_[i].nes.save_state();
-        s->debt[i] = voice_[i].debt;
-        s->pending[i] = voice_[i].pending;
+    for (const auto& v : voice_) {
+        s->voice.push_back(v->nes.save_state());
+        s->debt.push_back(v->debt);
+        s->pending.push_back(v->pending);
     }
     s->synced = synced_;
     return s;
 }
 
 void NesSoundSplit::load(const State& s) {
-    for (int i = 0; i < 2; ++i) {
-        if (s.voice[i]) voice_[i].nes.load_state(*s.voice[i]);
-        voice_[i].debt = s.debt[i];
-        voice_[i].pending = s.pending[i];
+    for (size_t i = 0; i < voice_.size() && i < s.voice.size(); ++i) {
+        if (s.voice[i]) voice_[i]->nes.load_state(*s.voice[i]);
+        voice_[i]->debt = s.debt[i];
+        voice_[i]->pending = s.pending[i];
     }
     synced_ = s.synced;
     called_ = false;

@@ -1,7 +1,9 @@
 // ClassicCore for the NES / FDS games (our own emulator in nes/).
 #include <fstream>
+#include <sstream>
 
 #include "classic/core.hpp"
+#include "classic/lives.hpp"
 #include "classic/no_slowdown.hpp"
 #include "classic/sound_split.hpp"
 #include "classic/nes_carts.hpp"
@@ -179,6 +181,17 @@ public:
     bool no_slowdown() const override { return nes_.no_slowdown(); }
     // (Testing) frames that lagged since the game started being watched (set_no_slowdown).
     uint64_t lag_frames() const override { return nes_.lag_frames(); }
+    bool set_infinite_lives(bool on) override {
+        std::vector<uint16_t> pcs;
+        nes::Nes::PcHook fn = nullptr;
+        if (!module_ || !nes_lives_hooks(game_, pcs, fn)) return false;
+        if (on) nes_.set_pc_hooks(std::move(pcs), fn, nullptr);
+        else nes_.set_pc_hooks({}, nullptr, nullptr);
+        if (on != lives_) patch_lives_data(on);
+        lives_ = on;
+        return true;
+    }
+    bool infinite_lives() const override { return lives_; }
 
     const uint8_t* system_ram(size_t* size) override {
         *size = 0x800;
@@ -188,6 +201,34 @@ public:
     nes::Nes& nes() { return nes_; }
 
 private:
+    // Infinite lives' data patches (classic/lives.hpp): applied to the cartridge's program ROM,
+    // or the original bytes put back.
+    void patch_lives_data(bool on) {
+        size_t size = 0;
+        uint8_t* prg = nes_.mapper()->prg_rom(&size);
+        if (!prg) return;
+        if (!on) {
+            for (const auto& [at, b] : lives_original_) prg[at] = b;
+            lives_original_.clear();
+            return;
+        }
+        for (const LivesDataPatch& p : nes_lives_data_patches(game_)) {
+            std::vector<int> pat;
+            std::istringstream ps(p.pattern);
+            for (std::string t; ps >> t;) pat.push_back(t == "??" ? -1 : int(std::strtoul(t.c_str(), nullptr, 16)));
+            for (size_t i = 0; i + pat.size() <= size; ++i) {
+                bool ok = true;
+                for (size_t j = 0; j < pat.size() && ok; ++j) ok = pat[j] < 0 || prg[i + j] == pat[j];
+                if (!ok) continue;
+                for (size_t k = 0; k < p.bytes.size(); ++k) {
+                    const size_t at = i + size_t(p.at) + k;
+                    lives_original_.emplace_back(at, prg[at]);
+                    prg[at] = p.bytes[k];
+                }
+            }
+        }
+    }
+
     // The recompiled game calling its sound routine hands the voices its RAM and banks.
     void hook_sound() {
         if (!module_) return;
@@ -209,7 +250,8 @@ private:
     std::unique_ptr<NesSoundSplit> split_;
     std::unique_ptr<NesSoundSplit::State> split_slot_;
     std::vector<float> split_audio_;
-    bool split_on_ = false, ahead_ = false;
+    bool split_on_ = false, ahead_ = false, lives_ = false;
+    std::vector<std::pair<size_t, uint8_t>> lives_original_;  // bytes the lives data patches replaced
     nes::Nes nes_;
     const rt::Module* module_ = nullptr;
     rt::Runner runner_;

@@ -171,6 +171,7 @@ add_library(smbg_classic STATIC
   ${SMBG_TRACK_SOURCES}
   host/classic/nes_carts.cpp
   host/classic/no_slowdown.cpp
+  host/classic/lives.cpp
   host/classic/nes_core.cpp
   host/classic/sound_split.cpp
   host/classic/snes_sound_split.cpp

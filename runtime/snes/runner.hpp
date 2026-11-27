@@ -46,6 +46,16 @@ void set_tracing(bool on, std::vector<uint32_t>* stream = nullptr);
 void set_no_slowdown(bool on, const std::vector<uint32_t>& wait_loop);
 bool no_slowdown();
 uint64_t lag_frames();  // since the wait loop was set: lagged (on: holds that ran out of time)
+
+// Instruction hooks (M6, infinite lives): `fn` runs just before the instruction at any of
+// `pcs` (24-bit addresses) and may change registers and memory (with these accessors).
+using PcHook = void (*)(void* ctx, uint32_t pc);
+void set_pc_hooks(std::vector<uint32_t> pcs, PcHook fn, void* ctx);
+uint16_t& cpu_a();  // (8-bit A: the low byte)
+uint16_t& cpu_x();
+uint16_t& cpu_y();
+uint8_t* wram();                 // 128 KiB of work RAM ($7E0000)
+uint8_t peek(uint32_t addr);     // a byte on the CPU bus, without side effects (ROM, code)
 std::vector<uint32_t> last_trace();
 
 // Reference side: record the address of every instruction bsnes's own interpreter runs

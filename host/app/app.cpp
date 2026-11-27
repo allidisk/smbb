@@ -229,6 +229,14 @@ int App::run(const AppOptions& opts) {
                     show_toast("SOUND: NOT FOR THIS GAME YET");
                 continue;
             }
+            // Infinite lives test (M6): F4.
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing && e.key.key == SDLK_F4) {
+                if (classic_.set_infinite_lives(!classic_.infinite_lives()))
+                    show_toast(classic_.infinite_lives() ? "LIVES: INFINITE" : "LIVES: ORIGINAL");
+                else
+                    show_toast("LIVES: NOT FOR THIS GAME YET");
+                continue;
+            }
             // No slowdown test (M6): F6.
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing && e.key.key == SDLK_F6) {
                 if (classic_.set_no_slowdown(!classic_.no_slowdown()))
@@ -388,6 +396,7 @@ bool App::init(const AppOptions& opts) {
         const bool enh = suffix("+enh");
         const bool split = suffix("+split");
         const bool fast = suffix("+noslow");
+        const bool lives = suffix("+lives");
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
         if (key == "smb1-recomp") start_classic(GameId::SMB1, true);
@@ -398,6 +407,7 @@ bool App::init(const AppOptions& opts) {
         if (enh) classic_.set_enhanced(true);
         if (split) classic_.set_independent_sound(true);
         if (fast) classic_.set_no_slowdown(true);
+        if (lives) classic_.set_infinite_lives(true);
         if (!opts.movie_path.empty()) {
             Movie mv;
             std::string err;

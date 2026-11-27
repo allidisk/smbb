@@ -122,6 +122,23 @@ add_test(NAME no_slowdown_smw_yi1 COMMAND smbg-tool lag-test smw --max-lag 38 --
 add_test(NAME no_slowdown_smw_yi2 COMMAND smbg-tool lag-test smw --max-lag 30 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi2_bot_run.smbgmov)
 set_tests_properties(no_slowdown_smb2u_crowds no_slowdown_smw_yi1 no_slowdown_smw_yi2 PROPERTIES LABELS lag SKIP_RETURN_CODE 77)
 
+# Infinite lives (M6, classic/lives.hpp): with them, no life is ever lost (the deaths in the
+# recordings), and 1-Ups pay out as the approved table says. SMB1 and SMW also start with 99
+# coins mid-run, so the next coin is the 100th (no life, no 1-up sound). The user's SMB2 and SMB3
+# recordings meet a 1-up mushroom (a heart) and a 1-up brick (a 10-coin brick).
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME lives_${game} COMMAND smbg-tool lives-test ${game} --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
+  set_tests_properties(lives_${game} PROPERTIES LABELS lives SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME lives_smb1_coins COMMAND smbg-tool lives-test smb1 --poke 75e=63@600 --expect BC1B --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb1_bot_run.smbgmov)
+add_test(NAME lives_smb2u_mushroom COMMAND smbg-tool lives-test smb2u --expect 904C --expect 9056 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2u_crowds.smbgmov)
+add_test(NAME lives_smb3_block COMMAND smbg-tool lives-test smb3 --expect B716 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb3_blocks_pipes.smbgmov)
+add_test(NAME lives_smw COMMAND smbg-tool lives-test smw --poke dbf=63@3900 --expect 8F2F --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi2_bot_run.smbgmov)
+add_test(NAME lives_smb1_block COMMAND smbg-tool lives-test smb1 --expect BCEE --expect BD0F --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb1_hidden_1up.smbgmov)
+add_test(NAME lives_smb2j_block COMMAND smbg-tool lives-test smb2j --expect 88AF --expect 88D0 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2j_1up_block.smbgmov)
+add_test(NAME lives_smb2u_bonus_chance COMMAND smbg-tool lives-test smb2u --expect EA76 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2u_bonus_chance.smbgmov)
+set_tests_properties(lives_smb2u_bonus_chance lives_smb1_coins lives_smb2u_mushroom lives_smb3_block lives_smw lives_smb1_block lives_smb2j_block PROPERTIES LABELS lives SKIP_RETURN_CODE 77)
+
 # SMB3's pipe into 1-1's bonus room runs code the recompiler doesn't cover (the interpreter):
 # its calls to the sound routine have to reach the voices too, or they fall silent.
 add_test(NAME split_sound_smb3_blocks_pipes COMMAND smbg-tool split-sound-test smb3 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb3_blocks_pipes.smbgmov)

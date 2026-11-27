@@ -6,7 +6,10 @@
 // SMB1 cuts out a music voice. Here the game's own sound routine also runs in two extra
 // "voices" every frame, each a small NES of its own (CPU, RAM, cartridge banks, APU; no PPU):
 //  - the music voice only ever gets the game's music requests (and pause),
-//  - the effects voice only ever gets its sound-effect requests.
+//  - each effects voice only ever gets its share of the sound-effect requests (sound.cfg's
+//    `effects` lines: a queue, or some bits of one). The games give each effect queue a channel,
+//    and some queues share one, so in the original one effect cuts another off (SMB3's P-meter
+//    ringing and its tail wag; a coin while gliding). With a voice each, they overlap.
 // Each keeps its own copy of the sound routine's RAM; the rest of the game's RAM and its bank
 // layout are copied in at the moment the game calls the routine, so both see exactly what the
 // real one sees. Their sound is mixed. The game itself is untouched: its own sound routine
@@ -29,7 +32,13 @@ struct SoundSplitSpec {
     uint16_t play = 0;      // the sound routine
     int32_t play_rom = -1;  // ...and the ROM offset it must be at (banked games), or -1
     std::vector<std::pair<uint16_t, uint16_t>> own;  // RAM ranges only the sound routine uses
-    std::vector<uint16_t> music, effects;            // request bytes for each voice
+    std::vector<uint16_t> music;                     // the music voice's request bytes
+    struct Request {
+        uint16_t addr = 0;
+        uint8_t mask = 0xFF;  // the bits of the request byte this voice gets
+    };
+    std::vector<std::vector<Request>> effects;  // each effects voice's requests
+    std::vector<uint16_t> effect_addrs() const;  // every effects request byte (once each)
 };
 
 bool parse_sound_split(const std::string& text, SoundSplitSpec& out, std::string* error);
@@ -56,9 +65,9 @@ public:
 
     // Save states (the voices are part of the game's sound).
     struct State {
-        std::unique_ptr<nes::Nes::Snapshot> voice[2];
-        double debt[2] = {};
-        std::vector<float> pending[2];
+        std::vector<std::unique_ptr<nes::Nes::Snapshot>> voice;
+        std::vector<double> debt;
+        std::vector<std::vector<float>> pending;
         bool synced = false;
     };
     std::unique_ptr<State> save() const;
@@ -73,7 +82,8 @@ private:
     void run_voice(int i, bool call, const nes::Mapper& banks);
 
     SoundSplitSpec spec_;
-    Voice voice_[2];  // 0 music, 1 effects
+    std::vector<std::unique_ptr<Voice>> voice_;  // 0 music, then the effects voices
+    std::vector<uint16_t> effect_addrs_;
     std::array<bool, 0x800> owned_{};
     std::array<uint8_t, 0x800> game_ram_{};
     std::unique_ptr<nes::Mapper> game_mapper_;

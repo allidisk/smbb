@@ -56,6 +56,12 @@ public:
     // (Out of line: it is called at every instruction of the recompiled games while watching,
     // and inlining it there would bloat them.)
     void note_pc(uint16_t pc);
+
+    // Instruction hooks (M6, infinite lives): `fn` runs just before the instruction at any of
+    // `pcs` (CPU addresses; the hook checks the bank or the code bytes itself), and may change
+    // registers and memory. Recompiled games only (their runtime reports each instruction).
+    using PcHook = void (*)(void* ctx, Nes& nes, uint16_t pc);
+    void set_pc_hooks(std::vector<uint16_t> pcs, PcHook fn, void* ctx);
     uint64_t held_cycles() const { return held_cycles_; }  // (debugging) CPU cycles run while held
 
     struct Snapshot {
@@ -144,9 +150,12 @@ private:
     bool oam_dma_pending_ = false;
     uint8_t oam_dma_page_ = 0;
 public:
-    bool watch_wait_ = false;  // (read by the runtime's poll; set with set_no_slowdown)
+    bool watch_pc_ = false;  // (read by the runtime's poll: report instructions to note_pc)
 private:
-    bool hold_enabled_ = false;
+    bool watch_lag_ = false, hold_enabled_ = false;
+    std::vector<uint16_t> hook_pcs_;
+    PcHook hook_fn_ = nullptr;
+    void* hook_ctx_ = nullptr;
     std::vector<uint16_t> wait_loop_;
     Hold hold_;
     uint64_t held_cycles_ = 0, lag_frames_ = 0;

@@ -58,6 +58,10 @@ public:
     virtual bool set_no_slowdown(bool on) { (void)on; return false; }
     virtual bool no_slowdown() const { return false; }
     virtual uint64_t lag_frames() const { return 0; }  // (testing) frames that lagged since set_no_slowdown
+    // Infinite lives (M6; classic/lives.hpp): no game overs, 1-Ups become coins and the like.
+    // False if this game can't (the recompiled games only).
+    virtual bool set_infinite_lives(bool on) { (void)on; return false; }
+    virtual bool infinite_lives() const { return false; }
     // Super NES frame capture (M6, the enhanced SMW renderer): every frame drawn is described
     // into *c (snes/capture.hpp); null turns it off. `ppu_draws` false turns the PPU's own
     // drawing off (the enhanced renderer draws from the capture; the game can't tell). False if

@@ -1,4 +1,5 @@
 #include "runtime/snes/rt65816.hpp"
+#include "runtime/snes/runner.hpp"
 
 namespace smbg::rt816 {
 
@@ -48,8 +49,20 @@ void Rt::fallback() {
 
 // Unknown code: bsnes's own interpreter, one instruction at a time, with the same
 // interrupt handling as CPU::main(), until a return pops above the entry stack depth.
+namespace {
+// Instruction hooks (set_pc_hooks): here, not in Rt, so the generated code needn't change.
+std::vector<uint32_t> g_hook_pcs;
+PcHook g_hook_fn = nullptr;
+void* g_hook_ctx = nullptr;
+}  // namespace
+
 void Rt::note_pc(uint32_t pc) {
     if (tracing) trace_pc(pc);
+    for (uint32_t a : g_hook_pcs)
+        if (a == pc) {
+            g_hook_fn(g_hook_ctx, pc);
+            break;
+        }
     if (wait_loop.empty()) return;
     bool idle = false;
     for (uint32_t a : wait_loop) idle |= a == pc;
@@ -117,6 +130,7 @@ void log_missing(Rt&, uint32_t k) {
 }
 bool g_tracing = false;
 std::vector<uint32_t> g_wait_loop;
+void update_watching();
 std::vector<uint32_t>* g_stream = nullptr;
 void (*g_ref_fn)(uint32_t, void*) = nullptr;
 void* g_ref_ctx = nullptr;
@@ -149,7 +163,7 @@ void install(const Module* m) {
         g_rt.tracing = g_tracing;
         g_rt.stream = g_stream;
         g_rt.wait_loop = g_wait_loop;
-        g_rt.watching = g_tracing || !g_wait_loop.empty();
+        update_watching();
     }
     SuperFamicom::CPU::smbgHook = m ? &hook_main : nullptr;
 }
@@ -167,14 +181,14 @@ void clear_stats() {
 void set_tracing(bool on, std::vector<uint32_t>* stream) {
     g_rt.tracing = g_tracing = on;
     g_rt.stream = g_stream = stream;
-    g_rt.watching = g_tracing || !g_wait_loop.empty();
+    update_watching();
 }
 
 void set_no_slowdown(bool on, const std::vector<uint32_t>& wait_loop) {
     auto& c = SuperFamicom::cpu;
     if (wait_loop != g_wait_loop) c.smbgLagFrames = 0;
     g_rt.wait_loop = g_wait_loop = wait_loop;
-    g_rt.watching = g_tracing || !g_wait_loop.empty();
+    update_watching();
     c.smbgWatchWait = !wait_loop.empty();
     c.smbgHoldOn = on && c.smbgWatchWait;
     c.smbgHold = c.smbgIdle = false;
@@ -182,6 +196,22 @@ void set_no_slowdown(bool on, const std::vector<uint32_t>& wait_loop) {
     c.smbgSinceIdle = 99;
 }
 bool no_slowdown() { return SuperFamicom::cpu.smbgHoldOn; }
+
+namespace {
+void update_watching() { g_rt.watching = g_tracing || !g_wait_loop.empty() || !g_hook_pcs.empty(); }
+}  // namespace
+
+void set_pc_hooks(std::vector<uint32_t> pcs, PcHook fn, void* ctx) {
+    g_hook_pcs = fn ? std::move(pcs) : std::vector<uint32_t>{};
+    g_hook_fn = fn;
+    g_hook_ctx = ctx;
+    update_watching();
+}
+uint16_t& cpu_a() { return SuperFamicom::cpu.r.a.w; }
+uint16_t& cpu_x() { return SuperFamicom::cpu.r.x.w; }
+uint16_t& cpu_y() { return SuperFamicom::cpu.r.y.w; }
+uint8_t* wram() { return SuperFamicom::cpu.wram; }
+uint8_t peek(uint32_t addr) { return uint8_t(SuperFamicom::cpu.readDisassembler(addr)); }
 uint64_t lag_frames() { return SuperFamicom::cpu.smbgLagFrames; }
 std::vector<uint32_t> last_trace() {
     std::vector<uint32_t> v;

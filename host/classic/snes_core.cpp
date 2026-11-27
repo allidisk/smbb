@@ -12,6 +12,7 @@
 #include <string>
 
 #include "classic/core.hpp"
+#include "classic/lives.hpp"
 #include "classic/no_slowdown.hpp"
 #include "classic/snes_sound_split.hpp"
 #include "libretro.h"
@@ -68,6 +69,7 @@ public:
         }
         if (recompiled_) {
             rt816::set_no_slowdown(false, {});  // (process-wide: not for the next game)
+            rt816::set_pc_hooks({}, nullptr, nullptr);
             rt816::install(nullptr);
         }
         if (capturing_) rt816::set_ppu_capture(nullptr);
@@ -260,6 +262,18 @@ public:
     }
     bool no_slowdown() const override { return recompiled_ && rt816::no_slowdown(); }
     uint64_t lag_frames() const override { return rt816::lag_frames(); }
+    // Infinite lives (classic/lives.hpp): recompiled only.
+    bool set_infinite_lives(bool on) override {
+        if (!recompiled_) return false;
+        std::vector<uint32_t> pcs;
+        rt816::PcHook fn = nullptr;
+        smw_lives_hooks(pcs, fn);
+        if (on) rt816::set_pc_hooks(std::move(pcs), fn, nullptr);
+        else rt816::set_pc_hooks({}, nullptr, nullptr);
+        lives_ = on;
+        return true;
+    }
+    bool infinite_lives() const override { return lives_; }
     // The temporary state is run-ahead's: the frame between saving it and loading it is the one
     // run ahead, which makes no sound (see rt816::set_run_ahead_frame).
     bool save_temp_state() override {
@@ -469,7 +483,7 @@ private:
     std::vector<rt816::ApuWrite> port_log_;
     std::vector<float> split_audio_;
     std::vector<uint8_t> spc_image_;
-    bool split_on_ = false, ahead_ = false;
+    bool split_on_ = false, ahead_ = false, lives_ = false;
     uint64_t frames_ = 0;
 };
 

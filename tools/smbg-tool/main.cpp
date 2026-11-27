@@ -61,6 +61,7 @@
 #include "classic/core.hpp"
 #include "classic/movie.hpp"
 #include "classic/jukebox.hpp"
+#include "classic/lives.hpp"
 #include "classic/snes_sound_split.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
@@ -1582,6 +1583,123 @@ int cmd_compose_test(int argc, char** argv) {
 // app's enhanced renderer does (each frame, then one frame ahead and back) and checks that
 // every run-ahead frame matches the real frame that follows when the input is unchanged, and
 // that the sprite pairing over the shown frames has no big jumps.
+// ---- lives-test: infinite lives (M6) --------------------------------------------------
+// Plays a recording on the recompiled game as the original and with infinite lives: with them
+// the lives counter must never go down (no game over), and every hook that changed something
+// is listed (which 1-Ups the recording met and what they turned into).
+int cmd_lives_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    std::string movie_path;
+    struct Poke { unsigned addr, value; int frame; };
+    std::vector<Poke> pokes;  // --poke <hex addr>=<hex value>@<frame>: set a RAM byte (both passes)
+    std::vector<uint16_t> expect;
+    bool noslow = false;
+    std::vector<std::pair<int, std::string>> png_at;
+    std::string srm_path;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--poke" && i + 1 < argc) {
+            Poke pk{};
+            if (std::sscanf(argv[++i], "%x=%x@%d", &pk.addr, &pk.value, &pk.frame) == 3) pokes.push_back(pk);
+        } else if (a == "--copy" && i + 1 < argc) {  // --copy <hex dst>=<hex src>@<frame>: copy a RAM byte
+            Poke pk{};
+            if (std::sscanf(argv[++i], "%x=%x@%d", &pk.addr, &pk.value, &pk.frame) == 3) {
+                pk.value |= 0x80000000u;  // (marks a copy: value is the source address)
+                pokes.push_back(pk);
+            }
+        } else if (a == "--png-at" && i + 2 < argc) {  // --png-at <frame> <file>: a screenshot with infinite lives
+            png_at.emplace_back(std::atoi(argv[i + 1]), argv[i + 2]);
+            i += 2;
+        } else if (a == "--srm" && i + 1 < argc) {  // start from a copy of this save file (the app's saves/<game>.srm)
+            srm_path = argv[++i];
+        } else if (a == "--noslow") {  // replay with no slowdown on (recordings made with F6)
+            noslow = true;
+        } else if (a == "--expect" && i + 1 < argc) {  // a hook (address, low 16 bits) that must change something
+            expect.push_back(uint16_t(std::strtoul(argv[++i], nullptr, 16)));
+        }
+    }
+    smbg::GameId id;
+    uint32_t lives_addr = 0x075A;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA, lives_addr = 0x04ED;
+    else if (game == "smb3") id = smbg::GameId::SMB3, lives_addr = 0x0736;
+    else if (game == "smw") id = smbg::GameId::SMW, lives_addr = 0x0DBE;
+    else return usage();
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "lives-test: %s\n", err.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    std::vector<int> lives[2];
+    for (int pass = 0; pass < 2; ++pass) {
+        const fs::path pass_dir = save_dir / ("pass" + std::to_string(pass));
+        if (!srm_path.empty()) {  // (the save's name in the folder: the game's key, as the app uses)
+            std::error_code ec;
+            fs::create_directories(pass_dir, ec);
+            fs::copy_file(srm_path, pass_dir / fs::path(srm_path).filename(), fs::copy_options::overwrite_existing, ec);
+        }
+        auto core = smbg::make_classic_core(roms, id, pass_dir, true, &err);
+        if (!core) return 77;
+        core->power();
+        if (pass == 1 && !core->set_infinite_lives(true)) {
+            std::printf("lives-test %s: no infinite lives for this game yet\n", game.c_str());
+            return 2;
+        }
+        if (noslow) core->set_no_slowdown(true);
+        smbg::clear_lives_hook_changes();
+        for (size_t f = 0; f < mv.frames.size(); ++f) {
+            const auto& in = mv.frames[f];
+            if (in.flags & smbg::MovieFrame::kReset) core->reset();
+            core->set_buttons(in.buttons);
+            core->run_frame();
+            core->audio().clear();
+            size_t sz = 0;
+            uint8_t* r = const_cast<uint8_t*>(core->system_ram(&sz));
+            for (const Poke& pk : pokes)
+                if (pk.frame == int(f) && pk.addr < sz) {
+                    const unsigned src = pk.value & 0x7FFFFFFFu;
+                    r[pk.addr] = (pk.value & 0x80000000u) ? (src < sz ? r[src] : 0) : uint8_t(pk.value);
+                }
+            lives[pass].push_back(lives_addr < sz ? r[lives_addr] : -1);
+            if (pass == 1 && std::getenv("SMBG_LIVES_TRACE")) std::fprintf(stderr, "frame %zu\n", f);
+            if (pass == 1)
+                for (const auto& [pf, file] : png_at)
+                    if (pf == int(f)) write_png_video(file, core->video());
+        }
+    }
+    auto drops = [](const std::vector<int>& v) {
+        int n = 0;
+        for (size_t f = 1; f < v.size(); ++f)
+            if (v[f] < v[f - 1] && v[f - 1] != 0xFF) ++n;  // (0xFF: SMB1's "no lives" marker on the title)
+        return n;
+    };
+    auto gains = [](const std::vector<int>& v) {
+        int n = 0;
+        for (size_t f = 1; f < v.size(); ++f)
+            if (v[f] > v[f - 1] && v[f - 1] != 0xFF) ++n;
+        return n;
+    };
+    const int d0 = drops(lives[0]), d1 = drops(lives[1]);
+    std::printf("lives-test %s: %zu frames; lives lost: %d original, %d with infinite lives; lives gained: %d / %d (ends at %d / %d)\n",
+                game.c_str(), mv.frames.size(), d0, d1, gains(lives[0]), gains(lives[1]), lives[0].back(), lives[1].back());
+    for (const auto& [pc, n] : smbg::lives_hook_changes()) std::printf("  hook $%04X changed something %llu times\n", pc, (unsigned long long)n);
+    bool met = true;
+    for (uint16_t pc : expect)
+        if (!smbg::lives_hook_changes().count(pc)) {
+            std::printf("  expected hook $%04X never changed anything\n", pc);
+            met = false;
+        }
+    return d1 == 0 && met ? 0 : 1;
+}
+
 // ---- lag-test: no slowdown (M6) ---------------------------------------------------------
 // Plays a recording on the recompiled game as the original (counting the frames that lag)
 // and with no slowdown: no frame may lag (beyond `--max-lag`), and the sound must keep its
@@ -2656,6 +2774,7 @@ int main(int argc, char** argv) {
     if (cmd == "runahead-test") return cmd_runahead_test(argc, argv);
     if (cmd == "frame-times") return cmd_frame_times(argc, argv);
     if (cmd == "lag-test") return cmd_lag_test(argc, argv);
+    if (cmd == "lives-test") return cmd_lives_test(argc, argv);
     if (cmd == "sound-map") return cmd_sound_map(argc, argv);
     if (cmd == "apu-log") return cmd_apu_log(argc, argv);
     if (cmd == "split-sound-test") return cmd_split_sound_test(argc, argv);

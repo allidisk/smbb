@@ -195,7 +195,11 @@ Optional bonus content:
 - **Infinite (default):** no lives counter and no game overs. A death restarts you the way that game normally does after losing a life.
 - **Every 1-Up item becomes coins while infinite lives are on**, since a 1-Up would be useless:
   - A 1-Up Mushroom coming out of a block becomes a **multi-coin block** (in SMB1, SMB3 and the Lost Levels bonus, which already have multi-coin blocks).
-  - Other 1-Up sources become coins where there's no block to swap: SMB2's 1-Up mushrooms in Subspace and in grass, SMB3's Toad House and roulette 1-Ups, SMW's 1-Up mushrooms, 3-Up moons and Yoshi-coin bonus. Each is mapped to a coin payout in that game's own style (decided: game style, not a flat amount; bigger rewards pay more, e.g. a 3-Up moon more than a mushroom). The exact table per game is written at M6 for you to check.
+  - Other 1-Up sources become coins where there's no block to swap: SMB3's end-of-level cards, SMW's 1-Up mushrooms, 3-Up moons, Yoshi-coin bonus and bonus game (10 coins per life in both). Each is mapped to a payout in that game's own style (decided: game style, not a flat amount; bigger rewards pay more, e.g. a 3-Up moon more than a mushroom).
+  - **The table is approved** (`docs/milestones/M6-lives.md`). Also decided:
+    - Chains that would give "1UP" (stomps, shells, stars) give the chain's top score (8000) instead; the Lost Levels flagpole 1-Up gives 5000.
+    - SMB3's Spade panel roulette gives the power-up you match into your inventory (mushroom, flower, star).
+    - **SMB2:** a 1-Up mushroom refills your health and adds one extra heart for the rest of the area; each life a Bonus Chance win would pay becomes an extra slot spin.
   - The 100-coin 1-Up is skipped while infinite lives are on.
 - **Original:** each game's own lives and game-over rules, with its normal 1-Ups.
 
@@ -669,13 +673,15 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 ### M6 — Story Mode enhancements, part 1 (high refresh rate + QoL)
 - Fixed-tick and interpolated renderer for all 5 games, with **1 frame of run-ahead by default** so interpolation adds no latency (decision row 23). No-flicker, rewind, save states, settings menu.
 - **Order:** save states for the recompiled games (the native call stack is part of the state; it's needed for run-ahead, rewind and quick saves), then the frame compositor (rebuilds each frame from PPU state; also the base for M7 widescreen), then interpolation, then run-ahead.
-- ✅ Independent music and sound effects for all 5 games (F7 to test; on by default in Story). Infinite-lives toggle with the 1-Up → coin swaps.
+- ✅ Independent music and sound effects for all 5 games (F7 to test; on by default in Story).
+- ✅ Infinite-lives toggle with the 1-Up → coin swaps (F4 to test; the approved table: docs/milestones/M6-lives.md).
 - ✅ **No slowdown** for all 5 games (§5.1, decision row 26; F6 to test): on by default in Story, Freeplay and Remix, with a settings switch. Classic keeps the original slowdown.
 - ✅ **Done: SMB3 sprite layering in the enhanced renderer.** Things coming out of or going into a block or pipe (a mushroom out of a ? block, Mario in a pipe) show on top of it. SMB3 hides them with the PPU's sprite-priority quirk: a lower-numbered sprite that is "behind the background" also hides higher-numbered sprites at the same pixel, even front ones, so the background shows through. The enhanced renderer draws sprites by layer instead, so it must apply that rule (found in testing, M6).
 - 🛑 **Test:** 120/144/240 Hz smoothness. Look hardest for interpolation artifacts (teleports, scrolling seams). Listen for music dropouts during heavy sound-effect moments: jumping, stomping, coins, pipes.
 
 ### M7 — Story Mode enhancements, part 2 (widescreen)
 - Widescreen PPU rendering plus per-game patches (level decode, spawn edges, camera limits, HUD). One game at a time: SMB1 → SMB3 → SMW → SMB2, then the Lost Levels bonus adventure (SMB2's vertical levels and screen-based enemy logic are the weirdest).
+- **SMB3's right-edge column glitch** (reported in M6 testing): in horizontal levels the leftmost and rightmost visible tile columns are the same nametable column, so the one being rewritten shows at the right edge with half-old colours (the original does it too). Widescreen draws columns from the level's own decoded data (SMB3 keeps it in cartridge RAM, palettes follow from tile numbers), which also draws that edge correctly. Decided: no interim mask; fixed here, in the smooth view and the new modes only (Classic stays original).
 - 🛑 **Test:** widescreen in each game. Look for pop-in, broken scroll stops, enemies acting differently.
 
 ### M7b — Ability backports (§5.1b)

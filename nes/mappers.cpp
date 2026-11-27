@@ -21,6 +21,10 @@ public:
     }
     uint8_t* work_ram() override { return prg_ram_.data(); }
     size_t work_ram_size() const override { return prg_ram_.size(); }
+    uint8_t* prg_rom(size_t* size) override {
+        *size = info_.prg.size();
+        return info_.prg.data();
+    }
     std::vector<uint8_t> save_data() const override { return info_.battery ? prg_ram_ : std::vector<uint8_t>{}; }
     bool load_save_data(const std::vector<uint8_t>& d) override {
         if (!info_.battery || d.size() != prg_ram_.size()) return false;

@@ -9,6 +9,7 @@
 #include "classic/jukebox.hpp"
 #include "classic/movie.hpp"
 #include "app/enhanced_nes.hpp"
+#include "app/enhanced_snes.hpp"
 #include "nes/ppu.hpp"
 #include "rom/importer.hpp"
 
@@ -55,13 +56,22 @@ public:
     std::vector<int> take_heard() { return std::move(heard_); }
     const jukebox::Catalog* jukebox_target() const { return listener_.target(); }
 
-    // Enhanced renderer (NES; Story Mode, testable in Classic with F9/F10): interpolated
-    // high-refresh drawing, and run-ahead by one frame (which cancels the frame of latency
-    // interpolation adds). Returns false if this game can't (not an NES core).
+    // Enhanced renderer (NES and Super Mario World; Story Mode, testable in Classic with
+    // F9/F10): interpolated high-refresh drawing, and run-ahead by one frame (which cancels the
+    // frame of latency interpolation adds). Returns false if this game can't.
     bool set_enhanced(bool on);
     bool enhanced() const { return enhanced_; }
     void set_run_ahead(bool on) { run_ahead_ = on; }
+    // Independent music and sound effects (M6; testable in Classic with F7): an effect never
+    // cuts out the music. False if this game can't (yet).
+    bool set_independent_sound(bool on) { return core_ && core_->set_independent_sound(on); }
+    bool independent_sound() const { return core_ && core_->independent_sound(); }
     bool run_ahead() const { return run_ahead_; }
+    // Testing: silent (the sound still runs, so pacing is the same).
+    void set_muted(bool m) {
+        muted_ = m;
+        if (stream_) SDL_SetAudioStreamGain(stream_, m ? 0.0f : 1.0f);
+    }
     // Testing: take input from a recording instead of the controller.
     void play_movie(std::vector<MovieFrame> frames) {
         playback_ = std::move(frames);
@@ -96,9 +106,17 @@ private:
     std::vector<MovieFrame> playback_;
     size_t playback_pos_ = 0;
     jukebox::Listener listener_;
+    bool muted_ = false;
     bool enhanced_ = false, run_ahead_ = true;
     nes::FrameCapture capture_;
     EnhancedNesView view_;
+    bool snes_enhanced_ = false;  // the Super NES renderer is the one in use
+    snes::FrameCapture snes_capture_;
+    EnhancedSnesView snes_view_;
+    void push_view() {
+        if (snes_enhanced_) snes_view_.push(snes_capture_);
+        else view_.push(capture_);
+    }
     double alpha_ = 1.0;  // where between the last two game frames the display is
     std::vector<int> heard_;
 

@@ -43,6 +43,10 @@ void Rt::interpret(uint16_t addr) {
         const uint8_t op = nes->mapper()->cpu_read(c.pc, 0);
         const bool returns = op == 0x60 || op == 0x40;
         const bool indirect = returns || op == 0x6C;
+        // A call to the watched routine (the sound split's) counts here too, as in rt::jsr.
+        if (op == 0x20 && on_call &&
+            uint16_t(nes->mapper()->cpu_read(uint16_t(c.pc + 1), 0) | nes->mapper()->cpu_read(uint16_t(c.pc + 2), 0) << 8) == call_watch)
+            on_call(*this);
         c.step();  // one instruction, plus any interrupt sequence it triggers
         // Where RTS/RTI/JMP (ind) lead are places compiled code would have to dispatch to:
         // log them too, so one run discovers a whole chain of them for the recompiler.

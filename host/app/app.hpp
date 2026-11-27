@@ -111,6 +111,7 @@ private:
     double display_hz_ = 60.0;
     int classic_index_ = 0;
     bool paused_ = false;
+    bool focus_pause_ = true;  // pause when the window loses focus (off for test runs: recordings, screenshots)
     int pause_index_ = 0;
     static constexpr int kPauseItems = 5;
     std::string toast_;  // short message over the game ("STATE SAVED")

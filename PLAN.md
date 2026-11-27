@@ -195,7 +195,7 @@ Optional bonus content:
 - **Infinite (default):** no lives counter and no game overs. A death restarts you the way that game normally does after losing a life.
 - **Every 1-Up item becomes coins while infinite lives are on**, since a 1-Up would be useless:
   - A 1-Up Mushroom coming out of a block becomes a **multi-coin block** (in SMB1, SMB3 and the Lost Levels bonus, which already have multi-coin blocks).
-  - Other 1-Up sources become coins where there's no block to swap: SMB2's 1-Up mushrooms in Subspace and in grass, SMB3's Toad House and roulette 1-Ups, SMW's 1-Up mushrooms, 3-Up moons and Yoshi-coin bonus. Each is mapped to a coin payout in that game's own style. Exact mapping per game is decided at M6.
+  - Other 1-Up sources become coins where there's no block to swap: SMB2's 1-Up mushrooms in Subspace and in grass, SMB3's Toad House and roulette 1-Ups, SMW's 1-Up mushrooms, 3-Up moons and Yoshi-coin bonus. Each is mapped to a coin payout in that game's own style (decided: game style, not a flat amount; bigger rewards pay more, e.g. a 3-Up moon more than a mushroom). The exact table per game is written at M6 for you to check.
   - The 100-coin 1-Up is skipped while infinite lives are on.
 - **Original:** each game's own lives and game-over rules, with its normal 1-Ups.
 
@@ -232,19 +232,44 @@ Optional bonus content:
 | **Widescreen: 16:9 and 16:10, ultrawide locked to 16:10** | **Decided:** 16:9 screens get 16:9 and 16:10 screens get 16:10. **Anything wider (21:9, 32:9 ultrawide) is locked to 16:10 with black bars on the sides. Never stretched, never wider.** The same rule covers windowed mode at odd window shapes. Screens narrower than 16:10 (4:3) letterbox. Native height stays (240/224). Width is extended: 16:10 at 240 lines = **384 px** and 16:9 = **427 px** for NES. SNES at 224 lines: 358 / 398 px. Patches are written and tested against the widest case (16:9). The runtime PPU renders extra columns from the nametable/tilemap data. That alone isn't enough, because each game only decodes level data and spawns enemies just past the 256-px edge. Per-game **patch layer** fixes: (1) decode level columns further ahead and behind, (2) shift the spawn/despawn boundaries outward so enemies don't pop in on screen, (3) lock camera behavior where the level ends (SMB1 flagpole, castle walls, SMB3 auto-scrollers), (4) the HUD stays centered or pinned to the edges. SNES SMW has the most community groundwork (Vitor Vilela's wide-snes found most of the issues). |
 | **120 / 144 / 240 Hz+** | Game logic stays at a **fixed 60.0988 Hz (NES) / 60.0988 Hz (SNES)** tick, so physics and timing stay identical. Rendering is **interpolated**: each tick we record every sprite's and scroll layer's position, and at render time we draw the in-between state. The hard part is telling "moved" from "teleported/respawned/changed animation". We pair OAM entries frame to frame by object slot (from each game's object tables, not raw OAM), and snap when the delta exceeds a threshold. Sub-pixel positions come from the games' own sub-pixel RAM where they exist. Unlimited FPS with VRR support. |
 | **No sprite flicker / no 8-sprites-per-line limit** | Runtime PPU option. |
-| **No slowdown** (optional) | The recomp runs as fast as the logic allows. SNES SMW slowdown can be turned off. |
+| **No slowdown (on by default in Story, Freeplay and Remix)** | **Decided (decision row 26).** The original games slow down when the screen is crowded: the CPU can't finish a frame of game logic in time, so the game skips every other frame (measured in SMB2 with `smbg-tool frame-times`, from a recording with a crowd of Shyguys, a Tweeter and cherries). In the recompiled games the CPU gets extra time each frame wherever a frame would lag, while the picture and the sound keep their normal speed. Same for SMW. It can be turned off in settings to get the original slowdown back. Classic stays original. |
 | **Rewind, quick save/load** | The module's save state, plus a ring buffer. |
 | **Rebinding + modern controller layout** | Run button, plus "hold to run" toggle. |
 | **Audio** | Original sound through the emulated APU/SPC, with optional stereo panning for NES (Origins-style) and an optional higher-quality resampler. Separate music and sound-effect volume sliders. |
 | **Music and sound effects play independently (on by default)** | On the real hardware, a sound effect *takes over* one of the music's channels: Mario's jump in SMB1 cuts out a music voice, and SMW's sound effects steal music voices. The fix runs music and effects on **separate virtual sound chips** and mixes them, so neither can interrupt the other. **NES (all four):** each game's sound engine runs **twice per frame** with two separate copies of its sound RAM, one fed only music requests and one fed only sound-effect requests. Each copy writes to its own emulated APU (plus the FDS sound channel for the Lost Levels). The music copy gets a small patch so it never sees an "effect is using this channel" flag, which is what normally makes it go silent. Sound RAM ranges, request queues and those flags come from the disassemblies. **SNES (SMW):** two SPC700 + DSP instances. The game talks to the sound chip through four ports, and SMW uses one port for music and the others for effects, so the music instance only gets music-port writes and the effects instance only gets effect-port writes. Where a game uses silence on purpose (SMB1's pause, SMB3's P-switch and star themes taking over the music), the music copy still follows those commands, so only *accidental* channel stealing goes away. Applies in Story, Remix and Freeplay. Classic stays original. |
 | **Original vs. "All-Stars-style" display options** | CRT/sharp-pixel shaders, integer scaling, borders for 4:3 mode. |
 | **Per-game fixes (optional toggles)** | E.g. SMB2's "hold B to pluck faster". |
+| **Ability backports** | Later series-staple moves and rules in the older games (§5.1b). Story and Freeplay. |
+
+### 5.1b Ability backports (Story and Freeplay)
+
+Moves and rules that came later and became **staples across several 2D Mario games** are added to the games that came before them. They're on in Story Mode and Freeplay (each one can be turned off in settings). Classic stays original. Remix's crossover power-ups are a separate thing (§5.3): **no power-ups are backported here**, only Mario's own abilities and general rules.
+
+**Rule for what qualifies:** it's in several 2D Mario games (NSMB DS/Wii/2/U, Super Mario Maker 1/2, Wonder count), it's Mario's own ability or a general rule rather than a power-up, and it fits the older game's controls.
+
+**The list (decided):**
+
+| Backport | Staple since | Added to | Notes |
+|---|---|---|---|
+| **Spin jump** | SMW (also NSMB Wii/U, Maker) | SMB1, Lost Levels, SMB2, SMB3 | A separate button. It bounces off spiky enemies and breaks blocks from above when big, as in SMW. |
+| **Wall jump** | NSMB DS (all NSMB, Maker 2, Wonder) | All five | A wall slide plus a jump off the wall. Each game's level edges and invisible walls need checking so it can't skip intended paths. |
+| **Ground pound** | NSMB DS (all NSMB, Maker 2, Wonder) | All five | Down in the air. It breaks blocks and hits enemies below. |
+| **Step down one power-up when hit** | SMB3 (NSMB, Wonder) | SMB1, Lost Levels, SMW | Fire → Big → Small, instead of Fire → Small. SMB3 already does this; SMB2 uses a health meter, so it's left alone. |
+| **Visible checkpoints** | SMW midway gate (NSMB flags, Maker, Wonder) | SMB1, Lost Levels, SMB2, SMB3 | SMB1 and the Lost Levels already have invisible checkpoints: a flag is shown where they are and lights up when you pass. **SMB2 and SMB3 get new midway flags** in their longer levels: that is new level design, so the positions are proposed per level (with screenshots) for your approval before they go in. |
+| **Carrying shells** | SMB3 (SMW, NSMB, Maker, Wonder) | SMB1, Lost Levels | Hold B (run) when touching a still shell to pick it up, release to kick, as in SMB3. |
+
+Considered and left out: double/triple jumps (NSMB).
+
+**Implementation:** each backport is patch-layer code per game (§3, `games/<id>/patches/`), using the game's own physics variables from the disassemblies.
+- New poses (wall slide, ground pound, spin) need sprites in each game's own style. These are placeholders until your art, in `assets/backports/<game>/`, like the Remix sprites.
+- Level checks: a wall jump or ground pound must not break a level's intended route or softlock it. Each level gets a bot pass in Freeplay.
 
 ### 5.2 Classic Mode
 
 - Choose a game and play it in the emulator core, exactly as the cartridge plays. 4:3, original timing (60.0988 Hz with proper frame pacing), flicker, lag, glitches.
 - Allowed extras (all off by default): save states, rewind, shaders, rebinding.
 - Lost Levels runs from the FDS disk with the real BIOS and its original title logo. Disk-load pauses are kept by default and can be skipped.
+- **The RC entries are temporary.** "RECOMPILED" (RC) entries were added at M3–M5 so the recompiled games could be played before Story Mode and Freeplay exist. They leave Classic Mode once Story (M8) and Freeplay (M9) run the recompiled games. The F9/F10 test keys go too; the settings menu replaces them. Classic then lists only the emulated games. A developer switch keeps the RC entries reachable for testing (decision row 25).
 
 ### 5.3 Remix Mode
 
@@ -644,12 +669,19 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 ### M6 — Story Mode enhancements, part 1 (high refresh rate + QoL)
 - Fixed-tick and interpolated renderer for all 5 games, with **1 frame of run-ahead by default** so interpolation adds no latency (decision row 23). No-flicker, rewind, save states, settings menu.
 - **Order:** save states for the recompiled games (the native call stack is part of the state; it's needed for run-ahead, rewind and quick saves), then the frame compositor (rebuilds each frame from PPU state; also the base for M7 widescreen), then interpolation, then run-ahead.
-- Independent music and sound effects for all 5 games. Infinite-lives toggle with the 1-Up → coin swaps.
+- ✅ Independent music and sound effects for all 5 games (F7 to test; on by default in Story). Infinite-lives toggle with the 1-Up → coin swaps.
+- **No slowdown** for all 5 games (§5.1, decision row 26): on by default in Story, Freeplay and Remix, with a settings switch. Classic keeps the original slowdown.
+- ✅ **Done: SMB3 sprite layering in the enhanced renderer.** Things coming out of or going into a block or pipe (a mushroom out of a ? block, Mario in a pipe) show on top of it. SMB3 hides them with the PPU's sprite-priority quirk: a lower-numbered sprite that is "behind the background" also hides higher-numbered sprites at the same pixel, even front ones, so the background shows through. The enhanced renderer draws sprites by layer instead, so it must apply that rule (found in testing, M6).
 - 🛑 **Test:** 120/144/240 Hz smoothness. Look hardest for interpolation artifacts (teleports, scrolling seams). Listen for music dropouts during heavy sound-effect moments: jumping, stomping, coins, pipes.
 
 ### M7 — Story Mode enhancements, part 2 (widescreen)
 - Widescreen PPU rendering plus per-game patches (level decode, spawn edges, camera limits, HUD). One game at a time: SMB1 → SMB3 → SMW → SMB2, then the Lost Levels bonus adventure (SMB2's vertical levels and screen-based enemy logic are the weirdest).
 - 🛑 **Test:** widescreen in each game. Look for pop-in, broken scroll stops, enemies acting differently.
+
+### M7b — Ability backports (§5.1b)
+- Spin jump, wall jump, ground pound, step-down damage, visible checkpoints and carrying shells, one game at a time (SMB1 → Lost Levels → SMB3 → SMW → SMB2), each with placeholder poses in `assets/backports/`.
+- SMB2 and SMB3 midway flags: proposed positions per level, approved by you before they are built.
+- 🛑 **Test:** each move in each game. Look for broken routes, softlocks and moves that feel wrong for that game's physics.
 
 ### M8 — Cutscene engine + Story Mode flow
 - ROM sprite/tile extractors, timeline engine, the main cutscenes C0–C5, game-to-game handoff (SMB1 → SMB2 → SMB3 → SMW), Story saves.
@@ -710,6 +742,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 
 ### M11 — Polish & packaging
 - Museum, medals/coins, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static), installer optional.
+- Check that Classic lists only the emulated games: the RC entries and F9/F10 test keys are gone, and only reachable through the developer switch (§5.2).
 - 🛑 **Final test.**
 
 ---
@@ -755,5 +788,8 @@ All original questions are answered. New questions get added here as milestones 
 | 19 | The Lost Levels in Story Mode | Removed from the main story (SMB1 → SMB2 → SMB3 → SMW). It becomes a self-contained **bonus adventure** unlocked by finishing SMB1 in Story, with its own cutscenes L0–L2 (§5.1a, §6.2) |
 | 20 | Extras menu | **VAULT**: every game in ROMs/Bonus, emulated as-is (NES, SNES, plus new GB/GBC and GBA cores). **MANUALS**: PDFs in EXTRAS/Manuals, credited to vimm.net (§5.6) |
 | 21 | Jukebox | **JUKEBOX** in Extras: pick a game, see every song; a song unlocks only after it has played in-game for 1 s, in any mode. Played by the game's own sound code, not recordings. Muted music still counts (easy to flip). Phase 1: the five main games + new world themes; phase 2: Vault games (§5.6) |
-| 22 | SNES runtime for the SMW recomp | bsnes is the hardware: recompiled control flow calling bsnes's own per-opcode routines (exact by construction); no second PPU/SPC implementation. Recompiled SMW has no save states (native call stack), like the NES recomps (§8 M5) |
+| 22 | SNES runtime for the SMW recomp | bsnes is the hardware: recompiled control flow calling bsnes's own per-opcode routines (exact by construction); no second PPU/SPC implementation. Its save states (M6) are bsnes's unsynchronized states, which store the coroutine stacks (and so the recompiled call stack) as is: in-memory, this session only (§8 M5, M6) |
 | 23 | Latency of interpolated high-refresh rendering | **Run-ahead by default.** Interpolation draws between the last two game frames, which adds one frame (16.7 ms) of display latency. One frame of run-ahead cancels it: every frame the game also runs one frame ahead with the current input, and that is what's shown. The net result is at least as responsive as the original hardware. Both can be turned off in settings (§8 M6) |
+| 24 | Ability backports | Series-staple 2D abilities and rules (spin jump, wall jump, ground pound, step-down damage, visible checkpoints incl. new midway flags in SMB2/SMB3, carrying shells in SMB1/Lost Levels; no double/triple jumps) are added to the older games in **Story and Freeplay**; no power-ups (those are Remix). Per-game list in §5.1b, milestone M7b |
+| 25 | Recompiled ("RC") entries in Classic Mode | Temporary test entries. Removed from Classic once Story (M8) and Freeplay (M9) run the recompiled games; Classic is emulation only (§4.3). A developer switch keeps them for testing (§5.2) |
+| 26 | Slowdown (lag frames) | **No slowdown by default in Story, Freeplay and Remix**: the CPU gets extra time per frame so crowded screens no longer drop to half speed. Picture and sound keep their speed. A settings switch brings the original slowdown back. Classic is unchanged. Built in M6 (§5.1) |

@@ -12,8 +12,13 @@
 #include <string>
 
 #include "classic/core.hpp"
+#include "classic/snes_sound_split.hpp"
 #include "libretro.h"
 #include "runtime/snes/runner.hpp"
+
+// Patched into bsnes's libretro front-end (cmake/bsnes.cmake).
+RETRO_API size_t smbg_serialize_nosync(void* data, size_t capacity);
+RETRO_API void smbg_audio_flush(bool keep);
 
 namespace fs = std::filesystem;
 
@@ -61,6 +66,10 @@ public:
             retro_unload_game();
         }
         if (recompiled_) rt816::install(nullptr);
+        if (capturing_) rt816::set_ppu_capture(nullptr);
+        if (split_) rt816::set_apu_port_log(nullptr);
+        rt816::set_run_ahead_frame(false);
+        rt816::set_ppu_drawing(true);
         if (!rom_path_.empty()) {  // the private ROM copy and its per-process folder
             std::error_code ec;
             fs::remove(rom_path_, ec);
@@ -86,6 +95,17 @@ public:
             recompiled_ = true;
         }
         const bool ok = init_rom(rom->data, "smw", save_dir, false, error);
+        // Independent music and sound effects: the voices follow the game's sound traffic from
+        // power-on (they have to see its uploads), whether or not they're heard.
+        if (ok) {
+            if (const SnesSoundSplitSpec* spec = snes_sound_split_smw()) {
+                auto sp = std::make_unique<SnesSoundSplit>();
+                if (sp->init(*spec, rt816::ipl_rom())) {
+                    split_ = std::move(sp);
+                    rt816::set_apu_port_log(&port_log_);
+                }
+            }
+        }
         if (!ok && recompiled_) {
             rt816::install(nullptr);
             recompiled_ = false;
@@ -162,10 +182,28 @@ public:
         return true;
     }
 
-    void power() override { retro_reset(); }
-    void reset() override { retro_reset(); }
+    void power() override {
+        retro_reset();
+        port_log_.clear();
+        if (split_) split_->reset();
+    }
+    void reset() override {
+        retro_reset();
+        port_log_.clear();
+        if (split_) split_->reset();  // the sound chip restarts with the console
+    }
     void run_frame() override {
         retro_run();
+        smbg_audio_flush(true);  // this frame's samples, all of them, now
+        // The voices: not for the frame run ahead (which the sound ports log skips anyway).
+        if (split_ && !ahead_) {
+            split_audio_.clear();
+            const bool upload = split_->uploads(port_log_);
+            if (upload) rt816::spc_image(spc_image_);
+            split_->run_frame(port_log_, upload ? &spc_image_ : nullptr, split_audio_);
+            if (split_on_) audio_.swap(split_audio_);  // the real sound chip still runs; it just isn't heard
+        }
+        port_log_.clear();
         if (++frames_ % 60 == 0) flush_save();
     }
     void set_buttons(uint16_t b) override { buttons_ = b; }
@@ -188,21 +226,51 @@ public:
         if (f.write(reinterpret_cast<const char*>(p), std::streamsize(n))) last_sram_.assign(p, p + n);
     }
 
-    bool supports_states() const override { return !recompiled_; }  // recompiled: state includes a native call stack
+    // The recompiled game's state includes its native call stack (on bsnes's CPU coroutine),
+    // so it uses bsnes's unsynchronized states, which store the coroutine stacks as is. Those
+    // are only valid for this session (in memory), which is all F5/F8 and run-ahead need.
+    bool supports_states() const override { return true; }
     bool save_state() override {
-        const size_t n = retro_serialize_size();
-        if (!n) return false;
-        std::vector<uint8_t> buf(n);
-        if (!retro_serialize(buf.data(), n)) return false;
-        slot_ = std::move(buf);
+        if (!save_to(slot_)) return false;
+        split_slot_ = split_ ? split_->save() : nullptr;
         return true;
     }
     bool load_state() override {
-        if (slot_.empty() || !retro_unserialize(slot_.data(), slot_.size())) return false;
-        audio_.clear();
+        if (!load_from(slot_)) return false;
+        if (split_ && split_slot_) split_->load(*split_slot_);
+        port_log_.clear();
         return true;
     }
-    bool has_state() const override { return !slot_.empty(); }
+    bool set_independent_sound(bool on) override {
+        if (!split_) return false;
+        split_on_ = on;
+        return true;
+    }
+    bool independent_sound() const override { return split_ && split_on_; }
+    // The temporary state is run-ahead's: the frame between saving it and loading it is the one
+    // run ahead, which makes no sound (see rt816::set_run_ahead_frame).
+    bool save_temp_state() override {
+        if (!save_to(temp_)) return false;
+        rt816::set_run_ahead_frame(true);
+        ahead_ = true;
+        return true;
+    }
+    bool load_temp_state() override {
+        rt816::set_run_ahead_frame(false);
+        ahead_ = false;
+        port_log_.clear();
+        return load_from(temp_);
+    }
+    // Needs the accurate PPU (Super Mario World's profile; the Vault and Jukebox use the fast one).
+    bool set_snes_capture(snes::FrameCapture* c, bool ppu_draws) override {
+        if (vault_ || music_) return false;
+        rt816::set_ppu_capture(c);
+        rt816::set_ppu_drawing(ppu_draws);
+        capturing_ = c != nullptr;
+        return true;
+    }
+
+    bool has_state() const override { return slot_.len > 0; }
 
     const uint8_t* system_ram(size_t* size) override {
         *size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
@@ -210,6 +278,41 @@ public:
     }
 
 private:
+    // A state in memory. The recompiled game's states vary in length (only the live part of
+    // each coroutine stack is stored), so the buffer keeps its largest size.
+    struct State {
+        std::vector<uint8_t> buf;
+        size_t len = 0;
+        rt816::RtState rt;
+    };
+    bool save_to(State& st) {
+        if (recompiled_) {
+            size_t n = smbg_serialize_nosync(st.buf.data(), st.buf.size());
+            if (!n) return false;
+            if (n > st.buf.size()) {  // didn't fit: grow, then save
+                st.buf.resize(n + n / 4);
+                n = smbg_serialize_nosync(st.buf.data(), st.buf.size());
+                if (!n || n > st.buf.size()) return false;
+            }
+            st.len = n;
+            st.rt = rt816::rt_state();
+            return true;
+        }
+        const size_t n = retro_serialize_size();
+        if (!n) return false;
+        st.buf.resize(n);
+        if (!retro_serialize(st.buf.data(), n)) return false;
+        st.len = n;
+        return true;
+    }
+    bool load_from(const State& st) {
+        if (!st.len || !retro_unserialize(st.buf.data(), st.len)) return false;
+        smbg_audio_flush(false);
+        if (recompiled_) rt816::set_rt_state(st.rt);
+        audio_.clear();
+        return true;
+    }
+
     void snapshot_sram() {
         const size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
         const auto* p = static_cast<const uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
@@ -338,6 +441,7 @@ public:
     bool music_ = false;  // Jukebox profile (make_snes_music_core)
 private:
     bool recompiled_ = false;
+    bool capturing_ = false;
     double fps_ = 60.0988;
     int rate_ = 48000;
     uint16_t buttons_ = 0;
@@ -345,7 +449,14 @@ private:
     int width_ = 256, height_ = 224, pitch_ = 256;
     std::vector<float> audio_;
     std::vector<uint8_t> last_sram_;
-    std::vector<uint8_t> slot_;  // save state
+    State slot_, temp_;  // save state (F5/F8), run-ahead's temporary state
+    // Independent music and sound effects (classic/snes_sound_split.hpp).
+    std::unique_ptr<SnesSoundSplit> split_;
+    std::unique_ptr<SnesSoundSplit::State> split_slot_;
+    std::vector<rt816::ApuWrite> port_log_;
+    std::vector<float> split_audio_;
+    std::vector<uint8_t> spc_image_;
+    bool split_on_ = false, ahead_ = false;
     uint64_t frames_ = 0;
 };
 

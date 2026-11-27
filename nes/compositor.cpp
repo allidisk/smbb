@@ -1,5 +1,7 @@
 #include "nes/compositor.hpp"
 
+#include "common/sprite_pairing.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -142,95 +144,23 @@ void compose(const FrameCapture& c, uint16_t* out, const ComposeOptions& o) {
 namespace smbg::nes {
 
 void pair_sprites(const FrameCapture& prev, const FrameCapture& cur, int out[64]) {
-    auto X = [](const FrameCapture& c, int i) { return int(c.oam[size_t(i * 4 + 3)]); };
-    auto Y = [](const FrameCapture& c, int i) { return int(c.oam[size_t(i * 4)]); };
-    auto shown = [&](const FrameCapture& c, int i) { return Y(c, i) < 239; };
     const int h = (cur.lines[120].ctrl & 0x20) ? 16 : 8;
-    std::vector<int> pv;
-    for (int j = 0; j < 64; ++j)
-        if (shown(prev, j)) pv.push_back(j);
-    bool taken[64] = {};  // previous sprites already paired (each pairs once)
-    // An untaken previous sprite at exactly (x, y), preferring the same tile; -1 if none.
-    auto prev_at = [&](int x, int y, uint8_t tile) {
-        int found = -1;
-        for (int j : pv)
-            if (!taken[j] && X(prev, j) == x && Y(prev, j) == y) {
-                if (prev.oam[size_t(j * 4 + 1)] == tile) return j;
-                if (found < 0) found = j;
-            }
-        return found;
-    };
-    // Objects: sprites touching or overlapping (union-find).
-    int parent[64];
-    for (int i = 0; i < 64; ++i) parent[i] = i, out[i] = -1;
-    auto root = [&](int i) {
-        while (parent[i] != i) i = parent[i] = parent[parent[i]];
-        return i;
-    };
-    for (int i = 0; i < 64; ++i)
-        for (int k = i + 1; k < 64; ++k)
-            if (shown(cur, i) && shown(cur, k) && std::abs(X(cur, i) - X(cur, k)) <= 8 && std::abs(Y(cur, i) - Y(cur, k)) <= h)
-                parent[root(k)] = root(i);
-    std::vector<std::vector<int>> sets;
-    {
-        bool seen[64] = {};
-        for (int g = 0; g < 64; ++g) {
-            if (!shown(cur, g) || seen[root(g)]) continue;
-            seen[root(g)] = true;
-            sets.emplace_back();
-            for (int i = 0; i < 64; ++i)
-                if (shown(cur, i) && root(i) == root(g)) sets.back().push_back(i);
+    auto list = [&](const FrameCapture& c) {
+        std::vector<PairSprite> v(64);
+        for (int i = 0; i < 64; ++i) {
+            auto& s = v[size_t(i)];
+            s.x = c.oam[size_t(i * 4 + 3)];
+            s.y = c.oam[size_t(i * 4)];
+            s.w = 8;
+            s.h = h;
+            s.tile = c.oam[size_t(i * 4 + 1)];
+            s.shown = s.y < 239;
         }
-    }
-    // A set's best move: each of its sprites it lines up with an untaken previous sprite
-    // scores 512 minus the move's squared length (at most 256), so a long move needs about
-    // twice the matches of a short one. Touching objects share a set, and a long move can
-    // otherwise collect coincidences from several of them (a Koopa beside a kicked shell took
-    // the shell's place). Same tiles only break exact ties, since animation swaps tiles.
-    // Score -1: nothing within 16 px.
-    auto best_move = [&](const std::vector<int>& mem, int& bdx, int& bdy) {
-        long best = -1;
-        for (int m : mem)
-            for (int j : pv) {
-                if (taken[j]) continue;
-                const int dx = X(cur, m) - X(prev, j), dy = Y(cur, m) - Y(prev, j);
-                const int d2 = dx * dx + dy * dy;
-                if (d2 > 16 * 16) continue;
-                int hits = 0, tiles = 0;
-                for (int n : mem) {
-                    const uint8_t t = cur.oam[size_t(n * 4 + 1)];
-                    const int pj = prev_at(X(cur, n) - dx, Y(cur, n) - dy, t);
-                    if (pj >= 0) ++hits, tiles += prev.oam[size_t(pj * 4 + 1)] == t;
-                }
-                if (!hits) continue;
-                const long score = long(hits) * (512 - d2) * 100 + std::min(tiles, 99);
-                if (score > best) best = score, bdx = dx, bdy = dy;
-            }
-        return best;
+        return v;
     };
-    // Best-explained objects pair first, so an object can't take sprites that another one
-    // matches better: an enemy column reappearing at the screen edge (the game hides columns
-    // there) mustn't take its neighbour's previous sprites and slide in from 15 px back.
-    // Sprites of an object left over (Mario landing on a Goomba) try again on their own.
-    while (!sets.empty()) {
-        long top = -1;
-        size_t ti = 0;
-        int tdx = 0, tdy = 0;
-        for (size_t k = 0; k < sets.size(); ++k) {
-            int dx = 0, dy = 0;
-            const long sc = best_move(sets[k], dx, dy);
-            if (sc > top) top = sc, ti = k, tdx = dx, tdy = dy;
-        }
-        if (top < 0) break;  // no set lines up even one sprite
-        std::vector<int> mem = std::move(sets[ti]), rest;
-        sets.erase(sets.begin() + long(ti));
-        for (int i : mem) {
-            out[i] = prev_at(X(cur, i) - tdx, Y(cur, i) - tdy, cur.oam[size_t(i * 4 + 1)]);
-            if (out[i] >= 0) taken[out[i]] = true;
-            else rest.push_back(i);
-        }
-        if (!rest.empty()) sets.push_back(std::move(rest));
-    }
+    std::vector<int> o;
+    smbg::pair_sprites(list(prev), list(cur), o);
+    for (int i = 0; i < 64; ++i) out[i] = o[size_t(i)];
 }
 
 }  // namespace smbg::nes

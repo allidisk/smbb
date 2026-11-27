@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <string>
 #include "nes/apu.hpp"
 
 #include <cmath>
@@ -233,6 +235,25 @@ void Apu::dmc_deliver(uint8_t v) {
 }
 
 void Apu::mix_and_output(float expansion) {
+    // Debugging: SMBG_APU_SOLO=p1|p2|tri|noise|dmc plays only that channel.
+    static const std::string solo = [] { const char* e = std::getenv("SMBG_APU_SOLO"); return std::string(e ? e : ""); }();
+    if (!solo.empty()) {
+        const int pulse = (solo == "p1" ? p1_.output() : 0) + (solo == "p2" ? p2_.output() : 0);
+        const int tnd = (solo == "tri" ? 3 * tri_.output() : 0) + (solo == "noise" ? 2 * noise_.output() : 0) + (solo == "dmc" ? dmc_.level : 0);
+        expansion = 0;
+        const float s0 = kMix.pulse[pulse] + kMix.tnd[tnd];
+        acc_ += s0;
+        ++acc_n_;
+        const double step0 = (out_hz_ / kCpuHz) * rate_adjust_;
+        phase_ += step0;
+        if (phase_ < 1.0) return;
+        phase_ -= 1.0;
+        float x0 = float(acc_ / acc_n_);
+        acc_ = 0;
+        acc_n_ = 0;
+        out_.push_back(x0);
+        return;
+    }
     const int pulse = p1_.output() + p2_.output();
     const int tnd = 3 * tri_.output() + 2 * noise_.output() + dmc_.level;
     const float s = kMix.pulse[pulse] + kMix.tnd[tnd] + expansion;

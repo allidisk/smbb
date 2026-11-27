@@ -197,3 +197,217 @@ smbg_patch_bsnes(${_b}/sfc/ppu/ppu.hpp "smbgVRAM"
   [=[struct PPU : Thread, PPUcounter {
   auto smbgVRAM() -> uint16* { return vram.data; }  //smbg: read by smbgMemory (sfc/cpu/cpu.cpp)
 ]=])
+
+# Save states for the recompiled Super Mario World (M6): its native call stack lives on
+# bsnes's CPU coroutine, so the state must be the unsynchronized kind, which stores every
+# coroutine's stack as is (libco amd64 is serializable, and Thread::create reuses each
+# thread's memory, so the addresses inside stay valid for the rest of the session).
+# retro_unserialize loads both kinds.
+smbg_patch_bsnes(${_b}/target-libretro/libretro.cpp "smbg_serialize_nosync"
+  [=[RETRO_API bool retro_unserialize(const void *data, size_t size)
+{]=]
+  [=[//smbg: an unsynchronized state (coroutine stacks included) into `data`; returns its size
+//(nothing is written if `capacity` is smaller).
+RETRO_API size_t smbg_serialize_nosync(void *data, size_t capacity)
+{
+	auto state = emulator->serialize(false);
+	if(data && capacity >= state.size()) memcpy(data, state.data(), state.size());
+	return state.size();
+}
+
+RETRO_API bool retro_unserialize(const void *data, size_t size)
+{]=])
+
+# Frame capture for the enhanced SMW renderer (M6, runtime/snes/ppu_capture.cpp): a hook at
+# the start of every scanline (after the PPU's own per-line setup) and one before every PPU
+# register write, plus read access to the PPU's state.
+smbg_patch_bsnes(${_b}/sfc/ppu/ppu.hpp "smbgLine"
+  [=[  auto smbgVRAM() -> uint16* { return vram.data; }  //smbg: read by smbgMemory (sfc/cpu/cpu.cpp)
+]=]
+  [=[  auto smbgVRAM() -> uint16* { return vram.data; }  //smbg: read by smbgMemory (sfc/cpu/cpu.cpp)
+  static inline void (*smbgLine)() = nullptr;               //smbg: frame capture, every scanline
+  static inline void (*smbgWrite)(uint, uint8) = nullptr;  //smbg: frame capture, every register write
+  friend struct SmbgPpuCapture;
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/ppu/main.cpp "smbgLine"
+  [=[  window.scanline();
+  screen.scanline();
+]=]
+  [=[  window.scanline();
+  screen.scanline();
+  if(smbgLine) smbgLine();  //smbg: frame capture
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/ppu/io.cpp "smbgWrite"
+  [=[auto PPU::writeIO(uint addr, uint8 data) -> void {
+  cpu.synchronizePPU();
+]=]
+  [=[auto PPU::writeIO(uint addr, uint8 data) -> void {
+  cpu.synchronizePPU();
+  if(smbgWrite) smbgWrite(addr, data);  //smbg: frame capture
+]=])
+
+# ... and at the end of every frame, as the CPU reaches vertical blank: that is when the
+# frame is handed to libretro, possibly before the PPU's own line-225 step runs.
+smbg_patch_bsnes(${_b}/sfc/ppu/ppu.hpp "smbgFrame"
+  [=[  static inline void (*smbgWrite)(uint, uint8) = nullptr;  //smbg: frame capture, every register write
+]=]
+  [=[  static inline void (*smbgWrite)(uint, uint8) = nullptr;  //smbg: frame capture, every register write
+  static inline void (*smbgFrame)() = nullptr;              //smbg: frame capture, the frame is complete
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/cpu/timing.cpp "smbgFrame"
+  [=[    if(system.fastPPU()) PPUfast::Line::flush();
+    scheduler.leave(Scheduler::Event::Frame);]=]
+  [=[    if(system.fastPPU()) PPUfast::Line::flush();
+    if(PPU::smbgFrame) PPU::smbgFrame();  //smbg: frame capture
+    scheduler.leave(Scheduler::Event::Frame);]=])
+
+# Drawing off (M6): with the enhanced renderer on, nobody looks at the PPU's own pixels (the
+# GPU redraws every frame from the capture), so the per-pixel background fetches and the
+# pixel pipeline are skipped. Everything the CPU can see stays: sprite evaluation and fetch
+# (range/time-over flags, OAM latch) and the PPU's timing.
+smbg_patch_bsnes(${_b}/sfc/ppu/ppu.hpp "smbgNoDraw"
+  [=[  static inline void (*smbgFrame)() = nullptr;              //smbg: frame capture, the frame is complete
+]=]
+  [=[  static inline void (*smbgFrame)() = nullptr;              //smbg: frame capture, the frame is complete
+  static inline bool smbgNoDraw = false;                     //smbg: skip drawing pixels (enhanced renderer)
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/ppu/main.cpp "smbgNoDraw"
+  [=[template<uint Cycle>
+auto PPU::cycle() -> void {
+  if constexpr(Cycle >=  0 && Cycle <= 1016 && (Cycle -  0) % 8 == 0) cycleObjectEvaluate();
+  if constexpr(Cycle >=  0 && Cycle <= 1054 && (Cycle -  0) % 4 == 0) cycleBackgroundFetch<(Cycle - 0) / 4 & 7>();
+  if constexpr(Cycle == 56                                          ) cycleBackgroundBegin();
+  if constexpr(Cycle >= 56 && Cycle <= 1078 && (Cycle - 56) % 4 == 0) cycleBackgroundBelow();
+  if constexpr(Cycle >= 56 && Cycle <= 1078 && (Cycle - 56) % 4 == 2) cycleBackgroundAbove();
+  if constexpr(Cycle >= 56 && Cycle <= 1078 && (Cycle - 56) % 4 == 2) cycleRenderPixel();
+  step();
+}]=]
+  [=[template<uint Cycle>
+auto PPU::cycle() -> void {
+  if constexpr(Cycle >=  0 && Cycle <= 1016 && (Cycle -  0) % 8 == 0) cycleObjectEvaluate();
+  if(!smbgNoDraw) {  //smbgNoDraw: the enhanced renderer draws instead
+  if constexpr(Cycle >=  0 && Cycle <= 1054 && (Cycle -  0) % 4 == 0) cycleBackgroundFetch<(Cycle - 0) / 4 & 7>();
+  if constexpr(Cycle == 56                                          ) cycleBackgroundBegin();
+  if constexpr(Cycle >= 56 && Cycle <= 1078 && (Cycle - 56) % 4 == 0) cycleBackgroundBelow();
+  if constexpr(Cycle >= 56 && Cycle <= 1078 && (Cycle - 56) % 4 == 2) cycleBackgroundAbove();
+  if constexpr(Cycle >= 56 && Cycle <= 1078 && (Cycle - 56) % 4 == 2) cycleRenderPixel();
+  }
+  step();
+}]=])
+
+# Smaller unsynchronized states (M6): a coroutine's live memory is its saved registers (the
+# first 256 bytes, libco amd64) and its stack from the saved stack pointer to the top, so only
+# those are stored (run-ahead saves and loads a state every frame; the stacks are 1 MiB each).
+smbg_patch_bsnes(${_b}/sfc/sfc.hpp "smbg: live stack"
+  [=[    auto serializeStack(serializer& s) -> void {
+      static uint8_t stack[Thread::Size];
+      bool active = co_active() == thread;
+
+      if(s.mode() == serializer::Size) {
+        s.array(stack, Thread::Size);
+        s.boolean(active);
+      }
+
+      if(s.mode() == serializer::Load) {
+        s.array(stack, Thread::Size);
+        s.boolean(active);
+        memory::copy(thread, stack, Thread::Size);
+        if(active) scheduler.active = thread;
+      }
+
+      if(s.mode() == serializer::Save) {
+        memory::copy(stack, thread, Thread::Size);
+        s.array(stack, Thread::Size);
+        s.boolean(active);
+      }
+    }]=]
+  [=[    auto serializeStack(serializer& s) -> void {  //smbg: live stack only
+      static uint8_t stack[Thread::Size];
+      auto memory = (uint8_t*)thread;
+      bool active = co_active() == thread;
+      uint32_t begin = 256;
+
+      if(s.mode() == serializer::Size) {  //the largest it can be
+        s.integer(begin);
+        s.array(stack, 256);
+        s.array(stack, Thread::Size);
+        s.boolean(active);
+      }
+
+      if(s.mode() == serializer::Save) {
+        uintptr_t sp = *(uintptr_t*)memory;  //libco amd64 keeps the saved stack pointer first
+        uintptr_t base = (uintptr_t)memory;
+        if(sp > base + 512 && sp < base + Thread::Size) begin = uint32_t(sp - base - 256) & ~15u;
+        s.integer(begin);
+        s.array(memory, 256);
+        s.array(memory + begin, Thread::Size - begin);
+        s.boolean(active);
+      }
+
+      if(s.mode() == serializer::Load) {
+        s.integer(begin);
+        if(begin < 256 || begin > Thread::Size) begin = 256;
+        s.array(memory, 256);
+        s.array(memory + begin, Thread::Size - begin);
+        s.boolean(active);
+        if(active) scheduler.active = thread;
+      }
+    }]=])
+
+# The front-end's audio batch isn't part of a state: run-ahead's extra frame would leave its
+# samples in it (and push the real frame's out with its own). Every frame's samples are handed
+# over when the frame ends, and whatever is left after a state load is dropped.
+smbg_patch_bsnes(${_b}/target-libretro/libretro.cpp "smbg_audio_flush"
+  [=[		audio_batch_cb(audio_buffer, audio_buffer_max/2);
+		audio_buffer_index = 0;
+	}
+}
+]=]
+  [=[		audio_batch_cb(audio_buffer, audio_buffer_max/2);
+		audio_buffer_index = 0;
+	}
+}
+
+//smbg: hand over (keep) or drop the samples still batched
+RETRO_API void smbg_audio_flush(bool keep)
+{
+	if (keep && audio_buffer_index) audio_batch_cb(audio_buffer, audio_buffer_index/2);
+	audio_buffer_index = 0;
+}
+]=])
+
+# Independent music and sound effects for SMW (M6): every write from the CPU to the sound
+# chip's ports, so the music and effects voices (runtime/snes/apu_ports.cpp) see the same
+# traffic, at the same times, as the real sound chip.
+smbg_patch_bsnes(${_b}/sfc/cpu/cpu.hpp "smbgApuWrite"
+  [=[  static inline void (*smbgTrace)() = nullptr;
+]=]
+  [=[  static inline void (*smbgTrace)() = nullptr;
+  static inline void (*smbgApuWrite)(uint port, uint8 data) = nullptr;  //smbg: CPU -> sound chip ports
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/cpu/io.cpp "smbgApuWrite"
+  [=[auto CPU::writeAPU(uint addr, uint8 data) -> void {
+  synchronizeSMP();
+]=]
+  [=[auto CPU::writeAPU(uint addr, uint8 data) -> void {
+  synchronizeSMP();
+  if(smbgApuWrite) smbgApuWrite(addr & 3, data);  //smbg: independent sound
+]=])
+
+# ... and a snapshot of the sound chip (runtime/snes/apu_ports.cpp builds an .spc image from
+# it): the voices take the real sound chip's state after every upload instead of replaying the
+# upload handshake (SMW's driver only checks its ports on timer ticks, and the voices' ticks
+# needn't line up with the real chip's, so a voice could miss the start of an upload).
+smbg_patch_bsnes(${_b}/sfc/smp/smp.hpp "SmbgSpcImage"
+  [=[  uint8 iplrom[64];
+
+private:]=]
+  [=[  uint8 iplrom[64];
+  friend struct SmbgSpcImage;  //smbg: runtime/snes/apu_ports.cpp
+
+private:]=])

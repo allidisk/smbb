@@ -75,6 +75,13 @@ public:
     void* on_watch_ctx = nullptr;
     void cpu_write(uint16_t addr, uint8_t v);
 
+    // A copy of another machine's cartridge state (bank registers, its RAM, a disk's RAM),
+    // attached to this machine: the sound voices (M6) run the game's sound code with the
+    // game's current bank layout.
+    void take_mapper(const Mapper& m);
+    // Audio only: the PPU isn't run (the sound voices never draw; saves most of their time).
+    bool audio_only = false;
+
 private:
     // Each CPU cycle is 12 master clocks; the PPU (4 master clocks per dot) is caught up
     // in two parts around the bus access, like the real chips' phases.

@@ -34,6 +34,8 @@
 //   smbg-tool compose-test <nes game> [--movie m | --press spec] [--frames N] [--png prefix]
 //   smbg-tool compose-test ... --pair-check   (sprite pairing must not swap halves of an object)
 //   smbg-tool runahead-test <nes game> --movie m [--recompiled]   (run-ahead frames match the real ones)
+//   smbg-tool frame-times <nes game> --movie m   (per-frame cost as the app runs it; SMBG_SLOW_MS,
+//       SMBG_NO_SPLIT, SMBG_RAM_DUMP=<file> for the RAM after every frame)
 //       Re-render every captured frame with the enhanced renderer's reference and compare
 //       it with the PPU's own picture.
 //
@@ -43,12 +45,14 @@
 //       Saves go to a temp folder, never to saves/.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <process.h>  // _getpid
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -56,6 +60,8 @@
 
 #include "classic/core.hpp"
 #include "classic/movie.hpp"
+#include "classic/jukebox.hpp"
+#include "classic/snes_sound_split.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
 #include "classic/vault.hpp"
@@ -64,6 +70,7 @@
 #include "runtime/snes/runner.hpp"
 #include "miniz.h"
 #include "nes/compositor.hpp"
+#include "snes/compositor.hpp"
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
 
@@ -714,11 +721,12 @@ int cmd_state_test(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
     std::string movie_out;
-    bool recompiled = false;
+    bool recompiled = false, split = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--movie-out" && i + 1 < argc) movie_out = argv[++i];
         else if (a == "--recompiled") recompiled = true;
+        else if (a == "--split") split = true;  // independent music and sound effects: the sound must replay too
         else return usage();
     }
     smbg::GameId id;
@@ -741,6 +749,10 @@ int cmd_state_test(int argc, char** argv) {
     }
     if (recompiled) std::printf("state-test %s: recompiled\n", game.c_str());
     core->power();
+    if (split && !core->set_independent_sound(true)) {
+        std::printf("state-test %s: no independent sound\n", game.c_str());
+        return 2;
+    }
 
     // Bot input: press Start a few times, then run right and jump rhythmically.
     auto input = [&](int f) -> uint16_t {
@@ -757,10 +769,17 @@ int cmd_state_test(int argc, char** argv) {
     smbg::Movie movie;
     movie.game_key = game;
     int f = 0;
+    uint64_t sound_hash = 0;
     auto step = [&]() {
         const uint16_t b = input(f);
         core->set_buttons(b);
         core->run_frame();
+        sound_hash = 1469598103934665603ull;
+        for (float x : core->audio()) {
+            uint32_t u;
+            std::memcpy(&u, &x, 4);
+            sound_hash = (sound_hash ^ u) * 1099511628211ull;
+        }
         core->audio().clear();
         movie.frames.push_back(smbg::MovieFrame{b, 0});
         ++f;
@@ -778,7 +797,7 @@ int cmd_state_test(int argc, char** argv) {
     std::vector<uint64_t> first;
     for (int k = 0; k < 300; ++k) {
         step();
-        first.push_back(hash_video(core->video()));
+        first.push_back(hash_video(core->video()) ^ (split ? sound_hash : 0));
     }
     if (!core->load_state()) {
         std::printf("state-test %s: load_state failed\n", game.c_str());
@@ -788,12 +807,22 @@ int cmd_state_test(int argc, char** argv) {
     movie.frames.resize(saved_movie);  // what Classic Mode's recording does on load
     for (int k = 0; k < 300; ++k) {
         step();
-        if (hash_video(core->video()) != first[size_t(k)]) {
+        if ((hash_video(core->video()) ^ (split ? sound_hash : 0)) != first[size_t(k)]) {
             std::printf("state-test %s: MISMATCH %d frames after loading\n", game.c_str(), k + 1);
             return 1;
         }
     }
     while (f < 1800) step();
+    // What run-ahead pays every frame: one temporary save and one load.
+    if (core->save_temp_state()) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 60; ++k) {
+            core->save_temp_state();
+            core->load_temp_state();
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 60;
+        std::printf("  temporary save + load: %.2f ms\n", ms);
+    }
     std::printf("state-test %s: save -> load -> replay reproduced 300 frames exactly\n", game.c_str());
     if (!movie_out.empty() && movie.save(movie_out)) std::printf("  wrote %zu-frame movie to %s\n", movie.frames.size(), movie_out.c_str());
     return 0;
@@ -1542,6 +1571,75 @@ int cmd_compose_test(int argc, char** argv) {
 // app's enhanced renderer does (each frame, then one frame ahead and back) and checks that
 // every run-ahead frame matches the real frame that follows when the input is unchanged, and
 // that the sprite pairing over the shown frames has no big jumps.
+// ---- frame-times: per-frame cost of a recording as the app runs it (debugging) ----------
+// Recompiled, sound split heard, frame capture on, run-ahead (a temp state, the frame ahead,
+// back). Prints the slowest frames and what each step cost.
+int cmd_frame_times(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    std::string movie_path;
+    for (int i = 3; i < argc; ++i)
+        if (std::string(argv[i]) == "--movie" && i + 1 < argc) movie_path = argv[++i];
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else return usage();
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "frame-times: %s\n", err.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    auto core = smbg::make_classic_core(roms, id, save_dir, true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    core->power();
+    core->set_independent_sound(!std::getenv("SMBG_NO_SPLIT"));
+    using clk = std::chrono::steady_clock;
+    struct T { int f; double real, save, ahead, load; };
+    std::vector<T> t;
+    for (int f = 0; f < int(mv.frames.size()); ++f) {
+        const auto& in = mv.frames[size_t(f)];
+        if (in.flags & smbg::MovieFrame::kReset) core->reset();
+        core->set_buttons(in.buttons);
+        const auto t0 = clk::now();
+        core->run_frame();
+        core->audio().clear();
+        const auto t1 = clk::now();
+        core->save_temp_state();
+        const auto t2 = clk::now();
+        core->run_frame();
+        core->audio().clear();
+        const auto t3 = clk::now();
+        core->load_temp_state();
+        const auto t4 = clk::now();
+        if (static FILE* dump = std::getenv("SMBG_RAM_DUMP") ? std::fopen(std::getenv("SMBG_RAM_DUMP"), "wb") : nullptr; dump) {  // RAM after each frame
+            size_t sz = 0;
+            const uint8_t* r = core->system_ram(&sz);
+            std::fwrite(r, 1, sz, dump);
+        }
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        t.push_back({f, ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4)});
+    }
+    double sum = 0;
+    for (const T& x : t) sum += x.real + x.save + x.ahead + x.load;
+    std::printf("frame-times %s: %zu frames, average %.2f ms\n", game.c_str(), t.size(), sum / double(t.size()));
+    const double limit = std::getenv("SMBG_SLOW_MS") ? std::atof(std::getenv("SMBG_SLOW_MS")) : 8.0;
+    for (const T& x : t) {
+        const double tot = x.real + x.save + x.ahead + x.load;
+        if (tot >= limit)
+            std::printf("  frame %d: %.2f ms (frame %.2f, save %.2f, ahead %.2f, load %.2f)\n", x.f, tot, x.real, x.save, x.ahead, x.load);
+    }
+    return 0;
+}
+
 int cmd_runahead_test(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
@@ -1634,6 +1732,685 @@ int cmd_runahead_test(int argc, char** argv) {
     std::printf("runahead-test %s: %d of %d predicted frames match the real one; %d big sprite moves\n", game.c_str(),
                 compared - mismatches, compared, jumps);
     return mismatches ? 1 : 0;
+}
+
+// ---- snes-compose-test: the enhanced SMW renderer's reference against bsnes's PPU -----
+// Plays SMW (bsnes's own CPU, or --recompiled) with frame capture on, rebuilds every frame
+// with snes::compose and compares it with the picture the core produced, pixel for pixel.
+int cmd_snes_compose_test(int argc, char** argv) {
+    std::string movie_path, png_prefix;
+    int frames = 3600;
+    bool recompiled = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--movie" && next) movie_path = argv[++i];
+        else if (a == "--frames" && next) frames = std::atoi(argv[++i]);
+        else if (a == "--png" && next) png_prefix = argv[++i];  // first mismatch: <prefix>_ppu.png / _composed.png
+        else if (a == "--recompiled") recompiled = true;
+        else return usage();
+    }
+    std::vector<smbg::MovieFrame> input;
+    std::string err;
+    if (!movie_path.empty()) {
+        smbg::Movie mv;
+        if (!mv.load(movie_path, &err)) {
+            std::fprintf(stderr, "snes-compose-test: %s\n", err.c_str());
+            return 2;
+        }
+        input = mv.frames;
+        frames = int(input.size());
+    } else {
+        input.resize(size_t(frames));
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir, recompiled, &err);
+    if (!core) {
+        std::printf("%s\n", err.c_str());
+        return 77;
+    }
+    static smbg::snes::FrameCapture cap;
+    if (!core->set_snes_capture(&cap)) {
+        std::printf("snes-compose-test: no frame capture\n");
+        return 2;
+    }
+    core->power();
+    std::vector<uint32_t> pal(32768);
+    smbg::snes::libretro_palette(pal.data());
+    std::vector<uint16_t> composed(256 * 224);
+    std::vector<int> raw_hist(225);
+    int same = 0, bad = 0, first_bad = -1, worst = 0, compared = 0;
+    for (int f = 0; f < frames; ++f) {
+        const auto& in = input[size_t(f)];
+        if (in.flags & smbg::MovieFrame::kReset) core->reset();
+        core->set_buttons(in.buttons);
+        core->run_frame();
+        core->audio().clear();
+        if (f < 2) continue;
+        const auto v = core->video();
+        // bsnes writes every pixel twice across and every line twice down (512x448).
+        const int sx = v.width / 256, sy = v.height / 224;
+        if (sx < 1 || sy < 1) continue;
+        ++compared;
+        if (const char* e = std::getenv("SMBG_SNES_DUMP")) {  // "frame:line": that line's registers
+            int df = -1, dl = -1;
+            std::sscanf(e, "%d:%d", &df, &dl);
+            if (f == df && dl >= 0 && dl < smbg::snes::kLines) {
+                for (int l : {dl - 1, dl}) {
+                    if (l < 0) continue;
+                    const auto& L = cap.lines[size_t(l)];
+                    std::printf("  line %d: blank=%d bright=%d mode=%d raw=%d cgram=%d obj main=%d sub=%d base=%d tiledata=%04X first=%d\n", l,
+                                L.force_blank, L.brightness, L.bg_mode, L.raw, L.cgram, L.obj_main, L.obj_sub, L.obj_base_size,
+                                L.obj_tiledata, L.obj_first);
+                    for (int b = 0; b < 4; ++b)
+                        std::printf("    bg%d mode=%d main=%d sub=%d hofs=%d vofs=%d screen=%04X tiles=%04X size=%d/%d\n", b + 1,
+                                    L.bg[b].mode, L.bg[b].main, L.bg[b].sub, L.bg[b].hofs, L.bg[b].vofs, L.bg[b].screen,
+                                    L.bg[b].tiledata, L.bg[b].screen_size, L.bg[b].tile_size);
+                    std::printf("    math add_sub=%d sub=%d half=%d en=%d%d%d%d%d%d fixed=%04X colwin main=%d sub=%d\n", L.add_subscreen,
+                                L.subtract, L.halve, L.math[0], L.math[1], L.math[2], L.math[3], L.math[4], L.math[5],
+                                L.fixed_color, L.col.main_mask, L.col.sub_mask);
+                }
+            }
+        }
+        for (int y = 1; y <= 224; ++y) raw_hist[size_t(y)] += cap.lines[size_t(y)].raw;
+        if (std::getenv("SMBG_SNES_RAWLOG")) {  // frames with some (not all) lines raw
+            int n = 0, first = -1;
+            for (int y = 1; y <= 224; ++y)
+                if (cap.lines[size_t(y)].raw) n += 1, first = first < 0 ? y : first;
+            if (n && n < 224) std::printf("  frame %d: %d raw lines from line %d\n", f, n, first);
+        }
+        smbg::snes::compose(cap, composed.data());
+        const auto* px = static_cast<const uint32_t*>(v.pixels);
+        int diff = 0, first_line = -1, first_x = -1;
+        for (int y = 0; y < 224; ++y)
+            for (int x = 0; x < 256; ++x)
+                if ((px[(y * sy) * v.pitch + x * sx + sx - 1] & 0xFFFFFF) != pal[composed[size_t(y * 256 + x)] & 0x7fff]) {
+                    if (first_line < 0) first_line = y, first_x = x;
+                    ++diff;
+                }
+        if (!diff) {
+            ++same;
+            continue;
+        }
+        ++bad;
+        worst = std::max(worst, diff);
+        if (first_bad < 0) {
+            first_bad = f;
+            std::printf("  frame %d: %d pixels differ, first at row %d x=%d (PPU line %d)\n", f, diff, first_line, first_x, first_line + 1);
+            if (!png_prefix.empty()) {
+                std::vector<uint32_t> rgba(256 * 224);
+                for (int i = 0; i < 256 * 224; ++i) rgba[size_t(i)] = pal[composed[size_t(i)] & 0x7fff];
+                write_png_video(png_prefix + "_ppu.png", v);
+                write_png_video(png_prefix + "_composed.png",
+                                smbg::ClassicCore::Video{rgba.data(), 256, 224, 256, smbg::ClassicCore::PixelFormat::XRGB8888});
+            }
+        }
+    }
+    core->set_snes_capture(nullptr);
+    std::printf("  raw lines (line: frames):");
+    for (int y = 1; y <= 224; ++y)
+        if (raw_hist[size_t(y)]) std::printf(" %d:%d", y, raw_hist[size_t(y)]);
+    std::printf("\nsnes-compose-test: %d of %d frames identical to the PPU", same, compared);
+    if (bad) std::printf(" (%d differ, worst %d pixels; first at frame %d)", bad, worst, first_bad);
+    std::printf("\n");
+    return bad ? 1 : 0;
+}
+
+// ---- snes-bench: what the enhanced SMW path costs per game frame -----------------------
+int cmd_snes_bench(int argc, char** argv) {
+    std::string movie_path = argc > 2 ? argv[2] : "";
+    smbg::Movie mv;
+    std::string err;
+    if (movie_path.empty() || !mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "snes-bench <movie>\n");
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    static smbg::snes::FrameCapture cap, copy;
+    for (int mode = 0; mode < 4; ++mode) {
+        smbg::rt816::set_ppu_drawing(mode != 3);
+        auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir / ("mode" + std::to_string(mode)), true, &err);
+        if (!core) return 77;
+        if (mode >= 1) core->set_snes_capture(&cap, mode != 3);
+        core->power();
+        const int n = std::min<int>(3000, int(mv.frames.size()));
+        double total = 0, worst = 0;
+        for (int f = 0; f < n; ++f) {
+            const auto t0 = std::chrono::steady_clock::now();
+            core->set_buttons(mv.frames[size_t(f)].buttons);
+            if (mode == 3) core->set_snes_capture(nullptr, false);  // as the session does: only the frame run ahead is captured
+            core->run_frame();
+            core->audio().clear();
+            if (mode >= 1 && mode < 3) copy = cap;
+            if (mode >= 2) {
+                core->save_temp_state();
+                if (mode == 3) core->set_snes_capture(&cap, false);
+                core->run_frame();
+                core->audio().clear();
+                copy = cap;
+                core->load_temp_state();
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (f >= 600) total += ms, worst = std::max(worst, ms);
+        }
+        core->set_snes_capture(nullptr);
+        static const char* names[] = {"plain", "capture", "capture + run-ahead", "as Story will (drawing off, capture only ahead)"};
+        std::printf("  %-20s %.2f ms per frame (worst %.2f)\n", names[mode], total / (n - 600), worst);
+    }
+    return 0;
+}
+
+// ---- snes-nodraw-test: the PPU's drawing off must not change the game ----------------
+// Plays a recording twice (PPU drawing on, then off) and compares every frame: work RAM
+// (the game itself) and the rebuilt picture (the capture), except lines that were raw.
+int cmd_snes_nodraw_test(int argc, char** argv) {
+    std::string movie_path;
+    for (int i = 2; i < argc; ++i)
+        if (std::string(argv[i]) == "--movie" && i + 1 < argc) movie_path = argv[++i];
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "snes-nodraw-test: %s\n", err.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    static smbg::snes::FrameCapture cap;
+    const int n = int(mv.frames.size());
+    std::vector<uint64_t> ram[2], pic[2];
+    std::vector<std::vector<char>> raw(static_cast<size_t>(n));
+    std::vector<uint16_t> out(256 * 224);
+    for (int pass = 0; pass < 2; ++pass) {
+        smbg::rt816::set_ppu_drawing(pass == 0 || std::getenv("SMBG_NODRAW_SANITY") != nullptr);
+        // Each pass gets its own save folder (the first one writes a battery save).
+        auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir / ("pass" + std::to_string(pass)), true, &err);
+        if (!core) return 77;
+        core->set_snes_capture(&cap);
+        core->power();
+        for (int f = 0; f < n; ++f) {
+            const auto& in = mv.frames[size_t(f)];
+            if (in.flags & smbg::MovieFrame::kReset) core->reset();
+            core->set_buttons(in.buttons);
+            core->run_frame();
+            core->audio().clear();
+            size_t sz = 0;
+            const uint8_t* wram = core->system_ram(&sz);
+            uint64_t h = 1469598103934665603ull;
+            for (size_t i = 0; i < sz; ++i) h = (h ^ wram[i]) * 1099511628211ull;
+            ram[pass].push_back(h);
+            if (pass == 0) {
+                raw[size_t(f)].resize(225);
+                for (int y = 1; y <= 224; ++y) raw[size_t(f)][size_t(y)] = cap.lines[size_t(y)].raw;
+            }
+            smbg::snes::compose(cap, out.data());
+            uint64_t p = 1469598103934665603ull;
+            for (int y = 1; y <= 224; ++y) {
+                if (raw[size_t(f)][size_t(y)]) continue;
+                for (int x = 0; x < 256; ++x) p = (p ^ out[size_t((y - 1) * 256 + x)]) * 1099511628211ull;
+            }
+            pic[pass].push_back(p);
+        }
+        core->set_snes_capture(nullptr);
+    }
+    smbg::rt816::set_ppu_drawing(true);
+    int ram_diff = -1, pic_diff = -1, pic_count = 0;
+    for (int f = 0; f < n; ++f) {
+        if (ram_diff < 0 && ram[0][size_t(f)] != ram[1][size_t(f)]) ram_diff = f;
+        if (pic[0][size_t(f)] != pic[1][size_t(f)]) {
+            if (pic_diff < 0) pic_diff = f;
+            ++pic_count;
+        }
+    }
+    if (ram_diff >= 0) std::printf("  work RAM differs from frame %d\n", ram_diff);
+    if (pic_diff >= 0) std::printf("  the picture differs in %d frames, first %d\n", pic_count, pic_diff);
+    std::printf("snes-nodraw-test: %s over %d frames\n", ram_diff < 0 && pic_diff < 0 ? "identical" : "DIFFERENT", n);
+    return ram_diff < 0 && pic_diff < 0 ? 0 : 1;
+}
+
+// ---- runahead-audio-test: run-ahead must not change the sound -------------------------
+// Plays a recording twice, plain and with run-ahead (each frame: run, save, run ahead, load),
+// and compares the real frames' audio sample for sample.
+int cmd_runahead_audio_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    std::string movie_path;
+    bool recompiled = false, split = false;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--recompiled") recompiled = true;
+        else if (a == "--split") split = true;  // with independent music and sound effects
+    }
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else if (game == "smw") id = smbg::GameId::SMW;
+    else return usage();
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "runahead-audio-test: %s\n", err.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    const int n = std::min<int>(int(mv.frames.size()), 4000);
+    std::vector<float> audio[2];
+    for (int pass = 0; pass < 2; ++pass) {
+        auto core = smbg::make_classic_core(roms, id, save_dir / ("pass" + std::to_string(pass)), recompiled, &err);
+        if (!core) return 77;
+        core->power();
+        if (split && !core->set_independent_sound(true)) return 2;
+        for (int f = 0; f < n; ++f) {
+            const auto& in = mv.frames[size_t(f)];
+            if (in.flags & smbg::MovieFrame::kReset) core->reset();
+            core->set_buttons(in.buttons);
+            core->run_frame();
+            auto& a = core->audio();
+            audio[pass].insert(audio[pass].end(), a.begin(), a.end());
+            a.clear();
+            if (pass == 1) {
+                if (!core->save_temp_state()) return 2;
+                core->run_frame();
+                core->audio().clear();
+                core->load_temp_state();
+            }
+        }
+    }
+    size_t first = 0;
+    const size_t m = std::min(audio[0].size(), audio[1].size());
+    while (first < m && audio[0][first] == audio[1][first]) ++first;
+    if (first == m && audio[0].size() == audio[1].size()) {
+        std::printf("runahead-audio-test %s: identical (%zu samples over %d frames)\n", game.c_str(), m, n);
+        return 0;
+    }
+    std::printf("runahead-audio-test %s: DIFFERENT from sample %zu (frame ~%zu); %zu vs %zu samples\n", game.c_str(), first,
+                first * size_t(n) / std::max<size_t>(1, audio[0].size()), audio[0].size(), audio[1].size());
+    return 1;
+}
+
+// ---- sound-map: which RAM a game's sound routine owns, and where it takes requests -----
+// Plays a recording on the emulator and watches every RAM write: written while the sound
+// routine (the Jukebox's `play` address) runs, or by the rest of the game. Bytes both write
+// are where the game hands the sound code requests (or reads its state).
+int cmd_sound_map(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string key = argv[2];
+    std::string movie_path;
+    uint32_t play_override = 0;
+    std::string press_spec;
+    for (int i = 3; i < argc; ++i) {
+        if (std::string(argv[i]) == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (std::string(argv[i]) == "--press" && i + 1 < argc) press_spec = argv[++i];  // extra presses (e.g. Start to pause)
+        else if (std::string(argv[i]) == "--play" && i + 1 < argc) play_override = uint32_t(std::strtoul(argv[++i], nullptr, 16));
+    }
+    smbg::jukebox::Catalog fallback;
+    const smbg::jukebox::Catalog* cat = smbg::jukebox::catalog_for(key);
+    if (play_override) {
+        fallback.play = play_override;  // e.g. the Lost Levels (its Jukebox list is SMB1's)
+        cat = &fallback;
+    }
+    smbg::GameId id{};
+    bool found = false;
+    for (const auto& k : smbg::known_roms())
+        if (key == k.key && smbg::is_nes_game(k.id)) id = k.id, found = true;
+    if (!cat || !found || !cat->play) {
+        std::fprintf(stderr, "sound-map: no NES sound routine known for %s\n", key.c_str());
+        return 2;
+    }
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "sound-map: %s\n", err.c_str());
+        return 2;
+    }
+    if (!press_spec.empty()) {
+        std::vector<Press> presses;
+        if (!parse_presses(press_spec, presses)) return 2;
+        for (size_t f = 0; f < mv.frames.size(); ++f)
+            for (const auto& pr : presses)
+                if (int(f) >= pr.start && int(f) < pr.start + pr.length) mv.frames[f].buttons |= pr.button;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    smbg::nes::CartInfo cart;
+    if (!smbg::make_nes_cart(roms, id, cart, &err)) return 77;
+    smbg::nes::Nes nes;
+    if (!nes.load(std::move(cart), &err)) return 2;
+    nes.power();
+    struct State {
+        smbg::nes::Nes* nes;
+        bool in_play = false;
+        uint8_t s_entry = 0;
+        uint32_t by_sound[0x800] = {}, by_game[0x800] = {};
+        uint8_t last_game[0x800] = {};
+        uint32_t calls = 0;
+        int frame = 0, log_from = -1, log_to = -1;  // SMBG_SOUNDMAP_LOG="lo-hi" (hex): print game writes there
+    } st;
+    if (const char* e = std::getenv("SMBG_SOUNDMAP_LOG")) std::sscanf(e, "%x-%x", &st.log_from, &st.log_to);
+    st.nes = &nes;
+    nes.watch_addr = 0x0000;
+    nes.watch_end = 0x07FF;
+    nes.on_watch_ctx = &st;
+    nes.on_watch = [](void* ctx, uint16_t a, uint8_t v) {
+        auto* s = static_cast<State*>(ctx);
+        a &= 0x7FF;
+        if (a >= 0x100 && a < 0x200) return;  // the stack
+        if (s->in_play) ++s->by_sound[a];
+        else if (v) {
+            ++s->by_game[a], s->last_game[a] = v;  // (zeros are mostly RAM clears)
+            if (s->log_from >= 0 && int(a) >= s->log_from && int(a) <= s->log_to)
+                std::printf("    frame %d: game writes %03X = %02X\n", s->frame, a, v);
+        }
+    };
+    // Sound registers written outside the sound routine (sounds the voices never hear).
+    static int outside_frames = 0, outside_last = -100, outside_writes = 0;
+    static State* g_st = nullptr;
+    g_st = &st;
+    if (std::getenv("SMBG_SOUNDMAP_APU")) {
+        nes.watch_end = 0x4015;
+        nes.on_watch = [](void* ctx, uint16_t a, uint8_t v) {
+            auto* s = static_cast<State*>(ctx);
+            if (a >= 0x4000) {
+                if (a == 0x4014) return;  // sprite DMA
+                if (const char* e = std::getenv("SMBG_SOUNDMAP_APULOG")) {
+                    int lo = 0, hi = -1;
+                    std::sscanf(e, "%d-%d", &lo, &hi);
+                    if (s->frame >= lo && s->frame <= hi) std::printf("    frame %d: $%04X = %02X%s\n", s->frame, a, v, s->in_play ? "" : " (outside)");
+                }
+                if (!s->in_play) {
+                    ++outside_writes;
+                    if (s->frame != outside_last) {
+                        if (s->frame > outside_last + 1) std::printf("    frame %d: sound registers written outside the sound routine\n", s->frame);
+                        ++outside_frames;
+                        outside_last = s->frame;
+                    }
+                }
+                return;
+            }
+            a &= 0x7FF;
+            if (a >= 0x100 && a < 0x200) return;
+            if (s->in_play) ++s->by_sound[a];
+            else if (v) ++s->by_game[a], s->last_game[a] = v;
+        };
+    }
+    auto& cpu = nes.cpu();
+    for (size_t f = 0; f < mv.frames.size(); ++f) {
+        st.frame = int(f);
+        nes.set_buttons(0, uint8_t(mv.frames[f].buttons));
+        if (mv.frames[f].flags & smbg::MovieFrame::kReset) nes.reset();
+        const uint32_t calls_before = st.calls;
+        const uint64_t limit = nes.cycles() + 120000;
+        while (!nes.ppu().take_frame_ready() && nes.cycles() < limit) {
+            if (!st.in_play && cpu.pc == uint16_t(cat->play) &&
+                (cat->play_rom < 0 || nes.mapper()->prg_offset(uint16_t(cat->play)) == cat->play_rom)) {
+                st.in_play = true;
+                st.s_entry = cpu.s;  // the return address is just above
+                ++st.calls;
+            } else if (st.in_play && uint8_t(cpu.s - st.s_entry) >= 2 && uint8_t(cpu.s - st.s_entry) < 0x80) {
+                st.in_play = false;  // returned (the stack is back above the entry)
+            }
+            cpu.step();
+        }
+        if (std::getenv("SMBG_SOUNDMAP_NOCALL") && st.calls == calls_before) std::printf("    frame %zu: no call\n", f);
+    }
+    std::printf("sound-map %s: the sound routine ran %u times over %zu frames\n", key.c_str(), st.calls, mv.frames.size());
+    auto ranges = [&](auto pred, const char* what) {
+        std::printf("  %s:", what);
+        for (int a = 0; a < 0x800;) {
+            if (!pred(a)) { ++a; continue; }
+            int b = a;
+            while (b + 1 < 0x800 && pred(b + 1)) ++b;
+            if (a == b) std::printf(" %03X", a);
+            else std::printf(" %03X-%03X", a, b);
+            a = b + 1;
+        }
+        std::printf("\n");
+    };
+    ranges([&](int a) { return st.by_sound[a] && !st.by_game[a]; }, "only the sound routine writes");
+    ranges([&](int a) { return st.by_sound[a] && st.by_game[a]; }, "both write (requests, shared state)");
+    for (int a = 0; a < 0x800; ++a)
+        if (st.by_sound[a] && st.by_game[a])
+            std::printf("    %03X: sound %u writes, game %u writes (last game value %02X)\n", a, st.by_sound[a], st.by_game[a], st.last_game[a]);
+    return 0;
+}
+
+// ---- find-sound-routine: the subroutine every sound-register write happens inside -------
+int cmd_find_sound_routine(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string key = argv[2];
+    smbg::GameId id{};
+    bool found = false;
+    for (const auto& k : smbg::known_roms())
+        if (key == k.key && smbg::is_nes_game(k.id)) id = k.id, found = true;
+    if (!found) return 2;
+    std::string err;
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    smbg::nes::CartInfo cart;
+    if (!smbg::make_nes_cart(roms, id, cart, &err)) return 77;
+    smbg::nes::Nes nes;
+    if (!nes.load(std::move(cart), &err)) return 2;
+    nes.power();
+    struct State {
+        std::vector<std::pair<uint16_t, int32_t>> stack;  // JSR targets (address, ROM offset)
+        std::map<std::pair<uint16_t, int32_t>, int> count;
+        int writes = 0;
+    } st;
+    nes.watch_addr = 0x4000;
+    nes.watch_end = 0x4013;
+    nes.on_watch_ctx = &st;
+    nes.on_watch = [](void* ctx, uint16_t, uint8_t) {
+        auto* s = static_cast<State*>(ctx);
+        ++s->writes;
+        std::set<std::pair<uint16_t, int32_t>> seen(s->stack.begin(), s->stack.end());
+        for (const auto& t : seen) ++s->count[t];
+    };
+    auto& cpu = nes.cpu();
+    for (int f = 0; f < 1500; ++f) {
+        nes.set_buttons(0, (f % 120 < 4 && f < 1200) ? 0x08 : 0);
+        const uint64_t limit = nes.cycles() + 120000;
+        while (!nes.ppu().take_frame_ready() && nes.cycles() < limit) {
+            const uint8_t op = cpu.pc < 0x2000 ? nes.ram()[cpu.pc & 0x7FF] : cpu.pc >= 0x6000 ? nes.mapper()->cpu_read(cpu.pc, 0) : 0;
+            const uint8_t s_before = cpu.s;
+            const uint16_t pc = cpu.pc;
+            cpu.step();
+            if (op == 0x20 && cpu.s == uint8_t(s_before - 2)) st.stack.push_back({cpu.pc, nes.mapper()->prg_offset(cpu.pc)});
+            else if (op == 0x60 && !st.stack.empty()) st.stack.pop_back();
+            else if (cpu.s > s_before + 2 && st.stack.size() > 0 && op != 0x40 && op != 0x60) {}
+            if (st.stack.size() > 64) st.stack.clear();
+            (void)pc;
+        }
+    }
+    std::vector<std::pair<int, std::pair<uint16_t, int32_t>>> v;
+    for (auto& [t, n] : st.count) v.push_back({n, t});
+    std::sort(v.rbegin(), v.rend());
+    std::printf("find-sound-routine %s: %d sound-register writes; subroutines they happen inside:\n", key.c_str(), st.writes);
+    for (size_t i = 0; i < v.size() && i < 30; ++i)
+        std::printf("  $%04X (ROM offset %d): %d writes\n", v[i].second.first, v[i].second.second, v[i].first);
+    return 0;
+}
+
+// ---- split-sound-test: independent music and sound effects (M6) ----------------------
+// Plays a recording twice on the recompiled game, as the original and with the sound split
+// into music and effects voices, and checks that the game is unchanged (RAM, every frame),
+// the sound keeps its pace (sample count), and its loudness is comparable second by second.
+int cmd_split_sound_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    std::string movie_path, wav_prefix;
+    int split_at = 0;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--wav" && i + 1 < argc) wav_prefix = argv[++i];
+        else if (a == "--split-at" && i + 1 < argc) split_at = std::atoi(argv[++i]);  // F7 pressed at this frame
+    }
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else if (game == "smw") id = smbg::GameId::SMW;
+    else return usage();
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "split-sound-test: %s\n", err.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    const int n = int(mv.frames.size());
+    std::vector<float> audio[2];
+    std::vector<uint64_t> ram[2];
+    double ms[2] = {};
+    for (int pass = 0; pass < 2; ++pass) {
+        auto core = smbg::make_classic_core(roms, id, save_dir / ("pass" + std::to_string(pass)), true, &err);
+        if (!core) return 77;
+        core->power();
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < n; ++f) {
+            if (pass == 1 && f == split_at && !core->set_independent_sound(true)) {
+                std::printf("split-sound-test %s: no independent sound for this game\n", game.c_str());
+                return 2;
+            }
+            const auto& in = mv.frames[size_t(f)];
+            if (in.flags & smbg::MovieFrame::kReset) core->reset();
+            core->set_buttons(in.buttons);
+            core->run_frame();
+            auto& a = core->audio();
+            audio[pass].insert(audio[pass].end(), a.begin(), a.end());
+            a.clear();
+            size_t sz = 0;
+            const uint8_t* r = core->system_ram(&sz);
+            uint64_t h = 1469598103934665603ull;
+            for (size_t i = 0; i < sz; ++i) h = (h ^ r[i]) * 1099511628211ull;
+            if (pass == 1 && game == "smw" && std::getenv("SMBG_SPLIT_ARAM")) {  // debugging: voice 0 vs the real sound RAM
+                const auto* real = static_cast<const uint8_t*>(retro_get_memory_data(0x100));
+                const auto* sp = smbg::SnesSoundSplit::debug_instance;
+                if (real && sp) {
+                    int d = 0, first = -1, lo = 0, hi = 0xFFFF;
+                    if (const char* e = std::getenv("SMBG_SPLIT_ARAM_RANGE")) std::sscanf(e, "%x-%x", &lo, &hi);
+                    for (int k = lo; k <= hi; ++k)
+                        if (real[k] != sp->voice_ram(0)[k]) { ++d; if (first < 0) first = k; }
+                    static int last = -1;
+                    if (d != last) std::printf("    frame %d: %d sound RAM bytes differ (first $%04X)\n", f, d, first);
+                    last = d;
+                    if (f == 9000) {  // where they differ: runs of 64+ bytes
+                        const uint8_t* vr = sp->voice_ram(0);
+                        for (int k = 0; k < 0x10000;) {
+                            if (real[k] == vr[k]) {
+                                ++k;
+                                continue;
+                            }
+                            int e = k;
+                            while (e + 2 < 0x10000 && (real[e + 1] != vr[e + 1] || real[e + 2] != vr[e + 2])) ++e;
+                            if (e - k > 64)
+                                std::printf("      $%04X-$%04X (real %02X %02X %02X %02X, voice %02X %02X)\n", k, e, real[k], real[k + 1],
+                                            real[k + 2], real[k + 3], vr[k], vr[k + 1]);
+                            k = e + 1;
+                        }
+                    }
+                }
+            }
+            ram[pass].push_back(h);
+        }
+        ms[pass] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / n;
+    }
+    int ram_diff = -1;
+    for (int f = 0; f < n && ram_diff < 0; ++f)
+        if (ram[0][size_t(f)] != ram[1][size_t(f)]) ram_diff = f;
+    // Loudness per second (RMS around the mean, so the APU's DC offset doesn't count).
+    auto rms = [](const std::vector<float>& s, size_t from, size_t len) {
+        double m = 0, q = 0;
+        for (size_t i = from; i < from + len; ++i) m += s[i];
+        m /= double(len);
+        for (size_t i = from; i < from + len; ++i) q += (s[i] - m) * (s[i] - m);
+        return std::sqrt(q / double(len));
+    };
+    const size_t sec = 48000 * size_t(game == "smw" ? 2 : 1), secs = std::min(audio[0].size(), audio[1].size()) / sec;
+    int quieter = 0, louder = 0, loud_secs = 0;
+    double ratio_sum = 0;
+    for (size_t k = 0; k < secs; ++k) {
+        const double a = rms(audio[0], k * sec, sec), b = rms(audio[1], k * sec, sec);
+        if (a < 0.003) continue;  // silence in the original
+        ++loud_secs;
+        const double r = b / a;
+        ratio_sum += r;
+        if (r < 0.6 || r > 1.8 || std::getenv("SMBG_SPLIT_ALL")) std::printf("  second %zu (frames %zu-%zu): %.2fx\n", k, k * 60, k * 60 + 60, r);
+        if (r < 0.6) ++quieter;
+        if (r > 1.8) ++louder;
+    }
+    if (!wav_prefix.empty()) {
+        write_wav(wav_prefix + "_original.wav", audio[0], 48000);
+        write_wav(wav_prefix + "_split.wav", audio[1], 48000);
+    }
+    std::printf("split-sound-test %s: %d frames; game RAM %s; samples %zu original, %zu split (%+.3f%%)\n", game.c_str(), n,
+                ram_diff < 0 ? "identical" : ("DIFFERENT from frame " + std::to_string(ram_diff)).c_str(), audio[0].size(),
+                audio[1].size(), 100.0 * (double(audio[1].size()) - double(audio[0].size())) / double(audio[0].size()));
+    std::printf("  loudness vs the original over %d seconds with sound: average %.2fx; %d seconds much quieter, %d much louder\n",
+                loud_secs, loud_secs ? ratio_sum / loud_secs : 0.0, quieter, louder);
+    std::printf("  time per frame: %.2f ms original, %.2f ms split\n", ms[0], ms[1]);
+    const bool ok = ram_diff < 0 && std::abs(double(audio[1].size()) - double(audio[0].size())) < 0.01 * double(audio[0].size()) &&
+                    quieter * 20 <= loud_secs;
+    return ok ? 0 : 1;
+}
+
+// ---- apu-log: SMW's writes to the sound chip's ports, per frame (debugging) ------------
+int cmd_apu_log(int argc, char** argv) {
+    std::string movie_path;
+    int show_from = -1, show_to = -1;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--show" && i + 1 < argc) std::sscanf(argv[++i], "%d-%d", &show_from, &show_to);
+    }
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) return 2;
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir, true, &err);
+    if (!core) return 77;
+    std::vector<smbg::rt816::ApuWrite> log;
+    smbg::rt816::set_apu_port_log(&log);
+    core->power();
+    std::map<uint32_t, int> pcs;
+    std::map<int, int> per_frame;  // writes in a frame -> frames
+    for (size_t f = 0; f < mv.frames.size(); ++f) {
+        log.clear();
+        core->set_buttons(mv.frames[f].buttons);
+        core->run_frame();
+        core->audio().clear();
+        ++per_frame[int(log.size())];
+        for (const auto& w : log) {
+            ++pcs[w.pc];
+            if (int(f) >= show_from && int(f) <= show_to)
+                std::printf("  frame %zu: line %u h %u port %u = %02X (pc %06X)\n", f, w.v, w.h, w.port, w.value, w.pc);
+        }
+    }
+    smbg::rt816::set_apu_port_log(nullptr);
+    std::printf("apu-log: writes by PC:\n");
+    for (const auto& [pc, n] : pcs) std::printf("  %06X: %d\n", pc, n);
+    std::printf("writes per frame (writes: frames):");
+    for (const auto& [n, k] : per_frame) std::printf(" %d:%d", n, k);
+    std::printf("\n");
+    return 0;
 }
 
 int cmd_bench_vault(int argc, char** argv) {
@@ -1791,6 +2568,15 @@ int main(int argc, char** argv) {
     if (cmd == "ram-watch") return cmd_ram_watch(argc, argv);
     if (cmd == "compose-test") return cmd_compose_test(argc, argv);
     if (cmd == "runahead-test") return cmd_runahead_test(argc, argv);
+    if (cmd == "frame-times") return cmd_frame_times(argc, argv);
+    if (cmd == "sound-map") return cmd_sound_map(argc, argv);
+    if (cmd == "apu-log") return cmd_apu_log(argc, argv);
+    if (cmd == "split-sound-test") return cmd_split_sound_test(argc, argv);
+    if (cmd == "find-sound-routine") return cmd_find_sound_routine(argc, argv);
+    if (cmd == "runahead-audio-test") return cmd_runahead_audio_test(argc, argv);
+    if (cmd == "snes-compose-test") return cmd_snes_compose_test(argc, argv);
+    if (cmd == "snes-bench") return cmd_snes_bench(argc, argv);
+    if (cmd == "snes-nodraw-test") return cmd_snes_nodraw_test(argc, argv);
     if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
     return usage();
 }

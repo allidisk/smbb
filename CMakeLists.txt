@@ -91,6 +91,12 @@ smbg_target_defaults(smbg_rom)
 # smbg_nes: NES / Famicom Disk System emulator core (Classic Mode, and the
 # reference the recompiler is checked against)
 # ---------------------------------------------------------------------------
+# smbg_common: pieces shared by the NES and Super NES renderers
+add_library(smbg_common STATIC common/sprite_pairing.cpp)
+target_include_directories(smbg_common PUBLIC ${CMAKE_SOURCE_DIR})
+smbg_target_defaults(smbg_common)
+target_compile_options(smbg_common PRIVATE -O2)
+
 add_library(smbg_nes STATIC
   nes/cpu.cpp
   nes/ppu.cpp
@@ -100,8 +106,16 @@ add_library(smbg_nes STATIC
   nes/fds.cpp
   nes/nes.cpp)
 target_include_directories(smbg_nes PUBLIC ${CMAKE_SOURCE_DIR})
+target_link_libraries(smbg_nes PUBLIC smbg_common)
 smbg_target_defaults(smbg_nes)
 target_compile_options(smbg_nes PRIVATE -O2)
+
+# smbg_snes: the Super NES frame compositor (rebuilds captured PPU frames; M6)
+add_library(smbg_snes STATIC snes/compositor.cpp)
+target_include_directories(smbg_snes PUBLIC ${CMAKE_SOURCE_DIR})
+target_link_libraries(smbg_snes PUBLIC smbg_common)
+smbg_target_defaults(smbg_snes)
+target_compile_options(smbg_snes PRIVATE -O2)
 
 # PDFium (manual viewer)
 include(${CMAKE_SOURCE_DIR}/cmake/pdfium.cmake)
@@ -109,6 +123,7 @@ include(${CMAKE_SOURCE_DIR}/cmake/pdfium.cmake)
 # bsnes (Super Mario World)
 include(${CMAKE_SOURCE_DIR}/cmake/bsnes.cmake)
 include(${CMAKE_SOURCE_DIR}/cmake/mgba.cmake)
+include(${CMAKE_SOURCE_DIR}/cmake/snes_spc.cmake)
 
 # Jukebox track lists (games/<game>/tracks.cfg), embedded in smbg_classic so the app and
 # the tools share them.
@@ -124,6 +139,18 @@ foreach(g smb1 smb2j smb2u smb3 smw themes)
   list(APPEND SMBG_TRACK_SOURCES ${_out})
 endforeach()
 
+# Independent music and sound effects (M6): each game's sound layout (games/<game>/sound.cfg).
+foreach(g smb1 smb2j smb2u smb3 smw)
+  set(_out ${SMBG_EMBED_OUT}/smbg_sound_${g}.c)
+  add_custom_command(
+    OUTPUT  ${_out}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/games/${g}/sound.cfg -DOUT=${_out} -DSYMBOL=smbg_sound_${g}
+            -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${CMAKE_SOURCE_DIR}/games/${g}/sound.cfg ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Embedding games/${g}/sound.cfg")
+  list(APPEND SMBG_TRACK_SOURCES ${_out})
+endforeach()
+
 # smbg_classic: glue between verified ROMs and the emulator cores
 add_library(smbg_classic STATIC
   host/classic/jukebox.cpp
@@ -132,6 +159,8 @@ add_library(smbg_classic STATIC
   ${SMBG_TRACK_SOURCES}
   host/classic/nes_carts.cpp
   host/classic/nes_core.cpp
+  host/classic/sound_split.cpp
+  host/classic/snes_sound_split.cpp
   host/classic/snes_core.cpp
   host/classic/movie.cpp
   host/classic/vault.cpp
@@ -140,7 +169,7 @@ add_library(smbg_classic STATIC
 target_include_directories(smbg_classic PUBLIC host)
 target_include_directories(smbg_classic PRIVATE ${stb_SOURCE_DIR})  # stb_vorbis (Jukebox)
 target_link_libraries(smbg_classic PRIVATE miniz)
-target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_bsnes smbg_mgba smbg_recomp_smw smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
+target_link_libraries(smbg_classic PUBLIC smbg_rom smbg_nes smbg_snes smbg_snes_spc smbg_bsnes smbg_mgba smbg_recomp_smw smbg_rt_nes smbg_recomp_smb1 smbg_recomp_smb2u smbg_recomp_smb3 smbg_recomp_smb2j)
 smbg_target_defaults(smbg_classic)
 
 # ---------------------------------------------------------------------------
@@ -187,7 +216,7 @@ target_link_libraries(recomp65816 PRIVATE smbg_rom)
 target_include_directories(recomp65816 PRIVATE ${CMAKE_SOURCE_DIR})
 smbg_target_defaults(recomp65816)
 
-add_library(smbg_rt_snes STATIC runtime/snes/rt65816.cpp)
+add_library(smbg_rt_snes STATIC runtime/snes/rt65816.cpp runtime/snes/ppu_capture.cpp runtime/snes/apu_ports.cpp)
 target_include_directories(smbg_rt_snes PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(smbg_rt_snes PUBLIC smbg_bsnes_internal)
 set_target_properties(smbg_rt_snes PROPERTIES CXX_STANDARD 17)
@@ -229,6 +258,7 @@ add_executable(SuperMarioBeginnings WIN32
   host/app/classic_session.cpp
   host/app/manual_viewer.cpp
   host/app/enhanced_nes.cpp
+  host/app/enhanced_snes.cpp
   ${SMBG_EMBEDDED_SOURCES})
 target_include_directories(SuperMarioBeginnings PRIVATE host ${stb_SOURCE_DIR})
 target_link_libraries(SuperMarioBeginnings PRIVATE smbg_classic SDL3::SDL3-static)
@@ -240,6 +270,12 @@ smbg_target_defaults(SuperMarioBeginnings)
 # ---------------------------------------------------------------------------
 # smbg-tool: console companion (ROM check now; recompiler/verifier helpers later)
 # ---------------------------------------------------------------------------
+# smbg-gputest: the enhanced SMW renderer's GPU compositor against the reference (needs Direct3D 11)
+add_executable(smbg-gputest tools/gputest/main.cpp host/app/enhanced_snes.cpp host/app/enhanced_nes.cpp)
+target_include_directories(smbg-gputest PRIVATE host)
+target_link_libraries(smbg-gputest PRIVATE smbg_classic SDL3::SDL3-static)
+smbg_target_defaults(smbg-gputest)
+
 add_executable(smbg-tool tools/smbg-tool/main.cpp)
 target_link_libraries(smbg-tool PRIVATE smbg_classic miniz)
 smbg_target_defaults(smbg-tool)

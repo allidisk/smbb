@@ -29,6 +29,7 @@ bool ClassicSession::start_core(SDL_Renderer* renderer, std::unique_ptr<ClassicC
     if (!core) return false;
     SDL_AudioSpec spec{SDL_AUDIO_F32, core->audio_channels(), core->audio_rate()};
     stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (stream_ && muted_) SDL_SetAudioStreamGain(stream_, 0.0f);
     if (stream_) SDL_ResumeAudioStreamDevice(stream_);
     else SDL_Log("Classic: no audio device (%s)", SDL_GetError());
 
@@ -68,9 +69,14 @@ void ClassicSession::stop() {
     movie_.frames.clear();
     listener_.attach(nullptr);
     heard_.clear();
-    if (core_ && enhanced_) core_->set_frame_capture(nullptr);
-    enhanced_ = false;
+    if (core_ && enhanced_) {
+        core_->set_frame_capture(nullptr);
+        core_->set_snes_capture(nullptr, true);
+    }
+    enhanced_ = snes_enhanced_ = false;
     view_.clear();
+    snes_view_.clear();
+    snes_view_.release_gpu();  // before the renderer goes
     core_.reset();  // the SNES core also writes its battery save on unload
     if (stream_) SDL_DestroyAudioStream(stream_);
     if (tex_) SDL_DestroyTexture(tex_);
@@ -141,9 +147,11 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
         stat_ratio_ = ratio;
     }
 
+    // Super Mario World with run-ahead: only the frame run ahead is shown, so only it is captured.
+    if (snes_enhanced_) core_->set_snes_capture(run_ahead_ ? nullptr : &snes_capture_, false);
     core_->run_frame();
     ++stat_frames_;
-    if (enhanced_ && !run_ahead_) view_.push(capture_);
+    if (enhanced_ && !run_ahead_) push_view();
     {
         size_t n = 0;
         const uint8_t* ram = core_->system_ram(&n);
@@ -163,23 +171,38 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
     if (enhanced_ && run_ahead_) {
         if (core_->save_temp_state()) {
             core_->set_buttons(buttons);
+            if (snes_enhanced_) core_->set_snes_capture(&snes_capture_, false);
             core_->run_frame();
-            view_.push(capture_);
+            push_view();
             core_->audio().clear();
             core_->load_temp_state();
         } else {
-            view_.push(capture_);
+            push_view();
         }
     }
 }
 
 bool ClassicSession::set_enhanced(bool on) {
     if (!core_) return false;
-    if (on && !core_->set_frame_capture(&capture_)) return false;
-    if (!on) core_->set_frame_capture(nullptr);
-    enhanced_ = on;
     view_.clear();
-    return true;
+    snes_view_.clear();
+    if (!on) {
+        core_->set_frame_capture(nullptr);
+        core_->set_snes_capture(nullptr, true);
+        enhanced_ = snes_enhanced_ = false;
+        return true;
+    }
+    if (core_->set_frame_capture(&capture_)) {
+        enhanced_ = true;
+        snes_enhanced_ = false;
+        return true;
+    }
+    // Super Mario World: the GPU renderer has to be able to run here first.
+    if (snes_view_.available(renderer_) && core_->set_snes_capture(&snes_capture_, false)) {
+        enhanced_ = snes_enhanced_ = true;
+        return true;
+    }
+    return false;
 }
 
 void ClassicSession::upload_frame() {
@@ -269,7 +292,11 @@ void ClassicSession::draw(SDL_Renderer* r, int ww, int wh) {
     SDL_FRect src{float(c.x), float(c.y), float(c.w), float(c.h)};
     // Each system's real screen shape: 4:3 (NES/SNES), 10:9 (Game Boy), 3:2 (GBA).
     SDL_FRect dst = view::fit_rect(ww, wh, int(core_->display_aspect() * 10000), 10000);
-    if (enhanced_ && view_.ready()) {
+    if (enhanced_ && snes_enhanced_ && snes_view_.ready()) {
+        snes_view_.draw(r, dst, alpha_, 0, 224);
+        return;
+    }
+    if (enhanced_ && !snes_enhanced_ && view_.ready()) {
         view_.draw(r, dst, alpha_, c.y, c.h);
         return;
     }

@@ -55,6 +55,8 @@ private:
     SDL_Texture* sprites_ = nullptr;    // 64 padded cells of 8x16
     SDL_Renderer* renderer_ = nullptr;
     std::vector<uint32_t> strip_px_, back_px_, sp_px_;
+    SDL_Texture* masked_tex_[64] = {};  // front sprites with pixels hidden by the PPU's sprite priority
+    std::vector<uint32_t> mask_px_;
 };
 
 }  // namespace smbg

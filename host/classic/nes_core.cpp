@@ -2,6 +2,7 @@
 #include <fstream>
 
 #include "classic/core.hpp"
+#include "classic/sound_split.hpp"
 #include "classic/nes_carts.hpp"
 #include "nes/nes.hpp"
 #include "runtime/nes/runner.hpp"
@@ -42,6 +43,7 @@ public:
     bool init(const RomSet& roms, GameId game, const fs::path& save_dir, const rt::Module* module,
               std::string* error) {
         module_ = module;
+        game_ = game;
         nes::CartInfo cart;
         if (!make_nes_cart(roms, game, cart, error)) return false;
         const KnownRom* info = find_known_by_id(game);
@@ -50,6 +52,7 @@ public:
 
     // Any cartridge (Vault games): `save_key` names its battery save file.
     bool init_cart(nes::CartInfo cart, const std::string& save_key, const fs::path& save_dir, std::string* error) {
+        cart_ = cart;  // for the sound voices (independent sound)
         if (!nes_.load(std::move(cart), error)) return false;
         std::error_code ec;
         fs::create_directories(save_dir, ec);
@@ -61,12 +64,22 @@ public:
         }
         nes_.apu().set_output_rate(48000);
         rgba_.assign(256 * 240, 0xFF000000u);
+        // Independent music and sound effects: the voices follow the game from power-on, heard
+        // or not. (Started later, both would inherit whatever is playing, and the effects voice
+        // never gets the music request that changes or stops a song.)
+        if (const SoundSplitSpec* spec = module_ ? sound_split_for(game_) : nullptr) {
+            auto sp = std::make_unique<NesSoundSplit>();
+            std::string err;
+            if (sp->init(*spec, cart_, &err)) split_ = std::move(sp);
+        }
         return true;
     }
 
     void power() override {
         nes_.power();
         if (module_) runner_.attach(&nes_, *module_);
+        hook_sound();
+        if (split_) split_->resync();
     }
     void reset() override {
         if (module_) runner_.reset();
@@ -76,7 +89,12 @@ public:
         if (module_) runner_.run_frame();
         else nes_.run_frame();
         auto& s = nes_.apu().samples();
-        for (float v : s) audio_.push_back(v * 1.6f);  // the NES mix peaks well below full scale
+        // With the sound split heard, the game's own APU still runs, it just isn't heard.
+        split_audio_.clear();
+        const bool voices = split_ && !ahead_ && split_->run_frame(split_audio_, *nes_.mapper());
+        if (voices && split_on_) audio_.insert(audio_.end(), split_audio_.begin(), split_audio_.end());
+        else
+            for (float v : s) audio_.push_back(v * 1.6f);  // the NES mix peaks well below full scale
         s.clear();
         if (++frames_ % 60 == 0 && nes_.mapper()->save_dirty()) flush_save();
     }
@@ -112,27 +130,45 @@ public:
     bool save_state() override {
         slot_ = nes_.save_state();
         if (module_) rt_slot_ = runner_.save();
+        split_slot_ = split_ ? split_->save() : nullptr;
         return true;
     }
     bool load_state() override {
         if (!slot_) return false;
         nes_.load_state(*slot_);
         if (module_) runner_.load(rt_slot_);
+        hook_sound();
+        if (split_) {
+            if (split_slot_) split_->load(*split_slot_);
+            else split_->resync();
+        }
         audio_.clear();
         return true;
     }
     bool has_state() const override { return slot_ != nullptr; }
+    // The temporary state is run-ahead's: the frame between saving and loading it is the one
+    // run ahead, which the sound voices sit out.
     bool save_temp_state() override {
         temp_ = nes_.save_state();
         if (module_) rt_temp_ = runner_.save();
+        ahead_ = true;
         return true;
     }
     bool load_temp_state() override {
+        ahead_ = false;
         if (!temp_) return false;
         nes_.load_state(*temp_);
         if (module_) runner_.load(rt_temp_);
+        hook_sound();
         return true;
     }
+
+    bool set_independent_sound(bool on) override {
+        if (!split_) return false;
+        split_on_ = on;
+        return true;
+    }
+    bool independent_sound() const override { return split_ && split_on_; }
 
     const uint8_t* system_ram(size_t* size) override {
         *size = 0x800;
@@ -142,6 +178,28 @@ public:
     nes::Nes& nes() { return nes_; }
 
 private:
+    // The recompiled game calling its sound routine hands the voices its RAM and banks.
+    void hook_sound() {
+        if (!module_) return;
+        rt::Rt& r = runner_.state();
+        r.on_call = split_ ? &NesCore::on_sound_call : nullptr;
+        r.call_watch = split_ ? split_->spec().play : 0;
+        r.call_ctx = this;
+    }
+    static void on_sound_call(rt::Rt& r) {
+        auto* self = static_cast<NesCore*>(r.call_ctx);
+        if (!self || !self->split_ || self->ahead_) return;
+        const SoundSplitSpec& sp = self->split_->spec();
+        if (sp.play_rom >= 0 && self->nes_.mapper()->prg_offset(sp.play) != sp.play_rom) return;  // another bank there
+        self->split_->game_calls(self->nes_);
+    }
+
+    GameId game_ = GameId::SMB1;
+    nes::CartInfo cart_;
+    std::unique_ptr<NesSoundSplit> split_;
+    std::unique_ptr<NesSoundSplit::State> split_slot_;
+    std::vector<float> split_audio_;
+    bool split_on_ = false, ahead_ = false;
     nes::Nes nes_;
     const rt::Module* module_ = nullptr;
     rt::Runner runner_;

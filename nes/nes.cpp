@@ -84,6 +84,13 @@ void Nes::load_state(const Snapshot& s) {
     oam_dma_page_ = s.oam_dma_page;
 }
 
+void Nes::take_mapper(const Mapper& m) {
+    mapper_ = m.clone();
+    mapper_->ppu_dots = ppu_.total_dots_ptr();
+    mapper_->cpu_cycles = &cycles_;
+    ppu_.attach(mapper_.get());
+}
+
 void Nes::run_frame() {
     // Safety bound: a frame is ~29780 CPU cycles; stop after ~4 frames' worth regardless.
     const uint64_t limit = cycles_ + 120000;
@@ -93,6 +100,10 @@ void Nes::run_frame() {
 // ---------------------------------------------------------------------------
 
 void Nes::run_ppu() {
+    if (audio_only) {
+        ppu_clock_ = master_;
+        return;
+    }
     while (ppu_clock_ + 4 + uint64_t(ppu_offset) <= master_) {
         ppu_.step();
         ppu_clock_ += 4;

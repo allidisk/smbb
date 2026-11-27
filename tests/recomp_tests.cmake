@@ -42,9 +42,10 @@ foreach(game smb1 smb2u smb3 smw themes)
   set_tests_properties(jukebox_${game} PROPERTIES LABELS jukebox SKIP_RETURN_CODE 77)
 endforeach()
 
-# Save states in the recompiled NES games (M6): the parked native call stack is part of the
-# state; save -> play -> load -> replay must reproduce the pictures exactly.
-foreach(game smb1 smb2j smb2u smb3)
+# Save states in the recompiled games (M6): the native call stack is part of the state (NES:
+# the parked runner stack; SMW: bsnes's coroutine stacks); save -> play -> load -> replay must
+# reproduce the pictures exactly.
+foreach(game smb1 smb2j smb2u smb3 smw)
   add_test(NAME savestate_${game}_recompiled COMMAND smbg-tool state-test ${game} --recompiled)
   set_tests_properties(savestate_${game}_recompiled PROPERTIES LABELS savestate SKIP_RETURN_CODE 77)
 endforeach()
@@ -62,3 +63,66 @@ foreach(game smb1 smb2j smb2u smb3)
   add_test(NAME runahead_${game} COMMAND smbg-tool runahead-test ${game} --recompiled --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
   set_tests_properties(runahead_${game} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
 endforeach()
+
+# Enhanced SMW renderer (M6): the Super NES reference compositor rebuilds every captured frame
+# exactly as bsnes's accurate PPU drew it (attract mode and both bot runs, recompiled game).
+add_test(NAME snes_compose_attract COMMAND smbg-tool snes-compose-test --frames 6000 --recompiled)
+set_tests_properties(snes_compose_attract PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+foreach(movie smw_yi1_bot_run smw_yi2_bot_run)
+  add_test(NAME snes_compose_${movie} COMMAND smbg-tool snes-compose-test --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov --recompiled)
+  set_tests_properties(snes_compose_${movie} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+endforeach()
+# ... and the GPU compositor (the enhanced renderer's shader, at alpha 1) against the reference.
+# Needs Direct3D 11 (skipped without it, or without the ROM).
+foreach(movie smw_yi1_bot_run smw_yi2_bot_run)
+  add_test(NAME snes_gpu_${movie} COMMAND smbg-gputest --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov --frames 0)
+  set_tests_properties(snes_gpu_${movie} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+endforeach()
+# ... and turning the PPU's own drawing off (the enhanced renderer draws instead) must not change
+# the game: work RAM and the rebuilt picture match frame for frame.
+add_test(NAME snes_nodraw_smw_yi1_bot_run COMMAND smbg-tool snes-nodraw-test --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi1_bot_run.smbgmov)
+set_tests_properties(snes_nodraw_smw_yi1_bot_run PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+
+# Run-ahead must not change the sound (M6): the real frames' audio with run-ahead matches a
+# plain run sample for sample (SMW: the frame run ahead must not touch bsnes's resampler).
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME runahead_audio_${game} COMMAND smbg-tool runahead-audio-test ${game} --recompiled --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
+  set_tests_properties(runahead_audio_${game} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME runahead_audio_smw COMMAND smbg-tool runahead-audio-test smw --recompiled --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi1_bot_run.smbgmov)
+set_tests_properties(runahead_audio_smw PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+
+# Independent music and sound effects (M6, classic/sound_split.hpp): with the sound split into
+# music and effects voices, the game is unchanged (RAM, every frame), the sound keeps its pace
+# and loudness, run-ahead doesn't touch it, and save states bring it back exactly.
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME split_sound_${game} COMMAND smbg-tool split-sound-test ${game} --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
+  add_test(NAME runahead_audio_split_${game} COMMAND smbg-tool runahead-audio-test ${game} --recompiled --split --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
+  add_test(NAME savestate_split_${game} COMMAND smbg-tool state-test ${game} --recompiled --split)
+  # F7 pressed mid-game (on the title screen's music): the voices have followed the game from
+  # power-on, so nothing that was playing gets stuck in the effects voice.
+  add_test(NAME split_sound_late_${game} COMMAND smbg-tool split-sound-test ${game} --split-at 300 --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
+  set_tests_properties(split_sound_${game} split_sound_late_${game} runahead_audio_split_${game} savestate_split_${game} PROPERTIES LABELS sound SKIP_RETURN_CODE 77)
+endforeach()
+# SMB3's pipe into 1-1's bonus room runs code the recompiler doesn't cover (the interpreter):
+# its calls to the sound routine have to reach the voices too, or they fall silent.
+add_test(NAME split_sound_smb3_blocks_pipes COMMAND smbg-tool split-sound-test smb3 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb3_blocks_pipes.smbgmov)
+set_tests_properties(split_sound_smb3_blocks_pipes PROPERTIES LABELS sound SKIP_RETURN_CODE 77)
+
+# The enhanced NES renderer itself (M6): at alpha 1 it must draw exactly what the reference
+# compositor does with no sprite limit, including the PPU's sprite priority (SMB3 hides items
+# coming out of blocks and Mario in pipes behind "behind" sprites). Needs Direct3D 11.
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME nes_gpu_${game} COMMAND smbg-gputest --nes ${game} --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov --frames 0 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  set_tests_properties(nes_gpu_${game} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME nes_gpu_smb3_blocks_pipes COMMAND smbg-gputest --nes smb3 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb3_blocks_pipes.smbgmov --frames 0 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(nes_gpu_smb3_blocks_pipes PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
+# ... and Super Mario World (two more Super NES sound chips beside bsnes's).
+foreach(movie smw_yi1_bot_run smw_yi2_bot_run)
+  add_test(NAME split_sound_${movie} COMMAND smbg-tool split-sound-test smw --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov)
+  set_tests_properties(split_sound_${movie} PROPERTIES LABELS sound SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME runahead_audio_split_smw COMMAND smbg-tool runahead-audio-test smw --recompiled --split --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi2_bot_run.smbgmov)
+add_test(NAME savestate_split_smw COMMAND smbg-tool state-test smw --recompiled --split)
+set_tests_properties(runahead_audio_split_smw savestate_split_smw PROPERTIES LABELS sound SKIP_RETURN_CODE 77)

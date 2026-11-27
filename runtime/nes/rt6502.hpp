@@ -47,6 +47,11 @@ struct Rt {
     uint64_t fallbacks = 0;            // entries that had to be interpreted (unknown code)
     uint64_t patched_runs = 0;         // code the game patched in RAM, run on the interpreter
     void (*on_fallback)(Rt& r, uint16_t addr) = nullptr;
+    // Called when the game JSRs to `call_watch` (before the routine runs): the sound voices
+    // (M6) take the game's RAM at the moment it calls its sound routine.
+    uint16_t call_watch = 0;
+    void (*on_call)(Rt& r) = nullptr;
+    void* call_ctx = nullptr;
 
     // Debug trace: the last instruction boundaries (next PC values), when enabled.
     bool tracing = false;
@@ -359,6 +364,7 @@ SMBG_RT_INLINE void jsr(Rt& r, uint16_t pc, uint8_t lo, uint8_t hi) {
     r.push(uint8_t(ret >> 8));
     r.push(uint8_t(ret));
     r.known(uint16_t(pc + 2), hi);
+    if (r.on_call && uint16_t(hi << 8 | lo) == r.call_watch) r.on_call(r);
 }
 
 // After a call returns: true if this frame must keep unwinding (return immediately).

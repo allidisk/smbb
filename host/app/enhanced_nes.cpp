@@ -1,6 +1,7 @@
 #include "app/enhanced_nes.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 
 #include "nes/compositor.hpp"
@@ -50,6 +51,8 @@ double frac(double v) { return v - std::floor(v); }
 
 EnhancedNesView::~EnhancedNesView() {
     for (SDL_Texture* t : strips_) SDL_DestroyTexture(t);
+    for (SDL_Texture* t : masked_tex_)
+        if (t) SDL_DestroyTexture(t);
     for (SDL_Texture* t : {back_, sprites_, scene_})
         if (t) SDL_DestroyTexture(t);
 }
@@ -206,12 +209,13 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                 by = P.oam[size_t(best * 4)] + (y - P.oam[size_t(best * 4)]) * alpha;
             }
         }
-        // Its pixels, with the palette and banks of the line it starts on.
-        const int line = std::min(239, y + 1);
-        const auto& cl = C.lines[size_t(line)];
-        if (C.chr.empty() || !(cl.mask & 0x10)) continue;
-        const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
+        // Its pixels: each row with the palette and CHR banks of the line it's drawn on, as the
+        // PPU fetches them (SMB3 switches banks for its status bar, where a sprite's lower rows
+        // then come out blank).
+        if (C.chr.empty() || !(C.lines[size_t(std::min(239, y + 1))].mask & 0x10)) continue;
         for (int rr0 = 0; rr0 < h; ++rr0) {
+            const auto& cl = C.lines[size_t(std::min(239, y + 1 + rr0))];
+            const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
             const int rr = (attr & 0x80) ? h - 1 - rr0 : rr0;
             int addr;
             if (h == 16) addr = ((tile & 1) ? 0x1000 : 0) | ((tile & 0xFE) << 4) | ((rr & 8) << 1) | (rr & 7);
@@ -247,13 +251,81 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     SDL_Rect clip{0, crop_y * kScale, 256 * kScale, crop_h * kScale};
     SDL_SetRenderClipRect(r, &clip);
     SDL_RenderTexture(r, back_, nullptr, &area);
-    auto draw_sprites = [&](bool behind) {
-        for (auto it = spr.rbegin(); it != spr.rend(); ++it) {  // lower slots on top
-            if (it->behind != behind) continue;
-            SDL_FRect s{0, float(it->idx * kCellH), float(kCellW), float(h + 2)};
-            SDL_FRect d{q((it->x - 1) * sx), q(it->y * sy), float(kCellW * sx), float((h + 2) * sy)};
-            SDL_RenderTexture(r, sprites_, &s, &d);
+    // The PPU's sprite priority: at each pixel the lowest-numbered sprite with a solid pixel
+    // wins, and only then does its priority decide against the background. So a "behind"
+    // sprite also hides higher-numbered front sprites there, letting the background show
+    // through: SMB3 hides things coming out of blocks and going into pipes this way. Drawing
+    // by layer can't do that, so a front sprite overlapping a lower-numbered behind sprite is
+    // drawn from a copy (at scene resolution) with those pixels taken out.
+    const int cw = kCellW * kScale, ch = (h + 2) * kScale;  // a sprite cell in scene pixels
+    auto cell_x = [&](const Spr& o) { return int(q((o.x - 1) * sx)); };
+    auto cell_y = [&](const Spr& o) { return int(q(o.y * sy)); };
+    bool masked[64] = {};  // OAM slots drawn from a masked copy
+    for (size_t a = 0; a < spr.size(); ++a) {
+        const Spr& f = spr[a];
+        if (f.behind) continue;
+        const int fx = cell_x(f), fy = cell_y(f);
+        bool any = false;
+        for (const Spr& b : spr) {
+            if (!b.behind || b.idx >= f.idx) continue;
+            const int bx = cell_x(b), by = cell_y(b);
+            if (bx < fx + cw && fx < bx + cw && by < fy + ch && fy < by + ch) any = true;
         }
+        static const bool off = std::getenv("SMBG_NO_SPRITE_PRIORITY") != nullptr;  // testing: drawing by layer only
+        if (!any || off) continue;
+        if (!masked_tex_[size_t(f.idx)]) {
+            masked_tex_[size_t(f.idx)] = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, kCellW * kScale, kCellH * kScale);
+            SDL_SetTextureScaleMode(masked_tex_[size_t(f.idx)], SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureBlendMode(masked_tex_[size_t(f.idx)], SDL_BLENDMODE_BLEND);
+        }
+        mask_px_.assign(size_t(kCellW * kScale * kCellH * kScale), 0u);
+        for (int v = 0; v < ch; ++v)
+            for (int u = 0; u < cw; ++u) {
+                const uint32_t px = sp_px_[size_t((f.idx * kCellH + v / kScale) * kCellW + u / kScale)];
+                if (!(px >> 24)) continue;
+                bool hidden = false;
+                for (const Spr& b : spr) {
+                    if (!b.behind || b.idx >= f.idx) continue;
+                    const int ub = fx + u - cell_x(b), vb = fy + v - cell_y(b);
+                    if (ub < 0 || vb < 0 || ub >= cw || vb >= ch) continue;
+                    if (sp_px_[size_t((b.idx * kCellH + vb / kScale) * kCellW + ub / kScale)] >> 24) {
+                        hidden = true;
+                        break;
+                    }
+                }
+                if (!hidden) mask_px_[size_t(v * kCellW * kScale + u)] = px;
+            }
+        SDL_UpdateTexture(masked_tex_[size_t(f.idx)], nullptr, mask_px_.data(), kCellW * kScale * 4);
+        masked[f.idx] = true;
+    }
+    // Sprites only show on lines where the game has them switched on (PPUMASK bit 4): SMB3 turns
+    // them off for its status bar, so anything falling past the playfield's bottom edge is cut
+    // off there. Drawn once per run of such lines, clipped to it.
+    std::vector<std::pair<int, int>> sprite_lines;  // [first, last] lines
+    for (int y = crop_y; y < crop_y + crop_h; ++y) {
+        if (!(C.lines[size_t(y)].mask & 0x10)) continue;
+        if (!sprite_lines.empty() && sprite_lines.back().second == y - 1) sprite_lines.back().second = y;
+        else sprite_lines.push_back({y, y});
+    }
+    auto draw_sprites = [&](bool behind) {
+        for (const auto& [y0, y1] : sprite_lines) {
+            const int ya = int(std::lround(top + y0 * sy)), yb = int(std::lround(top + (y1 + 1) * sy));
+            SDL_Rect run{clip.x, ya, clip.w, yb - ya}, both;
+            if (!SDL_GetRectIntersection(&run, &clip, &both)) continue;
+            SDL_SetRenderClipRect(r, &both);
+            for (auto it = spr.rbegin(); it != spr.rend(); ++it) {  // lower slots on top
+                if (it->behind != behind) continue;
+                SDL_FRect d{q((it->x - 1) * sx), q(it->y * sy), float(kCellW * sx), float((h + 2) * sy)};
+                if (!behind && masked[it->idx]) {
+                    const SDL_FRect s{0, 0, float(cw), float(ch)};
+                    SDL_RenderTexture(r, masked_tex_[size_t(it->idx)], &s, &d);
+                    continue;
+                }
+                SDL_FRect s{0, float(it->idx * kCellH), float(kCellW), float(h + 2)};
+                SDL_RenderTexture(r, sprites_, &s, &d);
+            }
+        }
+        SDL_SetRenderClipRect(r, &clip);
     };
     auto draw_bands = [&](bool raw) {
         for (const Band& bd : bands) {

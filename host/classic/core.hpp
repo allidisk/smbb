@@ -13,6 +13,7 @@ struct Module;
 
 namespace smbg {
 namespace nes { struct FrameCapture; }
+namespace snes { struct FrameCapture; }
 
 // What the front end needs from an emulator core, NES or SNES. SDL-free so the
 // console tool can use it too.
@@ -48,6 +49,15 @@ public:
 
     // Enhanced renderer (NES): have the PPU describe each frame it draws (null: stop).
     virtual bool set_frame_capture(nes::FrameCapture* c) { (void)c; return false; }
+    // Independent music and sound effects (M6; classic/sound_split.hpp): an effect never cuts
+    // out the music. False if this game can't (only the recompiled NES games, so far).
+    virtual bool set_independent_sound(bool on) { (void)on; return false; }
+    virtual bool independent_sound() const { return false; }
+    // Super NES frame capture (M6, the enhanced SMW renderer): every frame drawn is described
+    // into *c (snes/capture.hpp); null turns it off. `ppu_draws` false turns the PPU's own
+    // drawing off (the enhanced renderer draws from the capture; the game can't tell). False if
+    // this core can't.
+    virtual bool set_snes_capture(snes::FrameCapture* c, bool ppu_draws = true) { (void)c; (void)ppu_draws; return false; }
 
     virtual Video video() = 0;
     virtual Crop visible() const = 0;  // in the current frame's pixels

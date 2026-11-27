@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace smbg::snes { struct FrameCapture; }
+
 namespace smbg::rt816 {
 
 struct Module;
@@ -18,6 +20,14 @@ int module_functions(const Module& m);
 // go back to bsnes's interpreter.
 void install(const Module* m);
 bool installed();
+
+// The runtime's own part of a save state (the rest is bsnes's, coroutine stacks included).
+struct RtState {
+    bool unwinding = false;
+    uint32_t ret_target = 0;
+};
+RtState rt_state();
+void set_rt_state(const RtState& s);
 
 // Unknown code that ran on the interpreter, and entry points discovered by it. Keys are
 // make_key(pc, e, m, x) values (see rt65816.hpp).
@@ -41,6 +51,30 @@ void install_music_hook(uint32_t upload_routine, uint8_t song);
 
 // Current PPU beam position (scanline << 16 | dot), for timing comparisons.
 uint32_t beam_position();
+
+// Frame capture (M6): every frame bsnes's accurate PPU draws is described into *c (see
+// snes/capture.hpp); null turns it off.
+void set_ppu_capture(snes::FrameCapture* c);
+// The PPU's own drawing off (the enhanced renderer draws from the capture instead); what the
+// game's code can see of the PPU is unchanged.
+void set_ppu_drawing(bool on);
+// A frame run ahead (and stepped back): no sound into the resampler (whose state isn't part of
+// a save state, so feeding it would change the real sound) and no picture to libretro. bsnes's
+// own run-ahead flag.
+void set_run_ahead_frame(bool on);
+
+// CPU writes to the sound chip's ports (M6, independent sound): appended to *log as they
+// happen (not during a frame run ahead); null turns it off.
+struct ApuWrite {
+    uint16_t v = 0, h = 0;  // when: scanline and H position (master clocks)
+    uint8_t port = 0, value = 0;
+    uint32_t pc = 0;        // the CPU's PC at the write
+};
+void set_apu_port_log(std::vector<ApuWrite>* log);
+// The real sound chip as an .spc file image (0x10200 bytes): registers, I/O, RAM, DSP.
+void spc_image(std::vector<uint8_t>& out);
+// The sound chip's 64-byte boot ROM.
+const uint8_t* ipl_rom();
 
 void set_reference_tracer(void (*fn)(uint32_t key, void* ctx), void* ctx);
 

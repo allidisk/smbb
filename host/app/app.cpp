@@ -179,6 +179,8 @@ int App::run(const AppOptions& opts) {
 
     std::vector<MenuAction> actions;
     const bool screenshot = !opts.screenshot_path.empty();
+    focus_pause_ = !screenshot && opts.movie_path.empty();
+    classic_.set_muted(!focus_pause_);  // test runs play silently
     const uint64_t start_ms = SDL_GetTicks();
     uint64_t last_counter = SDL_GetPerformanceCounter();
     const double counter_hz = double(SDL_GetPerformanceFrequency());
@@ -194,7 +196,7 @@ int App::run(const AppOptions& opts) {
             if (e.type == SDL_EVENT_QUIT) running_ = false;
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) update_view_size();
             if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) update_display_hz();
-            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && screen_ == Screen::Playing && !paused_) {
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && screen_ == Screen::Playing && !paused_ && focus_pause_) {
                 paused_ = true;  // don't keep playing (or lose a life) while the window is in the background
                 pause_index_ = 0;
                 classic_.set_paused(true);
@@ -204,18 +206,27 @@ int App::run(const AppOptions& opts) {
                 toggle_fullscreen();
                 continue;
             }
-            // Enhanced renderer test (M6, NES games): F9 toggles it, F10 toggles run-ahead.
+            // Enhanced renderer test (M6: the NES games and Super Mario World): F9 toggles it, F10
+            // toggles run-ahead.
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing &&
                 (e.key.key == SDLK_F9 || e.key.key == SDLK_F10)) {
                 if (e.key.key == SDLK_F9) {
                     if (classic_.set_enhanced(!classic_.enhanced()))
                         show_toast(classic_.enhanced() ? "ENHANCED: SMOOTH + NO FLICKER" : "ENHANCED: OFF");
                     else
-                        show_toast("ENHANCED: NES GAMES ONLY (FOR NOW)");
+                        show_toast("ENHANCED: NOT FOR THIS GAME");
                 } else {
                     classic_.set_run_ahead(!classic_.run_ahead());
                     show_toast(classic_.run_ahead() ? "RUN-AHEAD: ON" : "RUN-AHEAD: OFF");
                 }
+                continue;
+            }
+            // Independent music and sound effects test (M6): F7.
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing && e.key.key == SDLK_F7) {
+                if (classic_.set_independent_sound(!classic_.independent_sound()))
+                    show_toast(classic_.independent_sound() ? "SOUND: MUSIC AND EFFECTS SEPARATE" : "SOUND: ORIGINAL");
+                else
+                    show_toast("SOUND: NOT FOR THIS GAME YET");
                 continue;
             }
             // Quick save / load while a game is running: F5 saves, F8 loads.
@@ -359,8 +370,15 @@ bool App::init(const AppOptions& opts) {
     else if (opts.start_screen == "classic") { screen_ = Screen::ClassicSelect; }
     else if (opts.start_screen.rfind("play:", 0) == 0) {
         std::string key = opts.start_screen.substr(5);
-        const bool enh = key.size() > 4 && key.substr(key.size() - 4) == "+enh";  // enhanced renderer test
-        if (enh) key.resize(key.size() - 4);
+        // Test suffixes: +enh (enhanced renderer), +split (independent music and effects).
+        auto suffix = [&](const std::string& sfx) {
+            const auto at = key.find(sfx);
+            if (at == std::string::npos) return false;
+            key.erase(at, sfx.size());
+            return true;
+        };
+        const bool enh = suffix("+enh");
+        const bool split = suffix("+split");
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
         if (key == "smb1-recomp") start_classic(GameId::SMB1, true);
@@ -369,6 +387,7 @@ bool App::init(const AppOptions& opts) {
         if (key == "smb3-recomp") start_classic(GameId::SMB3, true);
         if (key == "smw-recomp") start_classic(GameId::SMW, true);
         if (enh) classic_.set_enhanced(true);
+        if (split) classic_.set_independent_sound(true);
         if (!opts.movie_path.empty()) {
             Movie mv;
             std::string err;

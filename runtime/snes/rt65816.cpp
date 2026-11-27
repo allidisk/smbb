@@ -120,6 +120,12 @@ uint32_t beam_position() { return uint32_t(SuperFamicom::cpu.vcounter()) << 16 |
 
 int module_functions(const Module& m) { return m.lookup ? m.function_count : 0; }
 
+RtState rt_state() { return RtState{g_rt.unwinding, g_rt.ret_target}; }
+void set_rt_state(const RtState& s) {
+    g_rt.unwinding = s.unwinding;
+    g_rt.ret_target = s.ret_target;
+}
+
 void install(const Module* m) {
     // (Uninstalling keeps the statistics, so tools can read them after the game unloads.)
     if (m) {

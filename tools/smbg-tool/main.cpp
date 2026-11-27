@@ -369,6 +369,8 @@ int cmd_run(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
     int frames = 600, png_every = 0;
+    bool idle_scan = false;  // --idle-scan: where each frame's vertical blank finds the CPU
+    std::map<uint64_t, int> idle_pcs;
     std::string press_spec, png, png_prefix, wav, ram, coverage, movie_path;
     std::vector<fs::path> dirs;
     for (int i = 3; i < argc; ++i) {
@@ -383,6 +385,7 @@ int cmd_run(int argc, char** argv) {
         else if (a == "--coverage" && next) coverage = argv[++i];
         else if (a == "--movie" && next) movie_path = argv[++i];
         else if (a == "--roms" && next) dirs.emplace_back(argv[++i]);
+        else if (a == "--idle-scan") idle_scan = true;
         else return usage();
     }
 
@@ -446,6 +449,7 @@ int cmd_run(int argc, char** argv) {
             if (f >= p.start && f < p.start + p.length) b |= p.button;
         nes.set_buttons(0, b);
         nes.run_frame();
+        if (idle_scan) ++idle_pcs[uint64_t(uint32_t(nes.mapper()->prg_offset(nes.cpu().pc))) << 16 | nes.cpu().pc];
         auto& s = nes.apu().samples();
         if (!wav.empty()) audio.insert(audio.end(), s.begin(), s.end());
         s.clear();
@@ -456,6 +460,13 @@ int cmd_run(int argc, char** argv) {
         }
     }
 
+    if (idle_scan) {  // where the CPU is as each frame's vertical blank starts, most often first
+        std::vector<std::pair<int, uint64_t>> v;
+        for (const auto& [k, n] : idle_pcs) v.emplace_back(n, k);
+        std::sort(v.rbegin(), v.rend());
+        for (size_t i = 0; i < v.size() && i < 12; ++i)
+            std::printf("  pc %04X (rom %X): %d frames\n", unsigned(v[i].second & 0xFFFF), unsigned(v[i].second >> 16), v[i].first);
+    }
     std::printf("ran %d frames (%llu CPU cycles)%s\n", frames, (unsigned long long)nes.cycles(),
                 nes.cpu().jammed() ? "  [CPU JAMMED]" : "");
     if (!png.empty() && !write_png(png, nes)) std::printf("could not write %s\n", png.c_str());
@@ -1571,6 +1582,80 @@ int cmd_compose_test(int argc, char** argv) {
 // app's enhanced renderer does (each frame, then one frame ahead and back) and checks that
 // every run-ahead frame matches the real frame that follows when the input is unchanged, and
 // that the sprite pairing over the shown frames has no big jumps.
+// ---- lag-test: no slowdown (M6) ---------------------------------------------------------
+// Plays a recording on the recompiled game as the original (counting the frames that lag)
+// and with no slowdown: no frame may lag (beyond `--max-lag`), and the sound must keep its
+// pace (same sample count). The recording was made with lag, so with no slowdown the game
+// soon goes its own way; that's expected, the test is about the timing.
+int cmd_lag_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    std::string movie_path;
+    int max_lag = 0;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--max-lag" && i + 1 < argc) max_lag = std::atoi(argv[++i]);
+    }
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else if (game == "smw") id = smbg::GameId::SMW;
+    else return usage();
+    smbg::Movie mv;
+    std::string err;
+    if (!mv.load(movie_path, &err)) {
+        std::fprintf(stderr, "lag-test: %s\n", err.c_str());
+        return 2;
+    }
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    uint64_t lag[2] = {}, samples[2] = {};
+    double ms[2] = {};
+    for (int pass = 0; pass < 2; ++pass) {
+        auto core = smbg::make_classic_core(roms, id, save_dir / ("pass" + std::to_string(pass)), true, &err);
+        if (!core) return 77;
+        core->power();
+        if (!core->set_no_slowdown(pass == 1)) {
+            std::printf("lag-test %s: no slowdown isn't available for this game\n", game.c_str());
+            return 2;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool show = std::getenv("SMBG_LAG_FRAMES") != nullptr;  // list the frames that lag
+        const std::string png_dir = std::getenv("SMBG_LAG_PNG") ? std::getenv("SMBG_LAG_PNG") : "";
+        uint64_t before = 0;
+        for (size_t f = 0; f < mv.frames.size(); ++f) {
+            const auto& in = mv.frames[f];
+            if (in.flags & smbg::MovieFrame::kReset) core->reset();
+            core->set_buttons(in.buttons);
+            core->run_frame();
+            samples[pass] += core->audio().size();
+            core->audio().clear();
+            if (show && core->lag_frames() != before) {
+                std::printf("  %s: frame %zu lags\n", pass ? "no slowdown" : "original", f);
+                if (!png_dir.empty() && pass == 1) {
+                    const smbg::ClassicCore::Video v = core->video();
+                    write_png_video(png_dir + "/lag_" + std::to_string(f) + ".png", v);
+                }
+            }
+            before = core->lag_frames();
+        }
+        ms[pass] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / double(mv.frames.size());
+        lag[pass] = core->lag_frames();
+    }
+    std::printf("lag-test %s: %zu frames; frames that lag: %llu original, %llu with no slowdown\n", game.c_str(), mv.frames.size(),
+                (unsigned long long)lag[0], (unsigned long long)lag[1]);
+    std::printf("  sound samples %llu original, %llu no slowdown; time per frame %.2f ms, %.2f ms\n", (unsigned long long)samples[0],
+                (unsigned long long)samples[1], ms[0], ms[1]);
+    const bool ok = lag[1] <= uint64_t(max_lag) &&
+                    std::abs(double(samples[1]) - double(samples[0])) <= 0.001 * double(samples[0]);
+    return ok ? 0 : 1;
+}
+
 // ---- frame-times: per-frame cost of a recording as the app runs it (debugging) ----------
 // Recompiled, sound split heard, frame capture on, run-ahead (a temp state, the frame ahead,
 // back). Prints the slowest frames and what each step cost.
@@ -1602,6 +1687,7 @@ int cmd_frame_times(int argc, char** argv) {
     core->set_frame_capture(&cap);
     core->power();
     core->set_independent_sound(!std::getenv("SMBG_NO_SPLIT"));
+    if (std::getenv("SMBG_NO_SLOWDOWN")) core->set_no_slowdown(true);
     using clk = std::chrono::steady_clock;
     struct T { int f; double real, save, ahead, load; };
     std::vector<T> t;
@@ -2569,6 +2655,7 @@ int main(int argc, char** argv) {
     if (cmd == "compose-test") return cmd_compose_test(argc, argv);
     if (cmd == "runahead-test") return cmd_runahead_test(argc, argv);
     if (cmd == "frame-times") return cmd_frame_times(argc, argv);
+    if (cmd == "lag-test") return cmd_lag_test(argc, argv);
     if (cmd == "sound-map") return cmd_sound_map(argc, argv);
     if (cmd == "apu-log") return cmd_apu_log(argc, argv);
     if (cmd == "split-sound-test") return cmd_split_sound_test(argc, argv);

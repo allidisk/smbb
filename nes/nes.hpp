@@ -10,6 +10,12 @@
 #include "nes/mapper.hpp"
 #include "nes/ppu.hpp"
 
+#if defined(__GNUC__)
+#define SMBG_NES_INLINE inline __attribute__((always_inline))
+#else
+#define SMBG_NES_INLINE inline
+#endif
+
 namespace smbg::nes {
 
 // Standard controller bits (as read out of $4016: A first).
@@ -29,6 +35,29 @@ public:
     void reset();
 
     // Save states: a complete copy of the machine (CPU, PPU, APU, cartridge, RAM).
+    // No slowdown (M6, the recompiled games outside Classic): when a frame's vertical blank is
+    // about to start and the game hasn't reached its wait-for-the-next-frame loop yet (a frame
+    // that would lag), the PPU, APU and cartridge hardware wait while the CPU runs on, until it
+    // gets there (or a cap). The picture and sound keep their pace; the game just never drops
+    // a frame. The runtime reports each instruction's address (note_pc).
+    struct Hold {
+        bool active = false, done = false;  // holding now; already held at this vertical blank
+        bool idle = false;                  // the CPU is in a wait loop
+        int left = 0;                       // CPU cycles the hold may still last
+        int frames_since_idle = 99;         // vertical blanks since a wait loop was last seen
+    };
+    // The game's wait-loop addresses (every instruction of each loop; empty: stop watching).
+    // `on`: hold for it; off, frames that lag are only counted.
+    void set_no_slowdown(bool on, const std::vector<uint16_t>& wait_loop);
+    bool no_slowdown() const { return hold_enabled_; }
+    // Frames that lagged (the game wasn't in its wait loop at vertical blank; with no
+    // slowdown on, only holds that ran out of time) since the wait loop was set.
+    uint64_t lag_frames() const { return lag_frames_; }
+    // (Out of line: it is called at every instruction of the recompiled games while watching,
+    // and inlining it there would bloat them.)
+    void note_pc(uint16_t pc);
+    uint64_t held_cycles() const { return held_cycles_; }  // (debugging) CPU cycles run while held
+
     struct Snapshot {
         Cpu cpu;
         Ppu ppu;
@@ -40,6 +69,7 @@ public:
         uint8_t buttons[2] = {}, shift[2] = {};
         bool strobe = false, in_dma = false, oam_dma_pending = false;
         uint8_t oam_dma_page = 0;
+        Hold hold;
     };
     
     std::unique_ptr<Snapshot> save_state() const;
@@ -113,6 +143,14 @@ private:
     bool in_dma_ = false;
     bool oam_dma_pending_ = false;
     uint8_t oam_dma_page_ = 0;
+public:
+    bool watch_wait_ = false;  // (read by the runtime's poll; set with set_no_slowdown)
+private:
+    bool hold_enabled_ = false;
+    std::vector<uint16_t> wait_loop_;
+    Hold hold_;
+    uint64_t held_cycles_ = 0, lag_frames_ = 0;
+    uint16_t last_pc_ = 0;  // (debugging) the last instruction address noted
 };
 
 // The 2C02's 64-color palette (generated from the NTSC signal model, with the

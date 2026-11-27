@@ -53,6 +53,11 @@ public:
     // out the music. False if this game can't (only the recompiled NES games, so far).
     virtual bool set_independent_sound(bool on) { (void)on; return false; }
     virtual bool independent_sound() const { return false; }
+    // No slowdown (M6; classic/no_slowdown.hpp): crowded frames don't lag. False if this game
+    // can't (the recompiled games only).
+    virtual bool set_no_slowdown(bool on) { (void)on; return false; }
+    virtual bool no_slowdown() const { return false; }
+    virtual uint64_t lag_frames() const { return 0; }  // (testing) frames that lagged since set_no_slowdown
     // Super NES frame capture (M6, the enhanced SMW renderer): every frame drawn is described
     // into *c (snes/capture.hpp); null turns it off. `ppu_draws` false turns the PPU's own
     // drawing off (the enhanced renderer draws from the capture; the game can't tell). False if

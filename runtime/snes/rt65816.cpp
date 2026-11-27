@@ -48,6 +48,15 @@ void Rt::fallback() {
 
 // Unknown code: bsnes's own interpreter, one instruction at a time, with the same
 // interrupt handling as CPU::main(), until a return pops above the entry stack depth.
+void Rt::note_pc(uint32_t pc) {
+    if (tracing) trace_pc(pc);
+    if (wait_loop.empty()) return;
+    bool idle = false;
+    for (uint32_t a : wait_loop) idle |= a == pc;
+    c->smbgIdle = idle;
+    if (idle) c->smbgSinceIdle = 0;
+}
+
 void Rt::interpret() {
     const uint16_t entry_s = uint16_t(c->r.s.w);
     for (;;) {
@@ -55,7 +64,7 @@ void Rt::interpret() {
             if (k == 1 && on_fallback) on_fallback(*this, key_now());
         }
         const uint8_t op = c->readDisassembler(uint32_t(c->r.pc.d));  // peek: no bus cycle
-        if (tracing) trace_pc(uint32_t(c->r.pc.d));
+        if (watching) note_pc(uint32_t(c->r.pc.d));
         c->instruction();
         switch (op) {
             case 0x60: case 0x6B: case 0x40:  // RTS RTL RTI
@@ -107,6 +116,7 @@ void log_missing(Rt&, uint32_t k) {
     if (std::find(g_missing.begin(), g_missing.end(), k) == g_missing.end()) g_missing.push_back(k);
 }
 bool g_tracing = false;
+std::vector<uint32_t> g_wait_loop;
 std::vector<uint32_t>* g_stream = nullptr;
 void (*g_ref_fn)(uint32_t, void*) = nullptr;
 void* g_ref_ctx = nullptr;
@@ -138,6 +148,8 @@ void install(const Module* m) {
         g_rt.on_fallback = &log_missing;
         g_rt.tracing = g_tracing;
         g_rt.stream = g_stream;
+        g_rt.wait_loop = g_wait_loop;
+        g_rt.watching = g_tracing || !g_wait_loop.empty();
     }
     SuperFamicom::CPU::smbgHook = m ? &hook_main : nullptr;
 }
@@ -155,7 +167,22 @@ void clear_stats() {
 void set_tracing(bool on, std::vector<uint32_t>* stream) {
     g_rt.tracing = g_tracing = on;
     g_rt.stream = g_stream = stream;
+    g_rt.watching = g_tracing || !g_wait_loop.empty();
 }
+
+void set_no_slowdown(bool on, const std::vector<uint32_t>& wait_loop) {
+    auto& c = SuperFamicom::cpu;
+    if (wait_loop != g_wait_loop) c.smbgLagFrames = 0;
+    g_rt.wait_loop = g_wait_loop = wait_loop;
+    g_rt.watching = g_tracing || !g_wait_loop.empty();
+    c.smbgWatchWait = !wait_loop.empty();
+    c.smbgHoldOn = on && c.smbgWatchWait;
+    c.smbgHold = c.smbgIdle = false;
+    c.smbgHoldLeft = 0;
+    c.smbgSinceIdle = 99;
+}
+bool no_slowdown() { return SuperFamicom::cpu.smbgHoldOn; }
+uint64_t lag_frames() { return SuperFamicom::cpu.smbgLagFrames; }
 std::vector<uint32_t> last_trace() {
     std::vector<uint32_t> v;
     for (int i = 0; i < 256; ++i) v.push_back(g_rt.trace[uint8_t(g_rt.trace_pos + i)]);

@@ -57,6 +57,10 @@ struct Rt {
     void* host = nullptr;
 
     bool tracing = false;
+    // Per-instruction hook on (tracing, or watching for the wait loop: no slowdown).
+    bool watching = false;
+    std::vector<uint32_t> wait_loop;  // no slowdown: the game's wait-for-the-next-frame loop
+    void note_pc(uint32_t pc);        // (out of line: called from every instruction while watching)
     uint32_t trace[256] = {};
     uint8_t trace_pos = 0;
     std::vector<uint32_t>* stream = nullptr;  // every traced address (debugging)
@@ -169,7 +173,7 @@ SMBG_RT_INLINE void I(SuperFamicom::CPU& cpu) {
 // Debug tracing of instruction addresses (off unless a tool turns it on).
 #define SMBG_T(pc)                     \
     do {                               \
-        if (rt.tracing) rt.trace_pc(pc); \
+        if (rt.watching) rt.note_pc(pc); \
     } while (0)
 // After RTS/RTL/RTI: poll, then report where control went.
 #define SMBG_RETURN()                                          \

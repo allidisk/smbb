@@ -411,3 +411,57 @@ private:]=]
   friend struct SmbgSpcImage;  //smbg: runtime/snes/apu_ports.cpp
 
 private:]=])
+
+# No slowdown (M6, runtime/snes/rt65816.cpp): when a frame's vertical blank starts and SMW hasn't
+# reached its wait-for-the-next-frame loop yet (a frame that would lag), time stops for
+# everything but the CPU (step() returns before any clock moves, like bsnes's own overclock),
+# until the game gets there or a cap runs out. The runtime reports the wait loop (smbgIdle).
+smbg_patch_bsnes(${_b}/sfc/cpu/cpu.hpp "smbgHoldOn"
+  [=[  static inline void (*smbgApuWrite)(uint port, uint8 data) = nullptr;  //smbg: CPU -> sound chip ports
+]=]
+  [=[  static inline void (*smbgApuWrite)(uint port, uint8 data) = nullptr;  //smbg: CPU -> sound chip ports
+  //smbg: no slowdown. Watch: count lag frames; HoldOn: also hold the clock for the game.
+  bool smbgWatchWait = false, smbgHoldOn = false;
+  bool smbgIdle = false, smbgHold = false;  //in the wait loop; holding now
+  int smbgHoldLeft = 0, smbgSinceIdle = 99;
+  uint64 smbgLagFrames = 0;
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/cpu/timing.cpp "smbgHold"
+  [=[template<uint Clocks, bool Synchronize>
+auto CPU::step() -> void {
+  static_assert(Clocks == 2 || Clocks == 4 || Clocks == 6 || Clocks == 8 || Clocks == 10 || Clocks == 12);
+]=]
+  [=[template<uint Clocks, bool Synchronize>
+auto CPU::step() -> void {
+  static_assert(Clocks == 2 || Clocks == 4 || Clocks == 6 || Clocks == 8 || Clocks == 10 || Clocks == 12);
+  if(smbgHold) {  //smbg: no slowdown, only the CPU runs
+    if(smbgIdle || (smbgHoldLeft -= int(Clocks)) <= 0) {
+      if(!smbgIdle) smbgLagFrames++;
+      smbgHold = false;
+    } else {
+      return;
+    }
+  }
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/cpu/timing.cpp "smbgSinceIdle"
+  [=[  if(vcounter() == ppu.vdisp()) {
+    if(auto device = controllerPort2.device) device->latch();  //light guns
+]=]
+  [=[  if(vcounter() == ppu.vdisp()) {
+    //smbg: no slowdown. A game that reached its wait loop recently but isn't in it now
+    //would lag this frame: hold (step()) for at most two frames' worth.
+    if(smbgWatchWait && ++smbgSinceIdle <= 2 && !smbgIdle) {
+      if(smbgHoldOn) smbgHold = true, smbgHoldLeft = 2 * 262 * 1364;
+      else smbgLagFrames++;
+    }
+    if(auto device = controllerPort2.device) device->latch();  //light guns
+]=])
+
+smbg_patch_bsnes(${_b}/sfc/cpu/serialization.cpp "smbgHold"
+  [=[  s.array(wram);
+]=]
+  [=[  s.array(wram);
+  s.boolean(smbgIdle); s.boolean(smbgHold); s.integer(smbgHoldLeft); s.integer(smbgSinceIdle);  //smbg
+]=])

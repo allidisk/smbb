@@ -39,6 +39,13 @@ void clear_stats();
 
 // Instruction-address tracing (debugging): the last 256 instruction addresses.
 void set_tracing(bool on, std::vector<uint32_t>* stream = nullptr);
+
+// No slowdown (M6): the game's wait-for-the-next-frame loop (24-bit addresses; empty: stop
+// watching). On: frames that would lag hold the clock for the CPU (cmake/bsnes.cmake's
+// smbgHold patch); off: they're only counted.
+void set_no_slowdown(bool on, const std::vector<uint32_t>& wait_loop);
+bool no_slowdown();
+uint64_t lag_frames();  // since the wait loop was set: lagged (on: holds that ran out of time)
 std::vector<uint32_t> last_trace();
 
 // Reference side: record the address of every instruction bsnes's own interpreter runs

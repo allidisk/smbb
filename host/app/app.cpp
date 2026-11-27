@@ -229,6 +229,14 @@ int App::run(const AppOptions& opts) {
                     show_toast("SOUND: NOT FOR THIS GAME YET");
                 continue;
             }
+            // No slowdown test (M6): F6.
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing && e.key.key == SDLK_F6) {
+                if (classic_.set_no_slowdown(!classic_.no_slowdown()))
+                    show_toast(classic_.no_slowdown() ? "SLOWDOWN: OFF" : "SLOWDOWN: ORIGINAL");
+                else
+                    show_toast("SLOWDOWN: NOT FOR THIS GAME YET");
+                continue;
+            }
             // Quick save / load while a game is running: F5 saves, F8 loads.
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing &&
                 (e.key.key == SDLK_F5 || e.key.key == SDLK_F8)) {
@@ -379,6 +387,7 @@ bool App::init(const AppOptions& opts) {
         };
         const bool enh = suffix("+enh");
         const bool split = suffix("+split");
+        const bool fast = suffix("+noslow");
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
         if (key == "smb1-recomp") start_classic(GameId::SMB1, true);
@@ -388,6 +397,7 @@ bool App::init(const AppOptions& opts) {
         if (key == "smw-recomp") start_classic(GameId::SMW, true);
         if (enh) classic_.set_enhanced(true);
         if (split) classic_.set_independent_sound(true);
+        if (fast) classic_.set_no_slowdown(true);
         if (!opts.movie_path.empty()) {
             Movie mv;
             std::string err;

@@ -48,6 +48,7 @@ void Rt::interpret(uint16_t addr) {
             uint16_t(nes->mapper()->cpu_read(uint16_t(c.pc + 1), 0) | nes->mapper()->cpu_read(uint16_t(c.pc + 2), 0) << 8) == call_watch)
             on_call(*this);
         c.step();  // one instruction, plus any interrupt sequence it triggers
+        if (nes->watch_wait_) nes->note_pc(c.pc);
         // Where RTS/RTI/JMP (ind) lead are places compiled code would have to dispatch to:
         // log them too, so one run discovers a whole chain of them for the recompiler.
         if (indirect && on_fallback) on_fallback(*this, c.pc);

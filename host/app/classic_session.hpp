@@ -66,6 +66,8 @@ public:
     // cuts out the music. False if this game can't (yet).
     bool set_independent_sound(bool on) { return core_ && core_->set_independent_sound(on); }
     bool independent_sound() const { return core_ && core_->independent_sound(); }
+    bool set_no_slowdown(bool on) { return core_ && core_->set_no_slowdown(on); }
+    bool no_slowdown() const { return core_ && core_->no_slowdown(); }
     bool run_ahead() const { return run_ahead_; }
     // Testing: silent (the sound still runs, so pacing is the same).
     void set_muted(bool m) {

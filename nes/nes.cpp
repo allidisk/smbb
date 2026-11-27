@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace smbg::nes {
 
@@ -56,6 +58,7 @@ std::unique_ptr<Nes::Snapshot> Nes::save_state() const {
     s->in_dma = in_dma_;
     s->oam_dma_pending = oam_dma_pending_;
     s->oam_dma_page = oam_dma_page_;
+    s->hold = hold_;
     return s;
 }
 
@@ -82,6 +85,7 @@ void Nes::load_state(const Snapshot& s) {
     in_dma_ = s.in_dma;
     oam_dma_pending_ = s.oam_dma_pending;
     oam_dma_page_ = s.oam_dma_page;
+    hold_ = s.hold;
 }
 
 void Nes::take_mapper(const Mapper& m) {
@@ -99,18 +103,66 @@ void Nes::run_frame() {
 
 // ---------------------------------------------------------------------------
 
+void Nes::set_no_slowdown(bool on, const std::vector<uint16_t>& wait_loop) {
+    watch_wait_ = !wait_loop.empty();
+    hold_enabled_ = on && watch_wait_;
+    if (wait_loop != wait_loop_) {
+        wait_loop_ = wait_loop;
+        lag_frames_ = held_cycles_ = 0;
+    }
+    hold_ = {};
+}
+
+void Nes::note_pc(uint16_t pc) {
+    bool idle = false;
+    for (uint16_t a : wait_loop_) idle |= a == pc;
+    hold_.idle = idle;
+    last_pc_ = pc;
+    if (idle) hold_.frames_since_idle = 0;
+}
+
 void Nes::run_ppu() {
     if (audio_only) {
         ppu_clock_ = master_;
         return;
     }
     while (ppu_clock_ + 4 + uint64_t(ppu_offset) <= master_) {
+        if (watch_wait_ && ppu_.scanline() == 241 && ppu_.dot() == 1) {
+            // Vertical blank is next. A game that reached its wait loop recently but isn't in it
+            // now would lag this frame: everything but the CPU waits for it (begin_cycle).
+            if (!hold_.done) {
+                hold_.done = true;
+                if (++hold_.frames_since_idle <= 2 && !hold_.idle) {
+                    if (!hold_enabled_) {
+                        ++lag_frames_;
+                    } else {
+                        hold_.active = true;
+                        hold_.left = 2 * 29781;  // at most two frames' worth
+                        return;
+                    }
+                }
+            }
+        } else {
+            hold_.done = false;
+        }
         ppu_.step();
         ppu_clock_ += 4;
     }
 }
 
 void Nes::begin_cycle(bool read) {
+    if (hold_.active) {
+        if (hold_.idle || --hold_.left <= 0) {
+            hold_.active = false;  // the game is ready (or out of time): on with the frame
+            if (!hold_.idle) {
+                ++lag_frames_;
+                if (std::getenv("SMBG_LAG_DEBUG")) std::fprintf(stderr, "lag: hold ran out at frame %llu, pc %04X\n", (unsigned long long)ppu_.frame_count(), last_pc_);
+            }
+        } else {
+            ++held_cycles_;
+            return;  // only the CPU runs
+        }
+    }
     master_ += read ? 5 : 7;
     run_ppu();
     ++cycles_;
@@ -119,6 +171,10 @@ void Nes::begin_cycle(bool read) {
 }
 
 void Nes::end_cycle(bool read) {
+    if (hold_.active) {
+        cpu_.end_cycle(ppu_.nmi_line(), apu_.irq() || mapper_->irq());
+        return;
+    }
     master_ += read ? 7 : 5;
     run_ppu();
     cpu_.end_cycle(ppu_.nmi_line(), apu_.irq() || mapper_->irq());

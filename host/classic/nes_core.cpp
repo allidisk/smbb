@@ -2,6 +2,7 @@
 #include <fstream>
 
 #include "classic/core.hpp"
+#include "classic/no_slowdown.hpp"
 #include "classic/sound_split.hpp"
 #include "classic/nes_carts.hpp"
 #include "nes/nes.hpp"
@@ -169,6 +170,15 @@ public:
         return true;
     }
     bool independent_sound() const override { return split_ && split_on_; }
+    bool set_no_slowdown(bool on) override {
+        const std::vector<uint32_t>* loop = module_ ? wait_loop_for(game_) : nullptr;
+        if (!loop) return false;
+        nes_.set_no_slowdown(on, std::vector<uint16_t>(loop->begin(), loop->end()));
+        return true;
+    }
+    bool no_slowdown() const override { return nes_.no_slowdown(); }
+    // (Testing) frames that lagged since the game started being watched (set_no_slowdown).
+    uint64_t lag_frames() const override { return nes_.lag_frames(); }
 
     const uint8_t* system_ram(size_t* size) override {
         *size = 0x800;

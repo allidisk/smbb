@@ -98,6 +98,7 @@ using nes::Cpu;
 // Returns true if control is unwinding past the caller (it must return immediately).
 SMBG_RT_INLINE bool poll(Rt& r, uint16_t next_pc) {
     r.trace_pc(next_pc);
+    if (r.nes->watch_wait_) r.nes->note_pc(next_pc);  // (no slowdown: is it in its wait loop?)
     if (r.cpu->interrupt_due()) {
         const uint16_t handler = r.cpu->take_interrupt(next_pc);
         r.check_frame();

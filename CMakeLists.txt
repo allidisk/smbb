@@ -151,6 +151,18 @@ foreach(g smb1 smb2j smb2u smb3 smw)
   list(APPEND SMBG_TRACK_SOURCES ${_out})
 endforeach()
 
+# No slowdown (M6): where each game waits for the next frame (games/<game>/lag.cfg).
+foreach(g smb1 smb2j smb2u smb3 smw)
+  set(_out ${SMBG_EMBED_OUT}/smbg_lag_${g}.c)
+  add_custom_command(
+    OUTPUT  ${_out}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/games/${g}/lag.cfg -DOUT=${_out} -DSYMBOL=smbg_lag_${g}
+            -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${CMAKE_SOURCE_DIR}/games/${g}/lag.cfg ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+    COMMENT "Embedding games/${g}/lag.cfg")
+  list(APPEND SMBG_TRACK_SOURCES ${_out})
+endforeach()
+
 # smbg_classic: glue between verified ROMs and the emulator cores
 add_library(smbg_classic STATIC
   host/classic/jukebox.cpp
@@ -158,6 +170,7 @@ add_library(smbg_classic STATIC
   host/classic/stb_vorbis_impl.c
   ${SMBG_TRACK_SOURCES}
   host/classic/nes_carts.cpp
+  host/classic/no_slowdown.cpp
   host/classic/nes_core.cpp
   host/classic/sound_split.cpp
   host/classic/snes_sound_split.cpp

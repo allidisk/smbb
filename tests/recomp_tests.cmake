@@ -104,6 +104,24 @@ foreach(game smb1 smb2j smb2u smb3)
   add_test(NAME split_sound_late_${game} COMMAND smbg-tool split-sound-test ${game} --split-at 300 --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
   set_tests_properties(split_sound_${game} split_sound_late_${game} runahead_audio_split_${game} savestate_split_${game} PROPERTIES LABELS sound SKIP_RETURN_CODE 77)
 endforeach()
+# No slowdown (M6, classic/no_slowdown.hpp): with it on gameplay never lags, and the sound
+# keeps its pace. The recording with the most gameplay lag is the user's SMB2 one (crowds of
+# Shyguys: 98 frames). --max-lag: the frames that still lag are all loading screens and room
+# transitions (screenshots checked with SMBG_LAG_FRAMES / SMBG_LAG_PNG), where the game works
+# for longer than the two frames a hold may last; the screen is changing anyway.
+set(_lag_smb1 0)
+set(_lag_smb2j 0)
+set(_lag_smb2u 2)
+set(_lag_smb3 6)
+foreach(game smb1 smb2j smb2u smb3)
+  add_test(NAME no_slowdown_${game} COMMAND smbg-tool lag-test ${game} --max-lag ${_lag_${game}} --movie ${CMAKE_SOURCE_DIR}/tests/movies/${game}_bot_run.smbgmov)
+  set_tests_properties(no_slowdown_${game} PROPERTIES LABELS lag SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME no_slowdown_smb2u_crowds COMMAND smbg-tool lag-test smb2u --max-lag 4 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2u_crowds.smbgmov)
+add_test(NAME no_slowdown_smw_yi1 COMMAND smbg-tool lag-test smw --max-lag 38 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi1_bot_run.smbgmov)
+add_test(NAME no_slowdown_smw_yi2 COMMAND smbg-tool lag-test smw --max-lag 30 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi2_bot_run.smbgmov)
+set_tests_properties(no_slowdown_smb2u_crowds no_slowdown_smw_yi1 no_slowdown_smw_yi2 PROPERTIES LABELS lag SKIP_RETURN_CODE 77)
+
 # SMB3's pipe into 1-1's bonus room runs code the recompiler doesn't cover (the interpreter):
 # its calls to the sound routine have to reach the voices too, or they fall silent.
 add_test(NAME split_sound_smb3_blocks_pipes COMMAND smbg-tool split-sound-test smb3 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb3_blocks_pipes.smbgmov)

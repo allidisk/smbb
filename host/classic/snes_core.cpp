@@ -12,6 +12,7 @@
 #include <string>
 
 #include "classic/core.hpp"
+#include "classic/no_slowdown.hpp"
 #include "classic/snes_sound_split.hpp"
 #include "libretro.h"
 #include "runtime/snes/runner.hpp"
@@ -65,7 +66,10 @@ public:
             flush_save();
             retro_unload_game();
         }
-        if (recompiled_) rt816::install(nullptr);
+        if (recompiled_) {
+            rt816::set_no_slowdown(false, {});  // (process-wide: not for the next game)
+            rt816::install(nullptr);
+        }
         if (capturing_) rt816::set_ppu_capture(nullptr);
         if (split_) rt816::set_apu_port_log(nullptr);
         rt816::set_run_ahead_frame(false);
@@ -247,6 +251,15 @@ public:
         return true;
     }
     bool independent_sound() const override { return split_ && split_on_; }
+    // No slowdown (classic/no_slowdown.hpp): recompiled only.
+    bool set_no_slowdown(bool on) override {
+        const std::vector<uint32_t>* loop = recompiled_ ? wait_loop_for(GameId::SMW) : nullptr;
+        if (!loop) return false;
+        rt816::set_no_slowdown(on, *loop);
+        return true;
+    }
+    bool no_slowdown() const override { return recompiled_ && rt816::no_slowdown(); }
+    uint64_t lag_frames() const override { return rt816::lag_frames(); }
     // The temporary state is run-ahead's: the frame between saving it and loading it is the one
     // run ahead, which makes no sound (see rt816::set_run_ahead_frame).
     bool save_temp_state() override {

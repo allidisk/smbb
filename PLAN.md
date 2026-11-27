@@ -670,7 +670,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - Fixed-tick and interpolated renderer for all 5 games, with **1 frame of run-ahead by default** so interpolation adds no latency (decision row 23). No-flicker, rewind, save states, settings menu.
 - **Order:** save states for the recompiled games (the native call stack is part of the state; it's needed for run-ahead, rewind and quick saves), then the frame compositor (rebuilds each frame from PPU state; also the base for M7 widescreen), then interpolation, then run-ahead.
 - ✅ Independent music and sound effects for all 5 games (F7 to test; on by default in Story). Infinite-lives toggle with the 1-Up → coin swaps.
-- **No slowdown** for all 5 games (§5.1, decision row 26): on by default in Story, Freeplay and Remix, with a settings switch. Classic keeps the original slowdown.
+- ✅ **No slowdown** for all 5 games (§5.1, decision row 26; F6 to test): on by default in Story, Freeplay and Remix, with a settings switch. Classic keeps the original slowdown.
 - ✅ **Done: SMB3 sprite layering in the enhanced renderer.** Things coming out of or going into a block or pipe (a mushroom out of a ? block, Mario in a pipe) show on top of it. SMB3 hides them with the PPU's sprite-priority quirk: a lower-numbered sprite that is "behind the background" also hides higher-numbered sprites at the same pixel, even front ones, so the background shows through. The enhanced renderer draws sprites by layer instead, so it must apply that rule (found in testing, M6).
 - 🛑 **Test:** 120/144/240 Hz smoothness. Look hardest for interpolation artifacts (teleports, scrolling seams). Listen for music dropouts during heavy sound-effect moments: jumping, stomping, coins, pipes.
 

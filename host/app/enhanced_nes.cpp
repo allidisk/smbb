@@ -10,7 +10,9 @@
 namespace smbg {
 
 namespace {
-constexpr int kRowW = 264;            // a line's background, plus 8 spare pixels for the sub-pixel shift
+// Widescreen (M7): up to kMaxExt extra pixels on each side of the original 256.
+constexpr int kMaxExt = 72, kMaxW = 256 + 2 * kMaxExt;
+constexpr int kRowW = kMaxW + 8;      // a line's background (texture pitch), plus 8 spare pixels for the sub-pixel shift
 constexpr int kStripH = 244;          // a band strip: its lines plus padding rows
 constexpr int kCellW = 10, kCellH = 18;  // a sprite cell: 8x16 plus a transparent border
 // The scene is drawn into a picture at exactly kScale times the NES resolution with plain
@@ -18,6 +20,8 @@ constexpr int kCellW = 10, kCellH = 18;  // a sprite cell: 8x16 plus a transpare
 // or sprites, no shimmer) while positions still move in 1/kScale-pixel steps. That one
 // picture is then scaled to the window with pixel-art filtering.
 constexpr int kScale = 4;
+// Widescreen: how dark the area past a hard boundary gets at the picture's edge (alpha).
+constexpr float kFadeMax = 0.6f;
 
 uint8_t pal_entry(const nes::FrameCapture::Line& l, int i) {
     i &= 0x1F;
@@ -61,7 +65,7 @@ void EnhancedNesView::push(const nes::FrameCapture& c) {
     prev_ = std::move(cur_);
     cur_ = c;
     have_ = std::min(have_ + 1, 2);
-    if (have_ >= 2) nes::pair_sprites(prev_, cur_, pair_);
+    if (have_ >= 2) nes::pair_sprites(prev_, cur_, pair_, options.wide > 0);
 }
 
 SDL_Texture* EnhancedNesView::make_texture(int w, int h) {
@@ -77,7 +81,7 @@ void EnhancedNesView::ensure_textures(SDL_Renderer* r) {
     if (renderer_ == r && back_) return;
     renderer_ = r;
     back_ = make_texture(1, 240);
-    scene_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, 256 * kScale, 240 * kScale);
+    scene_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, kMaxW * kScale, 240 * kScale);
     if (scene_) SDL_SetTextureScaleMode(scene_, SDL_SCALEMODE_PIXELART);  // sharp at any window scale
     sprites_ = make_texture(kCellW, kCellH * 64);
     back_px_.assign(240, 0);
@@ -99,7 +103,10 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
     SDL_RenderClear(r);
     const double sx = kScale, sy = kScale, top = 0;
-    const SDL_FRect area{0, 0, float(256 * kScale), float(240 * kScale)};
+    // Widescreen: `ext` more pixels on each side; scene x 0 is the original left edge - ext.
+    const int ext = std::clamp(options.wide, 0, kMaxExt), W = 256 + 2 * ext, row_w = W + 8;
+    const bool wide = ext > 0 && C.wide.valid;  // the game's patch layer placed the sprites
+    const SDL_FRect area{0, 0, float(W * kScale), float(240 * kScale)};
     auto q = [](double v) { return float(std::lround(v)); };  // whole scene pixels
 
     // ---- per line: blended scroll, backdrop
@@ -126,26 +133,44 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                 }
             }
         }
-        back_px_[size_t(y)] = (cl.mask & 0x18) && !lp.raw ? rgba(cl, pal_entry(cl, 0)) : rgba(cl, cl.off_color);
+        // (Raw lines cover it with their own pixels, except in a widescreen extension.)
+        back_px_[size_t(y)] = (cl.mask & 0x18) && (!lp.raw || options.wide > 0) ? rgba(cl, pal_entry(cl, 0)) : rgba(cl, cl.off_color);
     }
 
-    // One line's background row (264 px) at its blended integer position; `dy` rows below
-    // it for padding. Raw lines: the PPU's own pixels (opaque).
+    // One line's background row (W + 8 px) at its blended integer position; `dy` rows below
+    // it for padding. Raw lines: the PPU's own pixels (opaque; their extensions show the
+    // backdrop). Widescreen: a status bar's extensions are left out (the backdrop shows), and
+    // left of where the area starts there's no level: its first 16 px repeat there instead
+    // (the ground and sky go on).
+    const int hud_top = wide ? C.wide.hud_top : 0;
+    const bool area_edge = wide && C.wide.area_start != nes::WideInfo::kNone && C.wide.area_start > -ext;
     auto fill_row = [&](uint32_t* row, int line, int dy) {
         std::fill(row, row + kRowW, 0u);
         const auto& cl = C.lines[size_t(line)];
         if (pos[line].raw) {
             const auto& src = C.raw_pixels[cl.raw_index];
-            for (int x = 0; x < kRowW; ++x) row[x] = nes::palette_rgba()[size_t(src[size_t(std::min(x, 255))] & 0x1FF)];
+            for (int x = 0; x < 264; ++x) row[ext + x] = nes::palette_rgba()[size_t(src[size_t(std::min(x, 255))] & 0x1FF)];
             return;
         }
         if (C.chr.empty() || !(cl.mask & 0x08)) return;
-        const int ix = int(std::floor(pos[line].x));
+        const int ix = int(std::floor(pos[line].x)) - ext;
         const int py = pos[line].y >= 0 ? to_ppu_y(int(std::floor(pos[line].y)) + dy) : pos[line].ppu_y;
         int cur_tile = -1;
         uint8_t pix[8] = {}, tpal = 0;
-        for (int x = 0; x < kRowW; ++x) {
-            const int px = (ix + x) & 511;
+        int x0 = 0, x1 = row_w;
+        if (line < hud_top) x0 = ext, x1 = ext + 264;
+        const bool edge = area_edge && line >= hud_top;
+        const int start = edge ? (nes::line_scroll(C, line).x + C.wide.area_start) & 511 : 0;  // the area's x 0 in the plane
+        for (int x = x0; x < x1; ++x) {
+            int px = (ix + x) & 511;
+            if (edge) {
+                // Left of the start: at most the extension (plus the row's spare) before it.
+                const int d = (px - start) & 511;
+                if (d >= 512 - (ext + 16)) {
+                    if (!((C.wide.start_terrain >> (line >> 4)) & 1)) continue;  // sky (the backdrop)
+                    px = (start + (d & 15)) & 511;
+                }
+            }
             if ((px >> 3) != cur_tile) {
                 cur_tile = px >> 3;
                 nes::bg_tile_row(C, line, cur_tile, py, pix, &tpal);
@@ -197,18 +222,21 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     const int h = (C.lines[120].ctrl & 0x20) ? 16 : 8;
     std::fill(sp_px_.begin(), sp_px_.end(), 0u);
     for (int i = 0; i < 64; ++i) {
-        const int y = C.oam[size_t(i * 4)];
+        const int y = C.sprite_y(i, wide);
         if (y >= 239) continue;
         const uint8_t tile = C.oam[size_t(i * 4 + 1)], attr = C.oam[size_t(i * 4 + 2)];
-        const int x = C.oam[size_t(i * 4 + 3)];
+        const int x = C.sprite_x(i, wide);
+        if (x <= -8 - ext || x >= 256 + ext) continue;
         double bx = x, by = y;
         if (blend) {
             const int best = pair_[i];  // see nes::pair_sprites (computed once per game frame)
             if (best >= 0) {
-                bx = P.oam[size_t(best * 4 + 3)] + (x - P.oam[size_t(best * 4 + 3)]) * alpha;
-                by = P.oam[size_t(best * 4)] + (y - P.oam[size_t(best * 4)]) * alpha;
+                const int px = P.sprite_x(best, wide), py = P.sprite_y(best, wide);
+                bx = px + (x - px) * alpha;
+                by = py + (y - py) * alpha;
             }
         }
+        bx += ext;  // into scene coordinates
         // Its pixels: each row with the palette and CHR banks of the line it's drawn on, as the
         // PPU fetches them (SMB3 switches banks for its status bar, where a sprite's lower rows
         // then come out blank).
@@ -248,7 +276,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     SDL_UpdateTexture(sprites_, nullptr, sp_px_.data(), kCellW * 4);
 
     // ---- draw, clipped to the destination
-    SDL_Rect clip{0, crop_y * kScale, 256 * kScale, crop_h * kScale};
+    SDL_Rect clip{0, crop_y * kScale, W * kScale, crop_h * kScale};
     SDL_SetRenderClipRect(r, &clip);
     SDL_RenderTexture(r, back_, nullptr, &area);
     // The PPU's sprite priority: at each pixel the lowest-numbered sprite with a solid pixel
@@ -336,8 +364,8 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
             if (!SDL_GetRectIntersection(&band, &clip, &both)) continue;
             SDL_SetRenderClipRect(r, &both);
             const int n = bd.y1 - bd.y0;
-            SDL_FRect s{0, 1, float(kRowW), float(n + 1)};
-            SDL_FRect d{q(-bd.fx * sx), q((bd.y0 - bd.fy) * sy), float(kRowW * sx), float((n + 1) * sy)};
+            SDL_FRect s{0, 1, float(row_w), float(n + 1)};
+            SDL_FRect d{q(-bd.fx * sx), q((bd.y0 - bd.fy) * sy), float(row_w * sx), float((n + 1) * sy)};
             SDL_RenderTexture(r, bd.tex, &s, &d);
         }
         SDL_SetRenderClipRect(r, &clip);
@@ -345,10 +373,11 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     draw_sprites(true);
     draw_bands(false);
     draw_sprites(false);
-    // Left-column masking (the games hide the leftmost 8 pixels while scrolling).
+    // Left-column masking (the games hide the leftmost 8 pixels while scrolling). Not in
+    // widescreen: the column is inside the picture there, and the level is drawn past it.
     for (int y = crop_y; y < crop_y + crop_h; ++y) {
         const auto& cl = C.lines[size_t(y)];
-        if ((cl.mask & 0x18) && !(cl.mask & 0x02) && !pos[y].raw) {
+        if (ext == 0 && (cl.mask & 0x18) && !(cl.mask & 0x02) && !pos[y].raw) {
             const int ya = int(std::lround(top + y * sy)), yb = int(std::lround(top + (y + 1) * sy));
             SDL_FRect d{0, float(ya), float(8 * sx), float(yb - ya)};
             SDL_SetRenderDrawColor(r, Uint8(back_px_[size_t(y)] & 0xFF), Uint8((back_px_[size_t(y)] >> 8) & 0xFF),
@@ -357,11 +386,26 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         }
     }
     draw_bands(true);  // raw lines: exactly as the PPU drew them, over everything
+    // Widescreen: past a hard left boundary (where Mario can't go), the picture fades darker
+    // toward the outer edge: clear at the boundary, darkest at the picture's edge.
+    if (wide && C.wide.wall_left != nes::WideInfo::kNone && C.wide.wall_left > -ext) {
+        const float wx = float(std::min(W, ext + C.wide.wall_left) * kScale);
+        const float top_y = float(crop_y * kScale), bot_y = float((crop_y + crop_h) * kScale);
+        const SDL_FColor dark{0, 0, 0, kFadeMax}, clear{0, 0, 0, 0};
+        const SDL_Vertex v[4] = {{{0, top_y}, dark, {0, 0}}, {{wx, top_y}, clear, {0, 0}},
+                                 {{wx, bot_y}, clear, {0, 0}}, {{0, bot_y}, dark, {0, 0}}};
+        const int idx[6] = {0, 1, 2, 0, 2, 3};
+        SDL_BlendMode old_blend;
+        SDL_GetRenderDrawBlendMode(r, &old_blend);
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_RenderGeometry(r, nullptr, v, 4, idx, 6);
+        SDL_SetRenderDrawBlendMode(r, old_blend);
+    }
     SDL_SetRenderClipRect(r, nullptr);
 
     // The finished picture, cropped to the visible lines, into the window.
     SDL_SetRenderTarget(r, prev_target);
-    const SDL_FRect src{0, float(crop_y * kScale), float(256 * kScale), float(crop_h * kScale)};
+    const SDL_FRect src{0, float(crop_y * kScale), float(W * kScale), float(crop_h * kScale)};
     SDL_RenderTexture(r, scene_, &src, &out);
 }
 

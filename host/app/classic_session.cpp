@@ -82,7 +82,7 @@ void ClassicSession::stop() {
         core_->set_frame_capture(nullptr);
         core_->set_snes_capture(nullptr, true);
     }
-    enhanced_ = snes_enhanced_ = false;
+    enhanced_ = snes_enhanced_ = widescreen_ = false;
     view_.clear();
     snes_view_.clear();
     snes_view_.release_gpu();  // before the renderer goes
@@ -160,7 +160,8 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
     core_->set_buttons(buttons);
     movie_.frames.push_back(MovieFrame{buttons, uint8_t((reset_pending_ ? MovieFrame::kReset : 0) | MovieFrame::kSettings |
                                                         (core_->no_slowdown() ? MovieFrame::kNoSlowdown : 0) |
-                                                        (core_->infinite_lives() ? MovieFrame::kInfiniteLives : 0))});
+                                                        (core_->infinite_lives() ? MovieFrame::kInfiniteLives : 0) |
+                                                        (core_->widescreen() ? MovieFrame::kWidescreen : 0))});
     reset_pending_ = false;
 
     // Play audio at the game's actual speed (speed_, see update), and keep ~3 frames queued
@@ -337,6 +338,10 @@ void ClassicSession::draw(SDL_Renderer* r, int ww, int wh) {
         return;
     }
     if (enhanced_ && !snes_enhanced_ && view_.ready()) {
+        // Widescreen: square pixels, as wide as the window's shape allows (view.hpp).
+        const int ext = widescreen_ ? view::game_extension(ww, wh, c.h) : 0;
+        view_.options.wide = ext;
+        if (ext > 0) dst = view::fit_rect(ww, wh, 256 + 2 * ext, c.h);
         view_.draw(r, dst, alpha_, c.y, c.h);
         return;
     }

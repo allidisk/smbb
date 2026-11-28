@@ -14,6 +14,7 @@ struct Entry {
 constexpr Entry kEntries[] = {
     {"smooth", &Settings::smooth},
     {"run_ahead", &Settings::run_ahead},
+    {"widescreen", &Settings::widescreen},
     {"separate_sound", &Settings::separate_sound},
     {"no_slowdown", &Settings::no_slowdown},
     {"infinite_lives", &Settings::infinite_lives},

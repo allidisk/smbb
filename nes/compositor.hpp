@@ -46,6 +46,6 @@ namespace smbg::nes {
 // mirrored halves 8 px apart (a Goomba, a Koopa shell) can't swap partners when they move
 // fast, and Mario's rows can't pair with the row below while he jumps. Each previous sprite
 // pairs once, best-matching objects first.
-void pair_sprites(const FrameCapture& prev, const FrameCapture& cur, int out[64]);
+void pair_sprites(const FrameCapture& prev, const FrameCapture& cur, int out[64], bool use_wide = false);
 
 }  // namespace smbg::nes

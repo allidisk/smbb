@@ -24,6 +24,9 @@ public:
     struct Options {
         bool interpolate = true;
         bool no_flicker = true;  // draw every sprite (no 8-per-line limit)
+        // Widescreen (M7): extra pixels drawn on each side of the original 256 (0-72). The
+        // picture is then 256 + 2 * wide pixels wide (draw's `dst` should have that shape).
+        int wide = 0;
     };
     Options options;
 

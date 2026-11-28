@@ -65,6 +65,9 @@
 #include "classic/rewind.hpp"
 
 size_t process_private_bytes();  // memory.cpp
+int cmd_nt_scan(int argc, char** argv);  // widescreen.cpp
+int cmd_wide_shot(int argc, char** argv);
+int cmd_wide_12(int argc, char** argv);
 #include "classic/snes_sound_split.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
@@ -851,12 +854,13 @@ int cmd_state_test(int argc, char** argv) {
 int cmd_rewind_test(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
-    bool recompiled = false, split = false;
+    bool recompiled = false, split = false, wide = false;
     int every = 1;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--recompiled") recompiled = true;
         else if (a == "--split") split = true;
+        else if (a == "--wide") wide = true;  // widescreen patches on (their state must rewind too)
         else if (a == "--every" && i + 1 < argc) every = std::atoi(argv[++i]);
         else return usage();
     }
@@ -883,6 +887,11 @@ int cmd_rewind_test(int argc, char** argv) {
         std::printf("rewind-test %s: no independent sound\n", game.c_str());
         return 2;
     }
+    static smbg::nes::FrameCapture wide_cap;  // widescreen: the patch layer's sprite placement must replay too
+    if (wide && (!core->set_frame_capture(&wide_cap) || !core->set_widescreen(true))) {
+        std::printf("rewind-test %s: no widescreen patches\n", game.c_str());
+        return 2;
+    }
     auto input = [&](int f) -> uint16_t {
         const bool snes = id == smbg::GameId::SMW;
         const uint16_t start = snes ? (1 << 3) : 0x08, right = snes ? (1 << 7) : 0x80;
@@ -895,6 +904,9 @@ int cmd_rewind_test(int argc, char** argv) {
     };
     auto frame_hash = [&]() {
         uint64_t h = hash_video(core->video());
+        if (wide)
+            for (int i = 0; i < 64; ++i)
+                h = (h ^ uint64_t(uint16_t(wide_cap.wide.x[size_t(i)]) | wide_cap.wide.y[size_t(i)] << 16)) * 1099511628211ull;
         if (split)
             for (float x : core->audio()) {
                 uint32_t u;
@@ -3001,5 +3013,8 @@ int main(int argc, char** argv) {
     if (cmd == "snes-bench") return cmd_snes_bench(argc, argv);
     if (cmd == "snes-nodraw-test") return cmd_snes_nodraw_test(argc, argv);
     if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
+    if (cmd == "nt-scan") return cmd_nt_scan(argc, argv);
+    if (cmd == "wide-12") return cmd_wide_12(argc, argv);
+    if (cmd == "wide-shot") return cmd_wide_shot(argc, argv);
     return usage();
 }

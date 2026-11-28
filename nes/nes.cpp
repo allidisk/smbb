@@ -106,7 +106,9 @@ void Nes::run_frame() {
 
 void Nes::set_no_slowdown(bool on, const std::vector<uint16_t>& wait_loop) {
     watch_lag_ = !wait_loop.empty();
-    watch_pc_ = watch_lag_ || !hook_pcs_.empty();
+    bool any = false;
+    for (const Hooks& k : hooks_) any |= !k.pcs.empty();
+    watch_pc_ = watch_lag_ || any;
     hold_enabled_ = on && watch_lag_;
     if (wait_loop != wait_loop_) {
         wait_loop_ = wait_loop;
@@ -115,19 +117,23 @@ void Nes::set_no_slowdown(bool on, const std::vector<uint16_t>& wait_loop) {
     hold_ = {};
 }
 
-void Nes::set_pc_hooks(std::vector<uint16_t> pcs, PcHook fn, void* ctx) {
-    hook_pcs_ = fn ? std::move(pcs) : std::vector<uint16_t>{};
-    hook_fn_ = fn;
-    hook_ctx_ = ctx;
-    watch_pc_ = watch_lag_ || !hook_pcs_.empty();
+void Nes::set_pc_hooks(int set, std::vector<uint16_t> pcs, PcHook fn, void* ctx) {
+    Hooks& h = hooks_[set];
+    h.pcs = fn ? std::move(pcs) : std::vector<uint16_t>{};
+    h.fn = fn;
+    h.ctx = ctx;
+    bool any = false;
+    for (const Hooks& k : hooks_) any |= !k.pcs.empty();
+    watch_pc_ = watch_lag_ || any;
 }
 
 void Nes::note_pc(uint16_t pc) {
-    for (uint16_t a : hook_pcs_)
-        if (a == pc) {
-            hook_fn_(hook_ctx_, *this, pc);
-            break;
-        }
+    for (const Hooks& h : hooks_)
+        for (uint16_t a : h.pcs)
+            if (a == pc) {
+                h.fn(h.ctx, *this, pc);
+                break;
+            }
     if (!watch_lag_) return;
     bool idle = false;
     for (uint16_t a : wait_loop_) idle |= a == pc;
@@ -257,6 +263,7 @@ void Nes::cpu_fetch_known(uint16_t addr, uint8_t v) {
 }
 
 void Nes::cpu_write(uint16_t addr, uint8_t v) {
+    if (write_fn_ && addr >= write_lo_ && addr <= write_hi_) write_fn_(write_ctx_, *this, addr, v);
     if (on_watch && int32_t(addr) >= watch_addr && int32_t(addr) <= std::max(watch_addr, watch_end))
         on_watch(on_watch_ctx, addr, v);
     begin_cycle(false);

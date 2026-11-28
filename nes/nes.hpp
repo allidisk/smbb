@@ -61,7 +61,16 @@ public:
     // `pcs` (CPU addresses; the hook checks the bank or the code bytes itself), and may change
     // registers and memory. Recompiled games only (their runtime reports each instruction).
     using PcHook = void (*)(void* ctx, Nes& nes, uint16_t pc);
-    void set_pc_hooks(std::vector<uint16_t> pcs, PcHook fn, void* ctx);
+    // Separate sets, so features can hook at once: infinite lives, widescreen.
+    enum HookSet { kHookLives = 0, kHookWide = 1, kHookSets = 2 };
+    void set_pc_hooks(std::vector<uint16_t> pcs, PcHook fn, void* ctx) { set_pc_hooks(kHookLives, std::move(pcs), fn, ctx); }
+    void set_pc_hooks(int set, std::vector<uint16_t> pcs, PcHook fn, void* ctx);
+    // A write hook (widescreen: following the game's sprite buffer): `fn` sees every CPU write
+    // to [lo, hi] as it happens. Null turns it off.
+    using WriteHook = void (*)(void* ctx, Nes& nes, uint16_t addr, uint8_t v);
+    void set_write_hook(uint16_t lo, uint16_t hi, WriteHook fn, void* ctx) {
+        write_lo_ = lo, write_hi_ = hi, write_fn_ = fn, write_ctx_ = ctx;
+    }
     uint64_t held_cycles() const { return held_cycles_; }  // (debugging) CPU cycles run while held
 
     struct Snapshot {
@@ -154,9 +163,15 @@ public:
     bool watch_pc_ = false;  // (read by the runtime's poll: report instructions to note_pc)
 private:
     bool watch_lag_ = false, hold_enabled_ = false;
-    std::vector<uint16_t> hook_pcs_;
-    PcHook hook_fn_ = nullptr;
-    void* hook_ctx_ = nullptr;
+    struct Hooks {
+        std::vector<uint16_t> pcs;
+        PcHook fn = nullptr;
+        void* ctx = nullptr;
+    };
+    Hooks hooks_[kHookSets];
+    uint16_t write_lo_ = 0, write_hi_ = 0;
+    WriteHook write_fn_ = nullptr;
+    void* write_ctx_ = nullptr;
     std::vector<uint16_t> wait_loop_;
     Hold hold_;
     uint64_t held_cycles_ = 0, lag_frames_ = 0;

@@ -17,6 +17,8 @@ void Ppu::power() {
     w_ = false;
     read_buffer_ = io_latch_ = 0;
     oam_.fill(0);
+    wide = {};
+    wide_scratch = {};
     // Typical power-on palette contents (any values are valid on hardware).
     static constexpr uint8_t kBootPalette[32] = {
         0x09, 0x01, 0x00, 0x01, 0x00, 0x02, 0x02, 0x0D, 0x08, 0x10, 0x08, 0x24, 0x00, 0x00, 0x04, 0x2C,
@@ -35,6 +37,7 @@ void Ppu::reset() {
     w_ = false;
     read_buffer_ = 0;
     odd_frame_ = false;
+    wide_scratch = {};  // (widescreen) the game starts over: no objects drawn yet
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +370,7 @@ void Ppu::capture_line_setup(int next_line) {
         c.chr.clear();
         capture_key_ = ~0ull;
         c.oam = oam_;
+        c.wide = wide;
         c.palette = palette_;
         for (unsigned a = 0; a < 0x1000; ++a) c.nt[a] = mapper_->ppu_peek_nt(uint16_t(0x2000 + a));
         for (auto& l : c.lines) l = FrameCapture::Line{};

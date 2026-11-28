@@ -4,6 +4,7 @@
 
 #include "classic/core.hpp"
 #include "classic/lives.hpp"
+#include "classic/widescreen.hpp"
 #include "classic/no_slowdown.hpp"
 #include "classic/sound_split.hpp"
 #include "classic/nes_carts.hpp"
@@ -228,6 +229,12 @@ public:
         return true;
     }
     bool infinite_lives() const override { return lives_; }
+    bool set_widescreen(bool on) override {
+        if (!module_ || !nes_set_widescreen(game_, nes_, on)) return false;
+        wide_ = on;
+        return true;
+    }
+    bool widescreen() const override { return wide_; }
     std::vector<uint8_t> save_ram() override { return nes_.mapper()->save_data(); }
     bool load_save_ram(const std::vector<uint8_t>& d) override { return nes_.mapper()->load_save_data(d); }
 
@@ -288,7 +295,7 @@ private:
     std::unique_ptr<NesSoundSplit> split_;
     std::unique_ptr<NesSoundSplit::State> split_slot_;
     std::vector<float> split_audio_;
-    bool split_on_ = false, ahead_ = false, lives_ = false;
+    bool split_on_ = false, ahead_ = false, lives_ = false, wide_ = false;
     std::vector<std::pair<size_t, uint8_t>> lives_original_;  // bytes the lives data patches replaced
     nes::Nes nes_;
     const rt::Module* module_ = nullptr;

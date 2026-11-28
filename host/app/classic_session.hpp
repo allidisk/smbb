@@ -79,6 +79,14 @@ public:
     bool set_infinite_lives(bool on) { return core_ && core_->set_infinite_lives(on); }
     bool infinite_lives() const { return core_ && core_->infinite_lives(); }
     bool run_ahead() const { return run_ahead_; }
+    // Widescreen (M7): the game's patches, and the enhanced NES picture drawn past the original
+    // edges to the window's shape (16:10 to 16:9, square pixels). False if this game can't (yet).
+    bool set_widescreen(bool on) {
+        const bool ok = core_ && core_->set_widescreen(on);
+        widescreen_ = ok && on;
+        return ok;
+    }
+    bool widescreen() const { return widescreen_; }
     // Testing: silent (the sound still runs, so pacing is the same).
     void set_muted(bool m) {
         muted_ = m;
@@ -122,7 +130,7 @@ private:
     size_t playback_pos_ = 0;
     jukebox::Listener listener_;
     bool muted_ = false;
-    bool enhanced_ = false, run_ahead_ = true;
+    bool enhanced_ = false, run_ahead_ = true, widescreen_ = false;
     nes::FrameCapture capture_;
     EnhancedNesView view_;
     bool snes_enhanced_ = false;  // the Super NES renderer is the one in use

@@ -66,6 +66,11 @@ public:
     // False if this game can't (the recompiled games only).
     virtual bool set_infinite_lives(bool on) { (void)on; return false; }
     virtual bool infinite_lives() const { return false; }
+    // Widescreen (M7; classic/widescreen.hpp): the game's patches for drawing past the
+    // original screen edges (the frame capture then carries a WideInfo). False if this game
+    // has none (yet).
+    virtual bool set_widescreen(bool on) { (void)on; return false; }
+    virtual bool widescreen() const { return false; }
     // Super NES frame capture (M6, the enhanced SMW renderer): every frame drawn is described
     // into *c (snes/capture.hpp); null turns it off. `ppu_draws` false turns the PPU's own
     // drawing off (the enhanced renderer draws from the capture; the game can't tell). False if

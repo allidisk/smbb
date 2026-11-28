@@ -143,14 +143,14 @@ void compose(const FrameCapture& c, uint16_t* out, const ComposeOptions& o) {
 
 namespace smbg::nes {
 
-void pair_sprites(const FrameCapture& prev, const FrameCapture& cur, int out[64]) {
+void pair_sprites(const FrameCapture& prev, const FrameCapture& cur, int out[64], bool use_wide) {
     const int h = (cur.lines[120].ctrl & 0x20) ? 16 : 8;
     auto list = [&](const FrameCapture& c) {
         std::vector<PairSprite> v(64);
         for (int i = 0; i < 64; ++i) {
             auto& s = v[size_t(i)];
-            s.x = c.oam[size_t(i * 4 + 3)];
-            s.y = c.oam[size_t(i * 4)];
+            s.x = c.sprite_x(i, use_wide);
+            s.y = c.sprite_y(i, use_wide);
             s.w = 8;
             s.h = h;
             s.tile = c.oam[size_t(i * 4 + 1)];

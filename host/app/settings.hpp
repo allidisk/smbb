@@ -9,6 +9,7 @@ namespace smbg {
 struct Settings {
     bool smooth = true;          // enhanced renderer: in-between frames at the display's rate, no flicker
     bool run_ahead = true;       // one frame of run-ahead with it (cancels its frame of latency)
+    bool widescreen = true;      // (M7) with it: more of the level on 16:9 / 16:10 screens, for the games with patches
     bool separate_sound = true;  // music and sound effects never cut each other out
     bool no_slowdown = true;     // crowded screens keep full speed
     bool infinite_lives = true;  // no game overs; 1-Ups become coins and the like

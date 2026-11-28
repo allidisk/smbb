@@ -172,6 +172,7 @@ add_library(smbg_classic STATIC
   host/classic/nes_carts.cpp
   host/classic/no_slowdown.cpp
   host/classic/lives.cpp
+  host/classic/widescreen.cpp
   host/classic/nes_core.cpp
   host/classic/sound_split.cpp
   host/classic/snes_sound_split.cpp
@@ -291,7 +292,7 @@ target_include_directories(smbg-gputest PRIVATE host)
 target_link_libraries(smbg-gputest PRIVATE smbg_classic SDL3::SDL3-static)
 smbg_target_defaults(smbg-gputest)
 
-add_executable(smbg-tool tools/smbg-tool/main.cpp tools/smbg-tool/memory.cpp)
+add_executable(smbg-tool tools/smbg-tool/main.cpp tools/smbg-tool/memory.cpp tools/smbg-tool/widescreen.cpp)
 target_link_libraries(smbg-tool PRIVATE smbg_classic miniz)
 smbg_target_defaults(smbg-tool)
 

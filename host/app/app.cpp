@@ -25,7 +25,7 @@ constexpr Color kGreen{96, 220, 120};
 constexpr Color kRed{240, 88, 72};
 
 // Shown in the menu footer: the milestone this build belongs to.
-constexpr const char* kBuildLabel = "M6";
+constexpr const char* kBuildLabel = "M7";
 
 // Menu motion, in real time (not frames) so it looks the same at 60, 144 or 180 Hz.
 constexpr uint64_t kBackgroundMsPerPixel = 125;  // background grid drift: 8 px per second
@@ -357,7 +357,8 @@ bool App::init(const AppOptions& opts) {
     else if (opts.start_screen == "classic") { screen_ = Screen::ClassicSelect; }
     else if (opts.start_screen.rfind("play:", 0) == 0) {
         std::string key = opts.start_screen.substr(5);
-        // Test suffixes: +enh (enhanced renderer), +split (independent music and effects).
+        // Test suffixes: +enh (enhanced renderer), +split (independent music and effects),
+        // +noslow, +lives, +wide.
         auto suffix = [&](const std::string& sfx) {
             const auto at = key.find(sfx);
             if (at == std::string::npos) return false;
@@ -368,6 +369,7 @@ bool App::init(const AppOptions& opts) {
         const bool split = suffix("+split");
         const bool fast = suffix("+noslow");
         const bool lives = suffix("+lives");
+        const bool wide = suffix("+wide");  // widescreen (with +enh)
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
         // Test runs (screenshots, recordings) take only the +suffixes, not the saved settings.
@@ -380,6 +382,7 @@ bool App::init(const AppOptions& opts) {
         if (split) classic_.set_independent_sound(true);
         if (fast) classic_.set_no_slowdown(true);
         if (lives) classic_.set_infinite_lives(true);
+        if (wide) classic_.set_widescreen(true);
         if (!opts.movie_path.empty()) {
             Movie mv;
             std::string err;
@@ -457,6 +460,7 @@ void App::apply_settings() {
     classic_.set_independent_sound(settings_.separate_sound);
     classic_.set_no_slowdown(settings_.no_slowdown);
     classic_.set_infinite_lives(settings_.infinite_lives);
+    classic_.set_widescreen(settings_.smooth && settings_.widescreen);
 }
 
 void App::stop_classic() {
@@ -1020,6 +1024,8 @@ constexpr SettingRow kSettingRows[] = {
      "In-between frames at your display's refresh rate, and no sprite flicker."},
     {"RUN-AHEAD", &Settings::run_ahead,
      "Shows the game one frame ahead, so the smooth picture adds no delay. Only with Smooth Picture."},
+    {"WIDESCREEN", &Settings::widescreen,
+     "Shows more of the level on 16:9 and 16:10 screens (Super Mario Bros. so far). Only with Smooth Picture."},
     {"SEPARATE SOUND", &Settings::separate_sound,
      "Music and sound effects play side by side: an effect never cuts out the music."},
     {"NO SLOWDOWN", &Settings::no_slowdown, "Crowded screens keep full speed instead of slowing down."},
@@ -1062,10 +1068,10 @@ void App::draw_settings() {
     for (const SettingRow& r : kSettingRows) {
         rows.push_back(r.label);
         tags.push_back(settings_.*r.field ? "ON" : "OFF");
-        dim.push_back(r.field == &Settings::run_ahead && !settings_.smooth);
+        dim.push_back((r.field == &Settings::run_ahead || r.field == &Settings::widescreen) && !settings_.smooth);
     }
     draw_list(rows, tags, dim, settings_index_, 72, kSettingCount);
-    y = 150;
+    y = 72 + 14.0f * kSettingCount + 8;
     for (auto& line : Font::wrap(kSettingRows[settings_index_].about, max_chars)) {
         font_.draw_centered(renderer_, cx, y, line, kGrey);
         y += 11;

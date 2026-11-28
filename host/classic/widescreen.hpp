@@ -1,0 +1,31 @@
+#pragma once
+// Widescreen patch layer (M7, PLAN §5.1 decision row 11): per-game changes that let the
+// enhanced renderer draw past the original 256 px without things popping in or vanishing in
+// the extensions. For each game:
+//  - sprites: the game positions sprites with 8-bit screen coordinates and hides the ones past
+//    the screen's edges. The layer follows the game's sprite buffer and works out each
+//    sprite's real position (nes::WideInfo), and shows again the ones hidden only for being
+//    past the original edge;
+//  - spawning and despawning: moved out past the wide picture's edges;
+//  - the background beside a status bar, and beyond the start of an area, is the backdrop.
+// The game's own logic otherwise stays as it was: collisions and what counts as offscreen
+// still go by the original screen.
+//
+// Each hook checks the code bytes at its address first (like classic/lives.hpp).
+#include <cstdint>
+#include <vector>
+
+#include "nes/nes.hpp"
+#include "rom/rom_db.hpp"
+
+namespace smbg {
+
+// Extra pixels on each side the patches are written for (the widest case: 16:9 with square
+// pixels is 398 px, 71 more on each side).
+constexpr int kWideMargin = 72;
+
+// Installs (or removes, `on` false) a recompiled NES game's widescreen patches. False if it
+// has none (yet).
+bool nes_set_widescreen(GameId game, nes::Nes& nes, bool on);
+
+}  // namespace smbg

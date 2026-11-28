@@ -7,6 +7,29 @@ namespace smbg::nes {
 
 class Mapper;
 
+// Widescreen (M7): what a game's patch layer says about the frame beyond the PPU's 256 px.
+// The patch fills it while the game builds its sprite buffer; it travels with the OAM (set
+// before the game's sprite DMA, taken with the OAM at the start of the frame drawn from it).
+struct WideInfo {
+    bool valid = false;
+    std::array<int16_t, 64> x{};  // each sprite's x in the wide picture (0 = the original left edge)
+    // Each sprite's y there: the OAM's, except sprites the game hid only because they were
+    // past the original screen's edge (shown again in the extension).
+    std::array<uint8_t, 64> y{};
+    // Where the area begins, in original-screen x (0 = its left edge; kNone: further left than
+    // any extension). Left of it there's no level: the extension repeats the area's first 16 px
+    // (ground and sky continue) instead.
+    static constexpr int16_t kNone = -32768;
+    int16_t area_start = kNone;
+    // ... which 16-line rows of that first column are terrain (bit k: lines 16k-16k+15). Only
+    // those repeat; scenery like hills would repeat as a row of teeth, so it's left out.
+    uint16_t start_terrain = 0;
+    // A hard left boundary, in original-screen x (SMB1 never scrolls back: Mario can't go left
+    // of the original screen). Left of it the picture is dimmed, so it's clear he can't go there.
+    int16_t wall_left = kNone;
+    uint8_t hud_top = 0;  // lines from the top that are a status bar: their extensions are backdrop
+};
+
 // What the PPU used to draw one frame, for re-rendering it outside the PPU (the enhanced
 // renderer: interpolation at high refresh rates, and later widescreen). Per scanline: the
 // scroll it started from and the registers and CHR banks in effect; per frame: OAM, palette
@@ -32,6 +55,12 @@ struct FrameCapture {
     std::vector<std::array<uint8_t, 0x2000>> chr;  // pattern tables as seen by each line
     std::vector<std::array<uint16_t, 256>> raw_pixels;  // the PPU's own pixels of raw lines
     uint64_t frame = 0;
+    WideInfo wide;  // (widescreen) from the game's patch layer; invalid without one
+
+    // A sprite's position, in the wide picture when the frame has a patch layer's WideInfo
+    // and `wide` is asked for (otherwise OAM's).
+    int sprite_x(int i, bool use_wide) const { return use_wide && wide.valid ? wide.x[size_t(i)] : oam[size_t(i * 4 + 3)]; }
+    int sprite_y(int i, bool use_wide) const { return use_wide && wide.valid ? wide.y[size_t(i)] : oam[size_t(i * 4)]; }
 };
 
 // Ricoh 2C02 PPU, stepped one dot at a time. Background and sprite fetches happen
@@ -85,6 +114,23 @@ public:
 
     // Options (enhanced modes only; Classic leaves these off)
     bool no_sprite_limit = false;
+    // Widescreen: the patch layer's description of the sprites about to be copied into OAM
+    // (see WideInfo); taken into the capture with the OAM.
+    WideInfo wide;
+    // The patch layer's working state while the game builds its next sprite buffer (here so
+    // save states, rewind and run-ahead carry it; classic/widescreen.cpp).
+    struct WideScratch {
+        std::array<int16_t, 64> x{};       // each buffer sprite's wide x, as last written
+        std::array<uint8_t, 64> drawn_y{};  // its last y on screen this frame (before any hiding)
+        uint64_t drawn = 0;                 // sprites with a drawn_y this frame
+        std::array<int16_t, 8> rel16{};     // the game's object-to-screen positions this frame, in full
+        std::array<uint8_t, 8> rel8{};      // ... and as the game has them (8 bits)
+        uint8_t rel_set = 0, rel_last = 0;  // which are set; the latest
+        uint16_t last_addr = 0;             // the previous buffer write (memory clears write runs of one value)
+        uint8_t last_v = 0;
+        uint8_t spawn_moved = 0;            // (SMB1) the spawn test's edge is moved out right now
+    };
+    WideScratch wide_scratch;
 
 private:
     uint8_t bus_read(uint16_t addr);

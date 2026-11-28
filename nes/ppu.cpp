@@ -27,7 +27,7 @@ void Ppu::power() {
     odd_frame_ = false;
     frame_ready_ = false;
     cur_count_ = 0;
-    frame_.fill(0x0F);
+    std::fill(frame_.begin(), frame_.end(), uint16_t(0x0F));
 }
 
 void Ppu::reset() {

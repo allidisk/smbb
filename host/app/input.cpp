@@ -189,4 +189,11 @@ bool Input::pause_combo_held() const {
     return false;
 }
 
+bool Input::rewind_held() const {
+    if (SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_R]) return true;
+    for (const auto& p : pads_)
+        if (SDL_GetGamepadAxis(p.handle, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000) return true;
+    return false;
+}
+
 }  // namespace smbg

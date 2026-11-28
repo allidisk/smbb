@@ -334,6 +334,25 @@ public:
     }
 
     bool has_state() const override { return slot_.len > 0; }
+    // Rewind: the same as a quick save, any number of them, each trimmed to its length.
+    struct Snap;  // (defined below, after State)
+    std::unique_ptr<Snapshot> snapshot() override {
+        if (vault_ || music_) return nullptr;
+        if (!save_to(scratch_)) return nullptr;
+        auto s = std::make_unique<Snap>();
+        s->st.buf.assign(scratch_.buf.begin(), scratch_.buf.begin() + ptrdiff_t(scratch_.len));
+        s->st.len = scratch_.len;
+        s->st.rt = scratch_.rt;
+        if (split_) s->split = split_->save();
+        return s;
+    }
+    bool restore(const Snapshot& base) override {
+        const auto* s = dynamic_cast<const Snap*>(&base);
+        if (!s || !load_from(s->st)) return false;
+        if (split_ && s->split) split_->load(*s->split);
+        port_log_.clear();
+        return true;
+    }
 
     const uint8_t* system_ram(size_t* size) override {
         *size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
@@ -348,6 +367,17 @@ private:
         size_t len = 0;
         rt816::RtState rt;
     };
+public:
+    struct Snap : Snapshot {
+        State st;
+        std::unique_ptr<SnesSoundSplit::State> split;
+        size_t bytes() const override {
+            size_t n = sizeof(*this) + st.buf.capacity();
+            if (split) n += split->voice[0].size() + split->voice[1].size() + split->hist.size() * sizeof(float);
+            return n;
+        }
+    };
+private:
     bool save_to(State& st) {
         if (recompiled_) {
             size_t n = smbg_serialize_nosync(st.buf.data(), st.buf.size());
@@ -514,6 +544,7 @@ private:
     std::vector<float> audio_;
     std::vector<uint8_t> last_sram_;
     State slot_, temp_;  // save state (F5/F8), run-ahead's temporary state
+    State scratch_;      // rewind snapshots are saved here first, then trimmed
     // Independent music and sound effects (classic/snes_sound_split.hpp).
     std::unique_ptr<SnesSoundSplit> split_;
     std::unique_ptr<SnesSoundSplit::State> split_slot_;

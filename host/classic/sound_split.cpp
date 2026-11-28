@@ -229,7 +229,7 @@ bool NesSoundSplit::run_frame(std::vector<float>& out, const nes::Mapper& banks)
 std::unique_ptr<NesSoundSplit::State> NesSoundSplit::save() const {
     auto s = std::make_unique<State>();
     for (const auto& v : voice_) {
-        s->voice.push_back(v->nes.save_state());
+        s->voice.push_back(v->nes.save_state(false));  // (a voice's picture is never shown)
         s->debt.push_back(v->debt);
         s->pending.push_back(v->pending);
     }

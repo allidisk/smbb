@@ -149,6 +149,42 @@ public:
         return true;
     }
     bool has_state() const override { return slot_ != nullptr; }
+    // Rewind: the same as a quick save, any number of them.
+    struct Snap : Snapshot {
+        std::unique_ptr<nes::Nes::Snapshot> m;
+        rt::Runner::Snapshot rt;
+        std::unique_ptr<NesSoundSplit::State> split;
+        static size_t machine(const nes::Nes::Snapshot& s) {
+            return sizeof(s) + (s.mapper ? s.mapper->state_bytes() : 0);
+        }
+        size_t bytes() const override {
+            size_t n = sizeof(*this) + machine(*m) + rt.head.size() + rt.stack.size();
+            if (split)
+                for (const auto& v : split->voice)
+                    if (v) n += machine(*v);
+            return n;
+        }
+    };
+    std::unique_ptr<Snapshot> snapshot() override {
+        auto s = std::make_unique<Snap>();
+        s->m = nes_.save_state(false);  // the frame run after restoring draws it
+        if (module_) s->rt = runner_.save();
+        if (split_) s->split = split_->save();
+        return s;
+    }
+    bool restore(const Snapshot& base) override {
+        const auto* s = dynamic_cast<const Snap*>(&base);
+        if (!s || !s->m) return false;
+        nes_.load_state(*s->m);
+        if (module_) runner_.load(s->rt);
+        hook_sound();
+        if (split_) {
+            if (s->split) split_->load(*s->split);
+            else split_->resync();
+        }
+        audio_.clear();
+        return true;
+    }
     // The temporary state is run-ahead's: the frame between saving and loading it is the one
     // run ahead, which the sound voices sit out.
     bool save_temp_state() override {

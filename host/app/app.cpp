@@ -25,7 +25,7 @@ constexpr Color kGreen{96, 220, 120};
 constexpr Color kRed{240, 88, 72};
 
 // Shown in the menu footer: the milestone this build belongs to.
-constexpr const char* kBuildLabel = "M5";
+constexpr const char* kBuildLabel = "M6";
 
 // Menu motion, in real time (not frames) so it looks the same at 60, 144 or 180 Hz.
 constexpr uint64_t kBackgroundMsPerPixel = 125;  // background grid drift: 8 px per second
@@ -81,6 +81,7 @@ constexpr MenuItem kMainItems[] = {
     {"REMIX MODE", "Crossover power-ups, missions and remixed levels."},
     {"FREEPLAY", "Play any level you have reached, from any game."},
     {"EXTRAS", "The Vault of more Mario games, and the original instruction manuals."},
+    {"SETTINGS", "Smooth picture, no slowdown, infinite lives and more."},
     {"ROM CHECK", "See which game files were found, and what is missing."},
     {"QUIT", "Close the collection."},
 };
@@ -206,45 +207,6 @@ int App::run(const AppOptions& opts) {
                 toggle_fullscreen();
                 continue;
             }
-            // Enhanced renderer test (M6: the NES games and Super Mario World): F9 toggles it, F10
-            // toggles run-ahead.
-            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing &&
-                (e.key.key == SDLK_F9 || e.key.key == SDLK_F10)) {
-                if (e.key.key == SDLK_F9) {
-                    if (classic_.set_enhanced(!classic_.enhanced()))
-                        show_toast(classic_.enhanced() ? "ENHANCED: SMOOTH + NO FLICKER" : "ENHANCED: OFF");
-                    else
-                        show_toast("ENHANCED: NOT FOR THIS GAME");
-                } else {
-                    classic_.set_run_ahead(!classic_.run_ahead());
-                    show_toast(classic_.run_ahead() ? "RUN-AHEAD: ON" : "RUN-AHEAD: OFF");
-                }
-                continue;
-            }
-            // Independent music and sound effects test (M6): F7.
-            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing && e.key.key == SDLK_F7) {
-                if (classic_.set_independent_sound(!classic_.independent_sound()))
-                    show_toast(classic_.independent_sound() ? "SOUND: MUSIC AND EFFECTS SEPARATE" : "SOUND: ORIGINAL");
-                else
-                    show_toast("SOUND: NOT FOR THIS GAME YET");
-                continue;
-            }
-            // Infinite lives test (M6): F4.
-            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing && e.key.key == SDLK_F4) {
-                if (classic_.set_infinite_lives(!classic_.infinite_lives()))
-                    show_toast(classic_.infinite_lives() ? "LIVES: INFINITE" : "LIVES: ORIGINAL");
-                else
-                    show_toast("LIVES: NOT FOR THIS GAME YET");
-                continue;
-            }
-            // No slowdown test (M6): F6.
-            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing && e.key.key == SDLK_F6) {
-                if (classic_.set_no_slowdown(!classic_.no_slowdown()))
-                    show_toast(classic_.no_slowdown() ? "SLOWDOWN: OFF" : "SLOWDOWN: ORIGINAL");
-                else
-                    show_toast("SLOWDOWN: NOT FOR THIS GAME YET");
-                continue;
-            }
             // Quick save / load while a game is running: F5 saves, F8 loads.
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && screen_ == Screen::Playing &&
                 (e.key.key == SDLK_F5 || e.key.key == SDLK_F8)) {
@@ -276,7 +238,15 @@ int App::run(const AppOptions& opts) {
             const uint16_t buttons = combo ? 0
                                    : (classic_.uses_nes_layout() ? input_.poll_nes_buttons()
                                                                  : input_.poll_snes_buttons());
-
+            // Rewind (M6): held R or left trigger.
+            const bool rw = input_.rewind_held();
+            if (rw && !rewind_prev_) {
+                if (classic_.set_rewinding(true)) show_toast("REWIND");
+                else show_toast("REWIND: NOT FOR THIS GAME");
+            } else if (!rw && classic_.rewinding()) {
+                classic_.set_rewinding(false);
+            }
+            rewind_prev_ = rw;
 
             classic_.update(dt, display_hz_, buttons);
             collect_heard();
@@ -354,6 +324,7 @@ bool App::init(const AppOptions& opts) {
     }
     save_dir_ = exe_dir / "saves";    // portable: saves live next to the exe
     unlocks_.load(save_dir_ / "jukebox.cfg");
+    settings_.load(save_dir_ / "settings.cfg");
     {
         std::error_code ec;
         jukebox::set_asset_dirs({exe_dir / "assets", exe_dir.parent_path() / "assets", fs::current_path(ec) / "assets"});
@@ -399,11 +370,12 @@ bool App::init(const AppOptions& opts) {
         const bool lives = suffix("+lives");
         for (const auto& k : known_roms())
             if (key == k.key && k.id != GameId::FdsBios) start_classic(k.id);
-        if (key == "smb1-recomp") start_classic(GameId::SMB1, true);
-        if (key == "smb2j-recomp") start_classic(GameId::LostLevels, true);
-        if (key == "smb2u-recomp") start_classic(GameId::SMB2USA, true);
-        if (key == "smb3-recomp") start_classic(GameId::SMB3, true);
-        if (key == "smw-recomp") start_classic(GameId::SMW, true);
+        // Test runs (screenshots, recordings) take only the +suffixes, not the saved settings.
+        if (key == "smb1-recomp") start_classic(GameId::SMB1, true, false);
+        if (key == "smb2j-recomp") start_classic(GameId::LostLevels, true, false);
+        if (key == "smb2u-recomp") start_classic(GameId::SMB2USA, true, false);
+        if (key == "smb3-recomp") start_classic(GameId::SMB3, true, false);
+        if (key == "smw-recomp") start_classic(GameId::SMW, true, false);
         if (enh) classic_.set_enhanced(true);
         if (split) classic_.set_independent_sound(true);
         if (fast) classic_.set_no_slowdown(true);
@@ -414,6 +386,7 @@ bool App::init(const AppOptions& opts) {
             if (mv.load(opts.movie_path, &err)) classic_.play_movie(mv.frames);
         }
     }
+    else if (opts.start_screen == "settings") screen_ = Screen::Settings;
     else if (opts.start_screen == "remix") { screen_ = Screen::ModeInfo; mode_ = Mode::Remix; }
     else if (opts.start_screen == "freeplay") { screen_ = Screen::ModeInfo; mode_ = Mode::Freeplay; }
     return true;
@@ -459,7 +432,7 @@ void App::update_display_hz() {
     SDL_Log("Display refresh: %.3f Hz", display_hz_);
 }
 
-void App::start_classic(GameId game, bool recompiled) {
+void App::start_classic(GameId game, bool recompiled, bool apply) {
     std::string err;
     if (!classic_.start(renderer_, roms_, game, save_dir_, movie_dir_, recompiled, &err)) {
         message_ = std::string("Could not start: ") + err;
@@ -472,6 +445,18 @@ void App::start_classic(GameId game, bool recompiled) {
     pause_index_ = 0;
     return_screen_ = Screen::ClassicSelect;
     screen_ = Screen::Playing;
+    if (recompiled && apply) apply_settings();
+}
+
+// The Settings menu's enhancements, on the running game. Only the RC entries take them (they
+// stand in for Story Mode until it exists); Classic's emulated games and the Vault stay original.
+void App::apply_settings() {
+    if (!classic_.active() || !classic_.recompiled()) return;
+    if (classic_.enhanced() != settings_.smooth) classic_.set_enhanced(settings_.smooth);
+    classic_.set_run_ahead(settings_.run_ahead);
+    classic_.set_independent_sound(settings_.separate_sound);
+    classic_.set_no_slowdown(settings_.no_slowdown);
+    classic_.set_infinite_lives(settings_.infinite_lives);
 }
 
 void App::stop_classic() {
@@ -556,6 +541,10 @@ void App::on_action(MenuAction a) {
                     screen_ = Screen::Extras;
                     message_.clear();
                 } else if (menu_index_ == 5) {
+                    settings_back_ = Screen::MainMenu;
+                    settings_index_ = 0;
+                    screen_ = Screen::Settings;
+                } else if (menu_index_ == 6) {
                     screen_ = Screen::RomCheck;
                 } else {
                     running_ = false;
@@ -640,6 +629,10 @@ void App::on_action(MenuAction a) {
             break;
         }
 
+        case Screen::Settings:
+            settings_action(a);
+            break;
+
         case Screen::Jukebox:
         case Screen::JukeboxTracks:
             jukebox_action(a);
@@ -672,7 +665,7 @@ void App::on_action(MenuAction a) {
                 }
                 break;
             }
-            // Pause menu: RESUME, SAVE STATE, LOAD STATE, RESET, QUIT TO MENU
+            // Pause menu: RESUME, SAVE STATE, LOAD STATE, RESET, SETTINGS, QUIT TO MENU
             if (a == MenuAction::Up || a == MenuAction::Down) {
                 const int d = (a == MenuAction::Up) ? -1 : 1;
                 pause_index_ = (pause_index_ + d + kPauseItems) % kPauseItems;
@@ -696,6 +689,11 @@ void App::on_action(MenuAction a) {
                 paused_ = false;
                 classic_.set_paused(false);
             } else if (a == MenuAction::Confirm && pause_index_ == 4) {
+                audio_.ui_confirm();
+                settings_back_ = Screen::Playing;
+                settings_index_ = 0;
+                screen_ = Screen::Settings;  // (the game stays paused)
+            } else if (a == MenuAction::Confirm && pause_index_ == 5) {
                 audio_.ui_back();
                 stop_classic();
             }
@@ -739,6 +737,7 @@ void App::render() {
         case Screen::MainMenu: draw_main_menu(); break;
         case Screen::RomCheck: draw_rom_check(); break;
         case Screen::ModeInfo: draw_mode_info(); break;
+        case Screen::Settings: draw_settings(); break;
         case Screen::ClassicSelect: draw_classic_select(); break;
         case Screen::Extras: draw_extras(); break;
         case Screen::Vault: draw_vault(); break;
@@ -1008,16 +1007,86 @@ void App::draw_manual_overlay() {
     font_.draw(renderer_, float(view_w_ - 8 - Font::width("vimm.net")), fy, "vimm.net", kDim);
 }
 
+// ---- Settings ---------------------------------------------------------------
+
+namespace {
+struct SettingRow {
+    const char* label;
+    bool Settings::*field;
+    const char* about;
+};
+constexpr SettingRow kSettingRows[] = {
+    {"SMOOTH PICTURE", &Settings::smooth,
+     "In-between frames at your display's refresh rate, and no sprite flicker."},
+    {"RUN-AHEAD", &Settings::run_ahead,
+     "Shows the game one frame ahead, so the smooth picture adds no delay. Only with Smooth Picture."},
+    {"SEPARATE SOUND", &Settings::separate_sound,
+     "Music and sound effects play side by side: an effect never cuts out the music."},
+    {"NO SLOWDOWN", &Settings::no_slowdown, "Crowded screens keep full speed instead of slowing down."},
+    {"INFINITE LIVES", &Settings::infinite_lives, "No game overs. 1-Ups become coins and the like."},
+};
+constexpr int kSettingCount = int(std::size(kSettingRows));
+}  // namespace
+
+void App::settings_action(MenuAction a) {
+    if (a == MenuAction::Up || a == MenuAction::Down) {
+        settings_index_ = (settings_index_ + (a == MenuAction::Up ? -1 : 1) + kSettingCount) % kSettingCount;
+        audio_.ui_move();
+    } else if (a == MenuAction::Confirm || a == MenuAction::Left || a == MenuAction::Right) {
+        bool& v = settings_.*kSettingRows[settings_index_].field;
+        v = !v;
+        audio_.ui_confirm();
+        settings_.save();
+        if (settings_back_ == Screen::Playing) apply_settings();  // the paused game takes it now
+    } else if (a == MenuAction::Back || a == MenuAction::Pause) {
+        audio_.ui_back();
+        screen_ = settings_back_;
+    }
+}
+
+void App::draw_settings() {
+    const float cx = view_w_ * 0.5f;
+    logo_.draw_centered(cx, 6, "SETTINGS", 24, LogoStyle::Gold);
+    const bool in_game = settings_back_ == Screen::Playing;
+    const char* note = in_game && !classic_.recompiled()
+                           ? "THIS GAME PLAYS AS THE ORIGINAL. THESE ARE FOR THE RC GAMES."
+                           : "STORY MODE ENHANCEMENTS. FOR NOW, THE RC GAMES IN CLASSIC MODE USE THEM.";
+    const size_t max_chars = size_t((view_w_ - 24) / Font::kCell);
+    float y = 40;
+    for (auto& line : Font::wrap(note, max_chars)) {
+        font_.draw_centered(renderer_, cx, y, line, kDim);
+        y += 10;
+    }
+    std::vector<std::string> rows, tags;
+    std::vector<bool> dim;
+    for (const SettingRow& r : kSettingRows) {
+        rows.push_back(r.label);
+        tags.push_back(settings_.*r.field ? "ON" : "OFF");
+        dim.push_back(r.field == &Settings::run_ahead && !settings_.smooth);
+    }
+    draw_list(rows, tags, dim, settings_index_, 72, kSettingCount);
+    y = 150;
+    for (auto& line : Font::wrap(kSettingRows[settings_index_].about, max_chars)) {
+        font_.draw_centered(renderer_, cx, y, line, kGrey);
+        y += 11;
+    }
+    const float fy = view::kHeight - 14;
+    fill_rect(renderer_, 0, fy - 4, float(view_w_), 18, Color{12, 12, 30, 220});
+    font_.draw(renderer_, 8, fy, "CONFIRM: CHANGE", kGrey);
+    const char* back = in_game ? "BACK: GAME" : "BACK: MENU";
+    font_.draw(renderer_, float(view_w_ - 8 - Font::width(back)), fy, back, kGrey);
+}
+
 void App::draw_pause() {
     const float cx = view_w_ * 0.5f, cy = view::kHeight * 0.5f;
-    const float w = 196, h = 124;
+    const float w = 196, h = 138;
     fill_rect(renderer_, 0, 0, float(view_w_), float(view::kHeight), Color{0, 0, 0, 120});
     fill_rect(renderer_, cx - w / 2, cy - h / 2, w, h, Color{12, 12, 34, 235});
     fill_rect(renderer_, cx - w / 2, cy - h / 2, w, 2, kGold);
     logo_.draw_centered(cx, cy - h / 2 + 6, "PAUSED", 20, LogoStyle::Gold);
-    static constexpr const char* kItems[kPauseItems] = {"RESUME", "SAVE STATE", "LOAD STATE", "RESET",
+    static constexpr const char* kItems[kPauseItems] = {"RESUME", "SAVE STATE", "LOAD STATE", "RESET", "SETTINGS",
                                                         "QUIT TO MENU"};
-    static constexpr const char* kKeys[kPauseItems] = {"", "F5", "F8", "", ""};
+    static constexpr const char* kKeys[kPauseItems] = {"", "F5", "F8", "", "", ""};
     const bool states = classic_.supports_states();
     for (int i = 0; i < kPauseItems; ++i) {
         const float y = cy - 24 + i * 14;
@@ -1124,7 +1193,7 @@ void App::draw_main_menu() {
     logo_.draw_centered(cx, 34, "BEGINNINGS", 30, LogoStyle::Gold);
     font_.draw_centered(renderer_, cx, 70, "THE 2D COLLECTION", kGrey);
 
-    const float panel_w = 200, top = 86, step = 13;  // 7 items
+    const float panel_w = 200, top = 84, step = 12;  // 8 items
     fill_rect(renderer_, cx - panel_w / 2, top - 6, panel_w, step * kMainCount + 8, Color{8, 8, 24, 170});
     for (int i = 0; i < kMainCount; ++i) {
         const bool sel = (i == menu_index_);

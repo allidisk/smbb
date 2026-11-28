@@ -169,3 +169,11 @@ endforeach()
 add_test(NAME runahead_audio_split_smw COMMAND smbg-tool runahead-audio-test smw --recompiled --split --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi2_bot_run.smbgmov)
 add_test(NAME savestate_split_smw COMMAND smbg-tool state-test smw --recompiled --split)
 set_tests_properties(runahead_audio_split_smw savestate_split_smw PROPERTIES LABELS sound SKIP_RETURN_CODE 77)
+
+# Rewind (M6): step back 300 snapshots and replay; pictures and sound must come back exactly.
+foreach(game smb1 smb2j smb2u smb3 smw)
+  add_test(NAME rewind_${game} COMMAND smbg-tool rewind-test ${game} --recompiled --split)
+  set_tests_properties(rewind_${game} PROPERTIES LABELS savestate SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME rewind_smb3_every2 COMMAND smbg-tool rewind-test smb3 --recompiled --split --every 2)
+set_tests_properties(rewind_smb3_every2 PROPERTIES LABELS savestate SKIP_RETURN_CODE 77)

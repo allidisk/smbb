@@ -200,10 +200,11 @@ private:
 class Fds final : public Mapper {
 public:
     std::unique_ptr<Mapper> clone() const override { return std::make_unique<Fds>(*this); }
-    explicit Fds(CartInfo info) : bios_(std::move(info.fds_bios)) {
+    size_t state_bytes() const override { return sizeof(*this); }  // (disk and BIOS shared until written)
+    explicit Fds(CartInfo info) : bios_(std::make_shared<const std::vector<uint8_t>>(std::move(info.fds_bios))) {
         const size_t sides = info.fds_disk.size() / kSideSize;
         for (size_t s = 0; s < sides; ++s)
-            disks_.push_back(fds_side_to_raw(info.fds_disk.data() + s * kSideSize, kSideSize));
+            disks_->push_back(fds_side_to_raw(info.fds_disk.data() + s * kSideSize, kSideSize));
         mirroring = Mirroring::Horizontal;
     }
 
@@ -229,7 +230,7 @@ public:
     }
 
     uint8_t cpu_read(uint16_t addr, uint8_t open_bus) override {
-        if (addr >= 0xE000) return bios_[addr - 0xE000];
+        if (addr >= 0xE000) return (*bios_)[addr - 0xE000];
         if (addr >= 0x6000) return ram_[addr - 0x6000];
         if (addr >= 0x4040 && addr <= 0x4097) return sound_reg_enabled_ ? audio_.read(addr, open_bus) : open_bus;
         if (!disk_reg_enabled_) return open_bus;
@@ -250,7 +251,7 @@ public:
                 return read_data_;
             case 0x4032: {
                 uint8_t r = uint8_t(open_bus & 0xF8);
-                const bool inserted = side_ >= 0 && size_t(side_) < disks_.size();
+                const bool inserted = side_ >= 0 && size_t(side_) < disks_->size();
                 if (!inserted) r |= 0x05;      // not inserted, write protected
                 if (!inserted || !scanning_) r |= 0x02;  // not ready
                 return r;
@@ -338,7 +339,7 @@ public:
     std::vector<uint8_t> save_data() const override {
         if (!dirty_) return {};
         std::vector<uint8_t> out;
-        for (const auto& raw : disks_) {
+        for (const auto& raw : *disks_) {
             std::vector<uint8_t> side;
             if (!fds_raw_to_side(raw, side)) return {};
             out.insert(out.end(), side.begin(), side.end());
@@ -347,8 +348,8 @@ public:
     }
     bool load_save_data(const std::vector<uint8_t>& d) override {
         if (d.empty() || d.size() % kSideSize) return false;
-        disks_.clear();
-        for (size_t s = 0; s < d.size() / kSideSize; ++s) disks_.push_back(fds_side_to_raw(d.data() + s * kSideSize, kSideSize));
+        disks_ = std::make_shared<std::vector<std::vector<uint8_t>>>();
+        for (size_t s = 0; s < d.size() / kSideSize; ++s) disks_->push_back(fds_side_to_raw(d.data() + s * kSideSize, kSideSize));
         return true;
     }
     bool save_dirty() const override { return dirty_ && !motor_on_; }
@@ -356,7 +357,7 @@ public:
 
 private:
     void clock_disk() {
-        const bool inserted = side_ >= 0 && size_t(side_) < disks_.size();
+        const bool inserted = side_ >= 0 && size_t(side_) < disks_->size();
         if (!inserted || !motor_on_) {
             end_of_head_ = true;
             scanning_ = false;
@@ -376,7 +377,7 @@ private:
         }
 
         scanning_ = true;
-        std::vector<uint8_t>& disk = disks_[size_t(side_)];
+        const std::vector<uint8_t>& disk = (*disks_)[size_t(side_)];
         bool need_irq = disk_irq_enabled_;
         if (read_mode_) {
             const uint8_t data = disk[position_];
@@ -400,13 +401,17 @@ private:
             }
             if (!disk_ready_) data = 0;
             if (crc_control_) data = 0x4D;  // CRC bytes aren't checked by our reader
-            if (disk[position_] != data) dirty_ = true;
-            disk[position_] = data;
+            if (disk[position_] != data) {
+                dirty_ = true;
+                // Copies (save states, rewind) share the disk until one writes to it.
+                if (disks_.use_count() > 1) disks_ = std::make_shared<std::vector<std::vector<uint8_t>>>(*disks_);
+                (*disks_)[size_t(side_)][position_] = data;
+            }
             gap_ended_ = false;
         }
 
         ++position_;
-        if (position_ >= disk.size()) {
+        if (position_ >= (*disks_)[size_t(side_)].size()) {
             motor_on_ = false;
             end_of_head_ = true;
         } else {
@@ -414,8 +419,8 @@ private:
         }
     }
 
-    std::vector<uint8_t> bios_;
-    std::vector<std::vector<uint8_t>> disks_;  // raw (gapped) sides
+    std::shared_ptr<const std::vector<uint8_t>> bios_;
+    std::shared_ptr<std::vector<std::vector<uint8_t>>> disks_ = std::make_shared<std::vector<std::vector<uint8_t>>>();  // raw (gapped) sides
     int side_ = 0;
     bool dirty_ = false;
 

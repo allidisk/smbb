@@ -78,7 +78,8 @@ public:
         Hold hold;
     };
     
-    std::unique_ptr<Snapshot> save_state() const;
+    // `picture` false leaves the PPU's picture out (Ppu::drop_frame).
+    std::unique_ptr<Snapshot> save_state(bool picture = true) const;
     void load_state(const Snapshot& s);
 
     // Runs until the PPU finishes a frame (enters vblank).

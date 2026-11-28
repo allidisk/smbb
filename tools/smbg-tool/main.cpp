@@ -62,6 +62,9 @@
 #include "classic/movie.hpp"
 #include "classic/jukebox.hpp"
 #include "classic/lives.hpp"
+#include "classic/rewind.hpp"
+
+size_t process_private_bytes();  // memory.cpp
 #include "classic/snes_sound_split.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
@@ -97,7 +100,8 @@ int usage() {
         "  smbg-tool run <smb1|smb2j|smb2u|smb3|smw> [--frames N] [--press spec] [--png f]\n"
         "           [--png-every N prefix] [--wav f] [--ram f] [--coverage f] [--roms dir]\n"
         "  smbg-tool verify <smb1|smb2u|smb3> [--frames N] [--press spec | --movie f.smbgmov] [--quiet]\n"
-        "  smbg-tool state-test <smb1|smb2j|smb2u|smb3|smw> [--movie-out f.smbgmov]");
+        "  smbg-tool state-test <smb1|smb2j|smb2u|smb3|smw> [--movie-out f.smbgmov]\n"
+        "  smbg-tool rewind-test <smb1|smb2j|smb2u|smb3|smw> [--recompiled] [--split] [--every N]");
     return 2;
 }
 
@@ -837,6 +841,115 @@ int cmd_state_test(int argc, char** argv) {
     }
     std::printf("state-test %s: save -> load -> replay reproduced 300 frames exactly\n", game.c_str());
     if (!movie_out.empty() && movie.save(movie_out)) std::printf("  wrote %zu-frame movie to %s\n", movie.frames.size(), movie_out.c_str());
+    return 0;
+}
+
+// rewind-test: rewind's snapshots (classic/rewind.hpp). Plays the bot for 1800 frames taking
+// a snapshot before each one, steps back 300 snapshots, and replays the same input: every
+// picture (and with --split, the sound) must come back exactly. Also reports what a snapshot
+// costs in memory and time.
+int cmd_rewind_test(int argc, char** argv) {
+    if (argc < 3) return usage();
+    const std::string game = argv[2];
+    bool recompiled = false, split = false;
+    int every = 1;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--recompiled") recompiled = true;
+        else if (a == "--split") split = true;
+        else if (a == "--every" && i + 1 < argc) every = std::atoi(argv[++i]);
+        else return usage();
+    }
+    smbg::GameId id;
+    if (game == "smb1") id = smbg::GameId::SMB1;
+    else if (game == "smb2j") id = smbg::GameId::LostLevels;
+    else if (game == "smb2u") id = smbg::GameId::SMB2USA;
+    else if (game == "smb3") id = smbg::GameId::SMB3;
+    else if (game == "smw") id = smbg::GameId::SMW;
+    else return usage();
+
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    std::string err;
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    auto core = smbg::make_classic_core(roms, id, save_dir, recompiled, &err);
+    if (!core) {
+        std::printf("%s\n", err.c_str());
+        return recompiled ? 77 : 2;
+    }
+    core->power();
+    if (split && !core->set_independent_sound(true)) {
+        std::printf("rewind-test %s: no independent sound\n", game.c_str());
+        return 2;
+    }
+    auto input = [&](int f) -> uint16_t {
+        const bool snes = id == smbg::GameId::SMW;
+        const uint16_t start = snes ? (1 << 3) : 0x08, right = snes ? (1 << 7) : 0x80;
+        const uint16_t run = snes ? (1 << 1) : 0x02, jump = snes ? (1 << 0) : 0x01;
+        uint16_t b = 0;
+        if (f % 120 < 4 && f < 1500) b |= start;
+        if (f > 300) b |= right | run;
+        if (f > 300 && f % 45 < 12) b |= jump;
+        return b;
+    };
+    auto frame_hash = [&]() {
+        uint64_t h = hash_video(core->video());
+        if (split)
+            for (float x : core->audio()) {
+                uint32_t u;
+                std::memcpy(&u, &x, 4);
+                h = (h ^ u) * 1099511628211ull;
+            }
+        core->audio().clear();
+        return h;
+    };
+
+    smbg::Rewinder rw;
+    rw.configure(every, size_t(4) << 30);  // no limit here: measuring
+    std::vector<uint64_t> hashes;
+    const size_t mem0 = process_private_bytes();
+    double snap_ms = 0;
+    int f = 0;
+    while (f < 1800) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!rw.before_frame(*core, size_t(f))) {
+            std::printf("rewind-test %s: no snapshots\n", game.c_str());
+            return 1;
+        }
+        snap_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        core->set_buttons(input(f));
+        core->run_frame();
+        hashes.push_back(frame_hash());
+        ++f;
+    }
+    const size_t mem1 = process_private_bytes();
+    const size_t n = rw.count();
+    std::printf("  %zu snapshots: %.1f KiB each (counted), %.1f KiB each (process memory), %.3f ms to take one\n", n,
+                double(rw.bytes()) / n / 1024, double(mem1 - mem0) / n / 1024, snap_ms / n);
+
+    // Step back 300 snapshots, then replay from there.
+    size_t at = 0;
+    double back_ms = 0;
+    const size_t steps = 300 / size_t(every);
+    for (size_t k = 0; k < steps; ++k) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!rw.step_back(*core, &at)) {
+            std::printf("rewind-test %s: ran out of snapshots\n", game.c_str());
+            return 1;
+        }
+        back_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+    std::printf("  stepped back to frame %zu, %.3f ms a step\n", at, back_ms / double(steps));
+    for (f = int(at); f < 1800; ++f) {
+        core->set_buttons(input(f));
+        core->run_frame();
+        if (frame_hash() != hashes[size_t(f)]) {
+            std::printf("rewind-test %s: MISMATCH at frame %d after rewinding to %zu\n", game.c_str(), f, at);
+            return 1;
+        }
+    }
+    std::printf("rewind-test %s: rewound %zu frames and replayed them exactly\n", game.c_str(), 1800 - at);
     return 0;
 }
 
@@ -2864,6 +2977,7 @@ int main(int argc, char** argv) {
     if (argc < 2) return usage();
     const std::string cmd = argv[1];
     if (cmd == "state-test") return cmd_state_test(argc, argv);
+    if (cmd == "rewind-test") return cmd_rewind_test(argc, argv);
     if (cmd == "verify") return cmd_verify(argc, argv);
     if (cmd == "check-roms") return cmd_check_roms(argc, argv);
     if (cmd == "test-rom") return cmd_test_rom(argc, argv);

@@ -677,6 +677,8 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - ✅ Infinite-lives toggle with the 1-Up → coin swaps (F4 to test; the approved table: docs/milestones/M6-lives.md).
 - ✅ **No slowdown** for all 5 games (§5.1, decision row 26; F6 to test): on by default in Story, Freeplay and Remix, with a settings switch. Classic keeps the original slowdown.
 - ✅ **Done: SMB3 sprite layering in the enhanced renderer.** Things coming out of or going into a block or pipe (a mushroom out of a ? block, Mario in a pipe) show on top of it. SMB3 hides them with the PPU's sprite-priority quirk: a lower-numbered sprite that is "behind the background" also hides higher-numbered sprites at the same pixel, even front ones, so the background shows through. The enhanced renderer draws sprites by layer instead, so it must apply that rule (found in testing, M6).
+- ✅ **Rewind** (hold R or the left trigger): a snapshot every 2 frames within 384 MiB, so about 30 s (SMW) to 2.5 min (SMB1). NES states now share the ROM between copies, which made them about 10x smaller.
+- ✅ **Settings menu** (main menu and pause menu, saved to `saves/settings.cfg`): smooth picture, run-ahead, separate sound, no slowdown, infinite lives, all on by default. Until Story exists they apply to the RC entries; the F4/F6/F7/F9/F10 test keys are gone.
 - 🛑 **Test:** 120/144/240 Hz smoothness. Look hardest for interpolation artifacts (teleports, scrolling seams). Listen for music dropouts during heavy sound-effect moments: jumping, stomping, coins, pipes.
 
 ### M7 — Story Mode enhancements, part 2 (widescreen)

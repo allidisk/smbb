@@ -93,6 +93,14 @@ public:
     // A second, temporary slot (run-ahead): never touches the quick-save slot.
     virtual bool save_temp_state() { return false; }
     virtual bool load_temp_state() { return false; }
+    // Rewind (M6): any number of snapshots of the whole machine, kept by the caller (this
+    // session only, like the quick slot). Null: this core can't.
+    struct Snapshot {
+        virtual ~Snapshot() = default;
+        virtual size_t bytes() const = 0;  // memory it holds, roughly
+    };
+    virtual std::unique_ptr<Snapshot> snapshot() { return nullptr; }
+    virtual bool restore(const Snapshot& s) { (void)s; return false; }
 
     // For tooling (RAM dumps).
     virtual const uint8_t* system_ram(size_t* size) = 0;

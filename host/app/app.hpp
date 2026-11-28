@@ -13,6 +13,7 @@
 #include "classic/vault.hpp"
 #include "app/input.hpp"
 #include "app/logo.hpp"
+#include "app/settings.hpp"
 #include "app/text.hpp"
 #include "rom/importer.hpp"
 
@@ -22,7 +23,7 @@ struct AppOptions {
     std::vector<std::filesystem::path> rom_dirs;  // empty = default search
     std::string screenshot_path;                  // save the window to .png/.bmp and exit
     int screenshot_delay_ms = 0;                  // wait this long before the screenshot
-    // splash (default) | main | romcheck | story | classic | remix | freeplay
+    // splash (default) | main | romcheck | story | classic | remix | freeplay | settings
     // splash1 / splash2 = show that splash card frozen fully visible (for screenshots)
     // play:smb1 | play:smb2j | play:smb2u | play:smb3 | play:smw | play:smb1-recomp
     std::string start_screen = "splash";
@@ -31,7 +32,7 @@ struct AppOptions {
     std::string movie_path;  // testing: play this recording's input instead of the controller
 };
 
-enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing, Extras, Vault, Manuals, ManualView, Jukebox, JukeboxTracks };
+enum class Screen { Splash, MainMenu, RomCheck, ModeInfo, ClassicSelect, Playing, Extras, Vault, Manuals, ManualView, Jukebox, JukeboxTracks, Settings };
 enum class Mode { Story, Classic, Remix, Freeplay };
 
 class App {
@@ -46,7 +47,9 @@ private:
     void toggle_fullscreen();
     void update_view_size();
 
-    void start_classic(GameId game, bool recompiled = false);
+    // `apply_settings`: the RC entries take the Settings menu's enhancements (not for test runs).
+    void start_classic(GameId game, bool recompiled = false, bool apply_settings = true);
+    void apply_settings();
     void stop_classic();
     void update_display_hz();
 
@@ -80,6 +83,8 @@ private:
     void draw_list(const std::vector<std::string>& rows, const std::vector<std::string>& tags,
                    const std::vector<bool>& dim, int selected, float top, int visible_rows);
     void draw_pause();
+    void draw_settings();
+    void settings_action(MenuAction a);
     void draw_toast();
     bool do_save_state();
     bool do_load_state();
@@ -113,10 +118,14 @@ private:
     bool paused_ = false;
     bool focus_pause_ = true;  // pause when the window loses focus (off for test runs: recordings, screenshots)
     int pause_index_ = 0;
-    static constexpr int kPauseItems = 5;
+    static constexpr int kPauseItems = 6;
+    Settings settings_;
+    int settings_index_ = 0;
+    Screen settings_back_ = Screen::MainMenu;  // where Back from Settings goes
     std::string toast_;  // short message over the game ("STATE SAVED")
     uint64_t toast_until_ms_ = 0;
     bool pause_combo_prev_ = false;
+    bool rewind_prev_ = false;  // rewind held last frame
     std::string message_;  // last error to show on the Classic select screen
 
     // Jukebox

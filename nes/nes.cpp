@@ -38,10 +38,11 @@ void Nes::reset() {
     cpu_.reset();
 }
 
-std::unique_ptr<Nes::Snapshot> Nes::save_state() const {
+std::unique_ptr<Nes::Snapshot> Nes::save_state(bool picture) const {
     auto s = std::make_unique<Snapshot>();
     s->cpu = cpu_;
     s->ppu = ppu_;
+    if (!picture) s->ppu.drop_frame();
     s->apu = apu_;
     s->apu.samples().clear();
     s->mapper = mapper_->clone();
@@ -64,7 +65,7 @@ std::unique_ptr<Nes::Snapshot> Nes::save_state() const {
 
 void Nes::load_state(const Snapshot& s) {
     cpu_ = s.cpu;
-    ppu_ = s.ppu;
+    ppu_.load_from(s.ppu);
     apu_ = s.apu;
     mapper_ = s.mapper->clone();
     // Re-point the copies at this machine's live parts.

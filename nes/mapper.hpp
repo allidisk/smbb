@@ -32,6 +32,8 @@ public:
 
     // Full copy of the cartridge state (save states).
     virtual std::unique_ptr<Mapper> clone() const = 0;
+    // Memory a clone holds (rewind keeps many): ROM shared between copies doesn't count.
+    virtual size_t state_bytes() const { return 0; }
 
     virtual void power() {}
     virtual void reset() {}

@@ -266,6 +266,7 @@ add_executable(SuperMarioBeginnings WIN32
   host/app/app.cpp
   host/app/audio.cpp
   host/app/input.cpp
+  host/app/settings.cpp
   host/app/text.cpp
   host/app/view.cpp
   host/app/logo.cpp
@@ -290,7 +291,7 @@ target_include_directories(smbg-gputest PRIVATE host)
 target_link_libraries(smbg-gputest PRIVATE smbg_classic SDL3::SDL3-static)
 smbg_target_defaults(smbg-gputest)
 
-add_executable(smbg-tool tools/smbg-tool/main.cpp)
+add_executable(smbg-tool tools/smbg-tool/main.cpp tools/smbg-tool/memory.cpp)
 target_link_libraries(smbg-tool PRIVATE smbg_classic miniz)
 smbg_target_defaults(smbg-tool)
 

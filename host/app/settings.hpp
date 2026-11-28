@@ -1,0 +1,23 @@
+#pragma once
+#include <filesystem>
+
+namespace smbg {
+
+// The player's settings (M6): saves/settings.cfg, one "name on|off" per line.
+// The enhancements are for Story, Freeplay and Remix; until those exist they apply to the
+// recompiled (RC) entries, which stand in for them. Classic's emulated games stay original.
+struct Settings {
+    bool smooth = true;          // enhanced renderer: in-between frames at the display's rate, no flicker
+    bool run_ahead = true;       // one frame of run-ahead with it (cancels its frame of latency)
+    bool separate_sound = true;  // music and sound effects never cut each other out
+    bool no_slowdown = true;     // crowded screens keep full speed
+    bool infinite_lives = true;  // no game overs; 1-Ups become coins and the like
+
+    void load(const std::filesystem::path& file);
+    bool save() const;
+
+private:
+    std::filesystem::path file_;
+};
+
+}  // namespace smbg

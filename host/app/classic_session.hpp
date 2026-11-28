@@ -8,6 +8,7 @@
 #include "classic/core.hpp"
 #include "classic/jukebox.hpp"
 #include "classic/movie.hpp"
+#include "classic/rewind.hpp"
 #include "app/enhanced_nes.hpp"
 #include "app/enhanced_snes.hpp"
 #include "nes/ppu.hpp"
@@ -51,6 +52,13 @@ public:
     bool save_state();
     bool load_state();
 
+    // Rewind (M6; hold R or the left trigger): while on, each game frame steps back instead
+    // (a snapshot is taken every 2 frames, so it goes back at twice the speed), silently. The
+    // input recording is cut to match, like loading a state. False if this game can't.
+    bool set_rewinding(bool on);
+    bool rewinding() const { return rewinding_; }
+    bool supports_rewind() const { return rewind_ok_; }
+
     // Jukebox: songs heard (1 s or more) since the last call, as indexes into
     // jukebox_target()'s list.
     std::vector<int> take_heard() { return std::move(heard_); }
@@ -87,6 +95,9 @@ public:
 
 private:
     void run_one_frame(uint16_t buttons);
+    bool rewind_frame();
+    Rewinder rewind_;
+    bool rewinding_ = false, rewind_ok_ = false;
     void upload_frame();
 
     std::unique_ptr<ClassicCore> core_;
@@ -129,7 +140,7 @@ private:
     Movie movie_;
     std::filesystem::path movie_dir_;
     bool reset_pending_ = false;
-    size_t state_movie_frames_ = 0;  // movie length when the state was saved
+    std::vector<MovieFrame> state_movie_;  // the recording when the state was saved
     bool state_reset_pending_ = false;
 };
 

@@ -45,6 +45,12 @@ bool ClassicSession::start_core(SDL_Renderer* renderer, std::unique_ptr<ClassicC
     movie_.game_key = key;
     movie_.save_ram = core_->save_ram();  // the recording starts from this save
     movie_dir_ = movie_dir;
+    // Rewind: a snapshot every 2 frames, up to 384 MiB of them (the oldest go first).
+    rewind_.clear();
+    rewind_.configure(2, size_t(384) << 20);
+    rewind_ok_ = core_->supports_states();
+    rewinding_ = false;
+    state_movie_.clear();
     reset_pending_ = false;
     return true;
 }
@@ -68,6 +74,8 @@ void ClassicSession::stop() {
         save_movie();
     }
     movie_.frames.clear();
+    rewind_.clear();
+    rewinding_ = false;
     listener_.attach(nullptr);
     heard_.clear();
     if (core_ && enhanced_) {
@@ -104,7 +112,7 @@ void ClassicSession::reset() {
 
 bool ClassicSession::save_state() {
     if (!core_ || !core_->save_state()) return false;
-    state_movie_frames_ = movie_.frames.size();
+    state_movie_ = movie_.frames;  // (rewind can cut the recording shorter than this later)
     state_reset_pending_ = reset_pending_;
     return true;
 }
@@ -112,13 +120,38 @@ bool ClassicSession::save_state() {
 bool ClassicSession::load_state() {
     if (!core_ || !core_->load_state()) return false;
     // Rewind the recording too: everything after the save never happened.
-    if (movie_.frames.size() > state_movie_frames_) movie_.frames.resize(state_movie_frames_);
+    movie_.frames = state_movie_;
+    rewind_.clear();  // its snapshots belong to the run that was left
     reset_pending_ = state_reset_pending_;
     if (stream_) SDL_ClearAudioStream(stream_);
     return true;
 }
 
+bool ClassicSession::set_rewinding(bool on) {
+    if (on && (!rewind_ok_ || playback_pos_ < playback_.size())) return false;
+    if (on && !rewinding_ && stream_) SDL_ClearAudioStream(stream_);  // rewinding is silent
+    rewinding_ = on;
+    return true;
+}
+
+// One step of rewind: back to the newest snapshot, then that frame is run again (with its
+// recorded input, silently) to show it. The recording keeps that frame and loses the rest.
+bool ClassicSession::rewind_frame() {
+    size_t at = 0;
+    if (!rewind_.step_back(*core_, &at)) return false;
+    const uint16_t b = at < movie_.frames.size() ? movie_.frames[at].buttons : 0;
+    if (movie_.frames.size() > at + 1) movie_.frames.resize(at + 1);
+    reset_pending_ = false;
+    core_->set_buttons(b);
+    if (snes_enhanced_) core_->set_snes_capture(&snes_capture_, false);
+    core_->run_frame();
+    core_->audio().clear();
+    if (enhanced_) push_view();
+    return true;
+}
+
 void ClassicSession::run_one_frame(uint16_t buttons) {
+    if (playback_pos_ >= playback_.size() && rewind_ok_) rewind_ok_ = rewind_.before_frame(*core_, movie_.frames.size());
     if (playback_pos_ < playback_.size()) {
         const MovieFrame& m = playback_[playback_pos_++];
         if (m.flags & MovieFrame::kReset) core_->reset();
@@ -227,6 +260,10 @@ void ClassicSession::upload_frame() {
 
 void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
     if (!core_ || paused_) return;
+    auto step = [this](uint16_t b) {
+        if (!rewinding_) run_one_frame(b);
+        else rewind_frame();  // (nothing further back: holds still)
+    };
     const double hz = core_->frame_hz();
     const int k = int(std::lround(display_hz / hz));
     const bool locked = k >= 1 && std::fabs(display_hz / k - hz) < 0.75;
@@ -250,7 +287,7 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
         int ran = 0;
         while (vsync_count_ >= k && ran < 3) {
             vsync_count_ -= k;
-            run_one_frame(buttons);
+            step(buttons);
             ++ran;
         }
         if (vsync_count_ >= k) vsync_count_ = 0;
@@ -261,7 +298,7 @@ void ClassicSession::update(double dt, double display_hz, uint16_t buttons) {
         if (acc_ > 0.25) acc_ = 1.0 / hz;  // back from a stall: don't fast-forward
         int ran = 0;
         while (acc_ >= 1.0 / hz && ran < 3) {
-            run_one_frame(buttons);
+            step(buttons);
             acc_ -= 1.0 / hz;
             ++ran;
         }

@@ -25,6 +25,8 @@ public:
     uint16_t poll_snes_buttons() const;
     // True while Back+Start are both held on any pad (the pause combo).
     bool pause_combo_held() const;
+    // True while rewind is held (M6): R on the keyboard, or the left trigger on any pad.
+    bool rewind_held() const;
     int gamepad_count() const { return int(pads_.size()); }
 
 private:

@@ -53,6 +53,19 @@ public:
 
     // Output: 6-bit palette index | emphasis bits << 6, one per pixel.
     const uint16_t* frame() const { return frame_.data(); }
+    // States without the picture (rewind, the sound voices): most of a state's size, and the
+    // next frame draws it again. Loading one keeps the picture that is there.
+    void drop_frame() { std::vector<uint16_t>().swap(frame_); }
+    void load_from(const Ppu& s) {
+        if (!s.frame_.empty()) {
+            *this = s;
+            return;
+        }
+        std::vector<uint16_t> keep = std::move(frame_);
+        *this = s;
+        frame_ = std::move(keep);
+        if (frame_.size() != size_t(kWidth) * kHeight) frame_.assign(size_t(kWidth) * kHeight, 0x0F);
+    }
     bool take_frame_ready() {
         const bool r = frame_ready_;
         frame_ready_ = false;
@@ -127,7 +140,7 @@ private:
     bool rendering_prev_ = false;
     uint64_t frame_count_ = 0, total_dots_ = 0;
 
-    std::array<uint16_t, kWidth * kHeight> frame_{};
+    std::vector<uint16_t> frame_ = std::vector<uint16_t>(size_t(kWidth) * kHeight, 0x0F);
     // Frame capture (see FrameCapture)
     void capture_line_setup(int next_line);
     FrameCapture capturing_;

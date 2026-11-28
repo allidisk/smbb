@@ -192,6 +192,8 @@ public:
         return true;
     }
     bool infinite_lives() const override { return lives_; }
+    std::vector<uint8_t> save_ram() override { return nes_.mapper()->save_data(); }
+    bool load_save_ram(const std::vector<uint8_t>& d) override { return nes_.mapper()->load_save_data(d); }
 
     const uint8_t* system_ram(size_t* size) override {
         *size = 0x800;

@@ -21,7 +21,8 @@ constexpr int kListW = 64; // sprites per line the shader looks at
 // One line's registers for the shader (all 4-byte fields, same layout as GpuLine in kShader).
 struct GpuLine {
     uint32_t flags;     // 0 raw, 1 blank, 2 direct color, 3 add sub screen, 4 subtract, 5 halve,
-                        // 6 OBJ main, 7 OBJ sub, 8-13 math (BG1-4, OBJ, back), 15/16 m7 h/v flip
+                        // 6 OBJ main, 7 OBJ sub, 8-13 math (BG1-4, OBJ, back), 15/16 m7 h/v flip,
+                        // 17 m7 blended (use m7f)
     uint32_t mode;      // bg mode | brightness << 8 | mosaic size << 16 | mosaic voffset << 24
     uint32_t win_pos;   // w1 left | w1 right << 8 | w2 left << 16 | w2 right << 24
     uint32_t win_bits;  // layer i at bit 6i: one en, one inv, two en, two inv, main, sub
@@ -35,8 +36,9 @@ struct GpuLine {
     int32_t m7[8];        // a b c d x y hofs vofs
     uint32_t m7_repeat;
     uint32_t pad[3];
+    float m7f[8];         // blended mode 7 between frames (flag 17): a b c d, x y hofs vofs sign-extended
 };
-static_assert(sizeof(GpuLine) == 144, "GpuLine layout");
+static_assert(sizeof(GpuLine) == 176, "GpuLine layout");
 
 struct GpuSprite {
     float x, y;     // blended top-left, screen pixels (may be negative)
@@ -47,7 +49,7 @@ struct GpuSprite {
 const char* kShader = R"HLSL(
 struct GpuLine {
     uint flags; uint mode; uint win_pos; uint win_bits; uint win_masks; uint fixed_color; uint obj_cfg; uint obj_prio;
-    uint bg_addr[4]; uint bg_cfg[4]; float bg_x[4]; float bg_y[4]; int m7[8]; uint m7_repeat; uint pad0; uint pad1; uint pad2;
+    uint bg_addr[4]; uint bg_cfg[4]; float bg_x[4]; float bg_y[4]; int m7[8]; uint m7_repeat; uint pad0; uint pad1; uint pad2; float m7f[8];
 };
 struct GpuSprite { float x; float y; uint attr; uint size; };
 
@@ -125,10 +127,24 @@ LP mode7_pixel(GpuLine L, uint bg, int col, uint v) {
     if ((L.bg_cfg[0] >> 10) & 1) y -= mvoff;
     if ((L.flags >> 15) & 1) x = 255 - x;
     if ((L.flags >> 16) & 1) y = 255 - y;
-    int originX = (int)((uint)(a * clip10(hoff - hcenter) & ~63) + (uint)(b * clip10(voff - vcenter) & ~63) + (((uint)b * y) & ~63u) + (uint)(hcenter << 8));
-    int originY = (int)((uint)(c * clip10(hoff - hcenter) & ~63) + (uint)(d * clip10(voff - vcenter) & ~63) + (((uint)d * y) & ~63u) + (uint)(vcenter << 8));
-    int pixelX = (int)(((uint)originX + (uint)a * x) >> 8);
-    int pixelY = (int)(((uint)originY + (uint)c * x) >> 8);
+    int pixelX, pixelY;
+    if ((L.flags >> 17) & 1) {
+        // Between two game frames: the blended parameters (m7f: a b c d, then the center and
+        // scroll already sign-extended), in float, so rotation and zoom move smoothly.
+        float fa = L.m7f[0], fb = L.m7f[1], fc = L.m7f[2], fd = L.m7f[3];
+        float hc = L.m7f[4], vc = L.m7f[5], ho = L.m7f[6], vo = L.m7f[7];
+        float sy = (float)(int)y;
+        float ox = fa * (ho - hc) + fb * (vo - vc) + fb * sy + hc * 256.0;
+        float oy = fc * (ho - hc) + fd * (vo - vc) + fd * sy + vc * 256.0;
+        pixelX = (int)floor((ox + fa * (float)x) / 256.0);
+        pixelY = (int)floor((oy + fc * (float)x) / 256.0);
+    } else {
+        // The hardware's own arithmetic (exact).
+        int originX = (int)((uint)(a * clip10(hoff - hcenter) & ~63) + (uint)(b * clip10(voff - vcenter) & ~63) + (((uint)b * y) & ~63u) + (uint)(hcenter << 8));
+        int originY = (int)((uint)(c * clip10(hoff - hcenter) & ~63) + (uint)(d * clip10(voff - vcenter) & ~63) + (((uint)d * y) & ~63u) + (uint)(vcenter << 8));
+        pixelX = (int)(((uint)originX + (uint)a * x) >> 8);
+        pixelY = (int)(((uint)originY + (uint)c * x) >> 8);
+    }
     uint pal_addr = (((uint)pixelY & 7) << 3) | ((uint)pixelX & 7);
     uint tileX = ((uint)(pixelX >> 3)) & 127, tileY = ((uint)(pixelY >> 3)) & 127;
     bool oob = ((pixelX | pixelY) & ~1023) != 0;
@@ -614,6 +630,26 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
         const int16_t m7[8] = {L.m7a, L.m7b, L.m7c, L.m7d, L.m7x, L.m7y, L.m7hofs, L.m7vofs};
         for (int i = 0; i < 8; ++i) o.m7[i] = m7[i];
         o.m7_repeat = L.m7_repeat;
+        // Mode 7 (SMW's rotating and zooming bosses): blend the matrix, center and scroll from the
+        // previous frame's same line, unless it wasn't mode 7 there or something jumped (a new
+        // scene): then the exact hardware arithmetic, as on the game's own frames.
+        if (blend && alpha < 1.0 && L.bg_mode == 7 && PL.bg_mode == 7 && !L.raw && !PL.raw) {
+            auto sext13 = [](int v) { return (v & 0x1FFF) - ((v & 0x1000) << 1); };
+            const double cur[8] = {double(L.m7a), double(L.m7b), double(L.m7c), double(L.m7d),
+                                   double(sext13(L.m7x)), double(sext13(L.m7y)), double(sext13(L.m7hofs)), double(sext13(L.m7vofs))};
+            const double old[8] = {double(PL.m7a), double(PL.m7b), double(PL.m7c), double(PL.m7d),
+                                   double(sext13(PL.m7x)), double(sext13(PL.m7y)), double(sext13(PL.m7hofs)), double(sext13(PL.m7vofs))};
+            bool jump = false, moved = false;
+            for (int i = 0; i < 8; ++i) {
+                const double d = std::abs(cur[i] - old[i]);
+                jump |= d > (i < 4 ? 128.0 : 64.0);  // half a scale step / 64 pixels in one frame
+                moved |= d != 0.0;
+            }
+            if (moved && !jump) {
+                for (int i = 0; i < 8; ++i) o.m7f[i] = float(old[i] + (cur[i] - old[i]) * alpha);
+                o.flags |= 1u << 17;
+            }
+        }
     }
     g.ctx->UpdateSubresource(g.lines, 0, nullptr, lines, 0, 0);
 

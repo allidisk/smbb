@@ -1245,6 +1245,7 @@ int cmd_jukebox_scan(int argc, char** argv) {
             std::printf("%s\n", err.c_str());
             return 1;
         }
+        if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
         core->power();
         smbg::jukebox::Listener ls;
         ls.attach(cat);
@@ -1583,6 +1584,55 @@ int cmd_compose_test(int argc, char** argv) {
 // app's enhanced renderer does (each frame, then one frame ahead and back) and checks that
 // every run-ahead frame matches the real frame that follows when the input is unchanged, and
 // that the sprite pairing over the shown frames has no big jumps.
+// ---- movie-test: the recording format (M6: recordings keep the save they started from) --
+// Writes a recording with a save and reads it back; an older recording (argv[2]) still loads,
+// with no save.
+int cmd_movie_test(int argc, char** argv) {
+    smbg::Movie m;
+    m.game_key = "smw";
+    m.frames = {{0x0001, 0}, {0x8000, smbg::MovieFrame::kReset}, {0x1234, 0}};
+    for (int i = 0; i < 2048; ++i) m.save_ram.push_back(uint8_t(i * 7));
+    const fs::path p = fs::temp_directory_path() / ("smbg-movie-test-" + std::to_string(_getpid()) + ".smbgmov");
+    if (!m.save(p)) {
+        std::printf("movie-test: cannot write %s\n", p.string().c_str());
+        return 1;
+    }
+    smbg::Movie back;
+    std::string err;
+    const bool ok = back.load(p, &err) && back.game_key == m.game_key && back.save_ram == m.save_ram &&
+                    back.frames.size() == m.frames.size() && back.frames[1].buttons == 0x8000 &&
+                    back.frames[1].flags == smbg::MovieFrame::kReset;
+    std::error_code ec;
+    fs::remove(p, ec);
+    bool old_ok = true;
+    if (argc > 2) {
+        smbg::Movie old;
+        old_ok = old.load(argv[2], &err) && !old.frames.empty() && old.save_ram.empty();
+    }
+    std::printf("movie-test: round trip %s; older recording %s\n", ok ? "ok" : "FAILED", old_ok ? "ok" : "FAILED");
+    // Every battery-saving game hands the app its save at power-on (what a recording starts from).
+    bool saves_ok = true;
+    const smbg::RomSet roms =
+        smbg::import_roms(smbg::default_search_dirs(fs::absolute(argv[0]).parent_path(), fs::current_path()));
+    const fs::path save_dir = fs::temp_directory_path() / "SuperMarioBeginnings" / ("tool-saves-" + std::to_string(_getpid()));
+    const TempDir temp_dir_cleanup{save_dir};
+    for (const auto& [id, name] : {std::pair{smbg::GameId::SMB3, "smb3"}, std::pair{smbg::GameId::SMW, "smw"}}) {
+        for (bool rc : {false, true}) {
+            auto core = smbg::make_classic_core(roms, id, save_dir / (std::string(name) + (rc ? "-rc" : "")), rc, &err);
+            if (!core) continue;
+            core->power();
+            const size_t n = core->save_ram().size();
+            core->run_frame();
+            const size_t n1 = core->save_ram().size();
+            for (int k = 0; k < 59; ++k) core->run_frame();
+            std::printf("  %s%s: save at power-on %zu bytes (after a frame %zu, a second %zu)\n", name, rc ? " (RC)" : "", n, n1,
+                        core->save_ram().size());
+            saves_ok &= id == smbg::GameId::SMB3 || n > 0;  // (SMB3 has no battery)
+        }
+    }
+    return ok && old_ok && saves_ok ? 0 : 1;
+}
+
 // ---- lives-test: infinite lives (M6) --------------------------------------------------
 // Plays a recording on the recompiled game as the original and with infinite lives: with them
 // the lives counter must never go down (no game over), and every hook that changed something
@@ -1594,7 +1644,7 @@ int cmd_lives_test(int argc, char** argv) {
     struct Poke { unsigned addr, value; int frame; };
     std::vector<Poke> pokes;  // --poke <hex addr>=<hex value>@<frame>: set a RAM byte (both passes)
     std::vector<uint16_t> expect;
-    bool noslow = false;
+    bool noslow = false, runahead = false;
     std::vector<std::pair<int, std::string>> png_at;
     std::string srm_path;
     for (int i = 3; i < argc; ++i) {
@@ -1616,6 +1666,8 @@ int cmd_lives_test(int argc, char** argv) {
             srm_path = argv[++i];
         } else if (a == "--noslow") {  // replay with no slowdown on (recordings made with F6)
             noslow = true;
+        } else if (a == "--runahead") {  // as the app plays SMW with F9 on: capture + run-ahead each frame
+            runahead = true;
         } else if (a == "--expect" && i + 1 < argc) {  // a hook (address, low 16 bits) that must change something
             expect.push_back(uint16_t(std::strtoul(argv[++i], nullptr, 16)));
         }
@@ -1640,6 +1692,10 @@ int cmd_lives_test(int argc, char** argv) {
     const TempDir temp_dir_cleanup{save_dir};
     std::vector<int> lives[2];
     for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 0 && std::getenv("SMBG_PASS1_ONLY")) {  // (debugging) skip the original's pass
+            lives[0].push_back(0);
+            continue;
+        }
         const fs::path pass_dir = save_dir / ("pass" + std::to_string(pass));
         if (!srm_path.empty()) {  // (the save's name in the folder: the game's key, as the app uses)
             std::error_code ec;
@@ -1648,6 +1704,7 @@ int cmd_lives_test(int argc, char** argv) {
         }
         auto core = smbg::make_classic_core(roms, id, pass_dir, true, &err);
         if (!core) return 77;
+        if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
         core->power();
         if (pass == 1 && !core->set_infinite_lives(true)) {
             std::printf("lives-test %s: no infinite lives for this game yet\n", game.c_str());
@@ -1658,9 +1715,22 @@ int cmd_lives_test(int argc, char** argv) {
         for (size_t f = 0; f < mv.frames.size(); ++f) {
             const auto& in = mv.frames[f];
             if (in.flags & smbg::MovieFrame::kReset) core->reset();
+            if (in.flags & smbg::MovieFrame::kSettings) {  // F6 as it was in the session (lives: on in pass 1)
+                const bool ns = (in.flags & smbg::MovieFrame::kNoSlowdown) != 0;
+                if (core->no_slowdown() != ns) core->set_no_slowdown(ns);
+            }
             core->set_buttons(in.buttons);
+            static smbg::snes::FrameCapture ra_cap;
+            if (runahead) core->set_snes_capture(nullptr, false);
             core->run_frame();
             core->audio().clear();
+            if (runahead && core->save_temp_state()) {
+                core->set_buttons(in.buttons);
+                core->set_snes_capture(&ra_cap, false);
+                core->run_frame();
+                core->audio().clear();
+                core->load_temp_state();
+            }
             size_t sz = 0;
             uint8_t* r = const_cast<uint8_t*>(core->system_ram(&sz));
             for (const Poke& pk : pokes)
@@ -1669,6 +1739,30 @@ int cmd_lives_test(int argc, char** argv) {
                     r[pk.addr] = (pk.value & 0x80000000u) ? (src < sz ? r[src] : 0) : uint8_t(pk.value);
                 }
             lives[pass].push_back(lives_addr < sz ? r[lives_addr] : -1);
+            if (const char* rw = std::getenv("SMBG_RAM_WATCH"); rw && pass == 1 && f % 25 == 0) {
+                // (debugging) SMBG_RAM_WATCH=<hex addr>,<hex addr>,...: those RAM bytes every 25 frames
+                std::fprintf(stderr, "frame %zu:", f);
+                for (const char* p = rw; *p;) {
+                    char* end = nullptr;
+                    const unsigned ad = std::strtoul(p, &end, 16);
+                    if (end == p) break;
+                    std::fprintf(stderr, " %04X=%02X", ad, ad < sz ? r[ad] : 0);
+                    p = *end ? end + 1 : end;
+                }
+                std::fprintf(stderr, "\n");
+            }
+            if (const char* sw = std::getenv("SMBG_SPRITE_WATCH"); sw && pass == 1 && id == smbg::GameId::SMW) {
+                // (debugging) SMW sprite slots holding sprite number <hex>: print when one appears
+                static uint16_t seen = 0;
+                const unsigned want = std::strtoul(sw, nullptr, 16);
+                for (int s = 0; s < 12; ++s) {
+                    const bool on = r[0x14C8 + s] != 0 && r[0x9E + s] == want;
+                    if (on && !(seen & (1 << s)))
+                        std::fprintf(stderr, "frame %zu: slot %d is sprite $%02X (status %d, from sprite $%02X before)\n", f, s, want,
+                                     r[0x14C8 + s], r[0x151C + s]);
+                    seen = on ? (seen | (1 << s)) : (seen & ~(1 << s));
+                }
+            }
             if (pass == 1 && std::getenv("SMBG_LIVES_TRACE")) std::fprintf(stderr, "frame %zu\n", f);
             if (pass == 1)
                 for (const auto& [pf, file] : png_at)
@@ -1737,6 +1831,7 @@ int cmd_lag_test(int argc, char** argv) {
     for (int pass = 0; pass < 2; ++pass) {
         auto core = smbg::make_classic_core(roms, id, save_dir / ("pass" + std::to_string(pass)), true, &err);
         if (!core) return 77;
+        if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
         core->power();
         if (!core->set_no_slowdown(pass == 1)) {
             std::printf("lag-test %s: no slowdown isn't available for this game\n", game.c_str());
@@ -1801,6 +1896,7 @@ int cmd_frame_times(int argc, char** argv) {
     const TempDir temp_dir_cleanup{save_dir};
     auto core = smbg::make_classic_core(roms, id, save_dir, true, &err);
     if (!core) return 77;
+    if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
     smbg::nes::FrameCapture cap;
     core->set_frame_capture(&cap);
     core->power();
@@ -1876,6 +1972,7 @@ int cmd_runahead_test(int argc, char** argv) {
         std::printf("%s\n", err.c_str());
         return 77;
     }
+    if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
     smbg::nes::FrameCapture cap, ahead, prev_shown;
     if (!core->set_frame_capture(&cap)) {
         std::printf("runahead-test: no frame capture for this core\n");
@@ -2081,6 +2178,7 @@ int cmd_snes_bench(int argc, char** argv) {
         smbg::rt816::set_ppu_drawing(mode != 3);
         auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir / ("mode" + std::to_string(mode)), true, &err);
         if (!core) return 77;
+        if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
         if (mode >= 1) core->set_snes_capture(&cap, mode != 3);
         core->power();
         const int n = std::min<int>(3000, int(mv.frames.size()));
@@ -2137,6 +2235,7 @@ int cmd_snes_nodraw_test(int argc, char** argv) {
         // Each pass gets its own save folder (the first one writes a battery save).
         auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir / ("pass" + std::to_string(pass)), true, &err);
         if (!core) return 77;
+        if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
         core->set_snes_capture(&cap);
         core->power();
         for (int f = 0; f < n; ++f) {
@@ -2215,6 +2314,7 @@ int cmd_runahead_audio_test(int argc, char** argv) {
     for (int pass = 0; pass < 2; ++pass) {
         auto core = smbg::make_classic_core(roms, id, save_dir / ("pass" + std::to_string(pass)), recompiled, &err);
         if (!core) return 77;
+        if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
         core->power();
         if (split && !core->set_independent_sound(true)) return 2;
         for (int f = 0; f < n; ++f) {
@@ -2484,6 +2584,7 @@ int cmd_split_sound_test(int argc, char** argv) {
     for (int pass = 0; pass < 2; ++pass) {
         auto core = smbg::make_classic_core(roms, id, save_dir / ("pass" + std::to_string(pass)), true, &err);
         if (!core) return 77;
+        if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
         core->power();
         const auto t0 = std::chrono::steady_clock::now();
         for (int f = 0; f < n; ++f) {
@@ -2591,6 +2692,7 @@ int cmd_apu_log(int argc, char** argv) {
     const TempDir temp_dir_cleanup{save_dir};
     auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, save_dir, true, &err);
     if (!core) return 77;
+    if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);  // the save the recording started from
     std::vector<smbg::rt816::ApuWrite> log;
     smbg::rt816::set_apu_port_log(&log);
     core->power();
@@ -2775,6 +2877,7 @@ int main(int argc, char** argv) {
     if (cmd == "frame-times") return cmd_frame_times(argc, argv);
     if (cmd == "lag-test") return cmd_lag_test(argc, argv);
     if (cmd == "lives-test") return cmd_lives_test(argc, argv);
+    if (cmd == "movie-test") return cmd_movie_test(argc, argv);
     if (cmd == "sound-map") return cmd_sound_map(argc, argv);
     if (cmd == "apu-log") return cmd_apu_log(argc, argv);
     if (cmd == "split-sound-test") return cmd_split_sound_test(argc, argv);

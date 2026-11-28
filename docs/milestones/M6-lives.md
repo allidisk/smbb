@@ -52,6 +52,9 @@ SMW has no coin units of its own beyond single coins, so it uses the same scale 
 | 100 coins | No life |
 | **(built)** The goal tape's hidden bonus (bonus stars matching the timer) | **10 coins** |
 | **(built)** The checkpoint 1-Ups | Through the 1-Up mushroom they spawn: **10 coins** |
+| **(built)** A Yoshi egg when you already have Yoshi (it would hatch a 1-Up) | A **Super Mushroom** (to your reserve box if you're big) |
+| **(built)** Bonus rooms' ? blocks hit in the right order | A **Super Mushroom** comes out instead of the 1-Up |
+| **(built)** An item carried through the goal tape that matches your reserve (it would become a 1-Up) | A **Super Mushroom** |
 
 ### Super Mario Bros. 2: option A chosen
 SMB2 has no score, and its coins only buy spins of the Bonus Chance slot machine, which only pays lives. So coins don't fit as a reward here: they'd just buy spins that pay nothing. Options:

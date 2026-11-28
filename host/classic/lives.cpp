@@ -324,6 +324,12 @@ constexpr uint32_t kGoalLife = 0x05CC81;    // goal tape (bonus stars match the 
 constexpr uint32_t kLoseLife = 0x00D0D8;    // death: DEC PlayerLives
 constexpr uint32_t kLivesHud = 0x008F58;    // HandleLives: STA StatusBar+30 (the lives' ones digit)
 constexpr uint32_t kLivesMap = 0x05DC36;    // CODE_05DBF2 (the overworld border's "xN"): SEP #$20 after the stripe is built
+constexpr uint32_t kBlockEgg = 0x0289FE;    // a Yoshi block's egg: STA $151C,X, its contents (A: $35 Yoshi, or $78 1-up if there's one already)
+constexpr uint32_t kEgg1Up = 0x01F78A;      // another egg: STA $151C,X (A: $2D baby Yoshi, or $78 1-up if Mario has a Yoshi)
+constexpr uint32_t kSpawn1Up = 0x02EF82;    // CODE_02EF67 (a 1-up that jumps out): STA $009E,Y (A: $78)
+constexpr uint32_t kPuzzle1Up = 0x00F21E;   // bonus rooms' ? blocks hit in the right order: STA _5 (A: 5, a 1-up; skips CODE_00F1D0)
+constexpr uint32_t kGoalItem = 0x00FB55;    // an item carried through the goal tape: STA $009E,Y (A: $78 if it matches the reserve)
+constexpr uint32_t kMario1Up = 0x03C2ED;    // CODE_03C2xx (a 1-up at Mario's position): STA $9E,X (A: $78)
 
 bool g_item_pending = false;  // GiveMario1Up paid in coins: drop the popup it's about to make
 
@@ -351,6 +357,20 @@ void hook_impl(void*, uint32_t pc) {
                 a8() = 7;
                 w[0x07] = w[0x04] == 0 ? 0x0A : 0x0B;  // _7: the block it turns into
             }
+            break;
+        case kBlockEgg:  // the egg hatches a Super Mushroom instead (so does the jumping 1-up): no 1-up shows
+        case kEgg1Up:
+            if (code_is(pc, {0x9D, 0x1C, 0x15}) && a8() == 0x78) a8() = 0x74;
+            break;
+        case kSpawn1Up:
+        case kGoalItem:
+            if (code_is(pc, {0x99, 0x9E, 0x00}) && a8() == 0x78) a8() = 0x74;
+            break;
+        case kMario1Up:
+            if (code_is(pc, {0x95, 0x9E}) && a8() == 0x78) a8() = 0x74;
+            break;
+        case kPuzzle1Up:  // block contents 1: a Super Mushroom (5 would be the 1-up)
+            if (code_is(pc, {0x85, 0x05, 0xA9, 0x17}) && a8() == 5) a8() = 1;
             break;
         case kItem1Up:
             if (code_is(pc, {0x22, 0xE5, 0xAC, 0x02})) {
@@ -422,7 +442,8 @@ void hook(void* ctx, uint32_t pc) {
 }  // namespace
 
 void smw_lives_hooks(std::vector<uint32_t>& pcs, void (*&fn)(void* ctx, uint32_t pc)) {
-    pcs = {smw::kBlock1Up, smw::kItem1Up, smw::kScoreSprite, smw::kScoreDirect, smw::kBonus1Up, smw::kCoinLife, smw::kGoalLife, smw::kLoseLife, smw::kLivesHud, smw::kLivesMap};
+    pcs = {smw::kBlock1Up, smw::kItem1Up, smw::kScoreSprite, smw::kScoreDirect, smw::kBonus1Up, smw::kCoinLife, smw::kGoalLife, smw::kLoseLife, smw::kLivesHud, smw::kLivesMap, smw::kBlockEgg, smw::kEgg1Up, smw::kSpawn1Up,
+           smw::kPuzzle1Up, smw::kGoalItem, smw::kMario1Up};
     fn = &smw::hook;
 }
 }  // namespace smbg

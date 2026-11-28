@@ -58,6 +58,10 @@ public:
     virtual bool set_no_slowdown(bool on) { (void)on; return false; }
     virtual bool no_slowdown() const { return false; }
     virtual uint64_t lag_frames() const { return 0; }  // (testing) frames that lagged since set_no_slowdown
+    // The cartridge's save (battery RAM) as it is now, and replacing it (replays of recordings
+    // start from the save they were made with). Empty / false: no save.
+    virtual std::vector<uint8_t> save_ram() { return {}; }
+    virtual bool load_save_ram(const std::vector<uint8_t>& d) { (void)d; return false; }
     // Infinite lives (M6; classic/lives.hpp): no game overs, 1-Ups become coins and the like.
     // False if this game can't (the recompiled games only).
     virtual bool set_infinite_lives(bool on) { (void)on; return false; }

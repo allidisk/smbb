@@ -43,6 +43,7 @@ bool ClassicSession::start_core(SDL_Renderer* renderer, std::unique_ptr<ClassicC
     vsync_count_ = 0;
     movie_ = Movie{};
     movie_.game_key = key;
+    movie_.save_ram = core_->save_ram();  // the recording starts from this save
     movie_dir_ = movie_dir;
     reset_pending_ = false;
     return true;
@@ -124,7 +125,9 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
         buttons = m.buttons;
     }
     core_->set_buttons(buttons);
-    movie_.frames.push_back(MovieFrame{buttons, uint8_t(reset_pending_ ? MovieFrame::kReset : 0)});
+    movie_.frames.push_back(MovieFrame{buttons, uint8_t((reset_pending_ ? MovieFrame::kReset : 0) | MovieFrame::kSettings |
+                                                        (core_->no_slowdown() ? MovieFrame::kNoSlowdown : 0) |
+                                                        (core_->infinite_lives() ? MovieFrame::kInfiniteLives : 0))});
     reset_pending_ = false;
 
     // Play audio at the game's actual speed (speed_, see update), and keep ~3 frames queued

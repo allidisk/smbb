@@ -17,6 +17,7 @@
 #include "classic/snes_sound_split.hpp"
 #include "libretro.h"
 #include "runtime/snes/runner.hpp"
+#include "snes/capture.hpp"
 
 // Patched into bsnes's libretro front-end (cmake/bsnes.cmake).
 RETRO_API size_t smbg_serialize_nosync(void* data, size_t capacity);
@@ -211,6 +212,28 @@ public:
         }
         port_log_.clear();
         if (++frames_ % 60 == 0) flush_save();
+        hide_castle_intro_line();
+    }
+    // SMW's castle intro (Mario walking up to the gate) draws its background on 223 of the 224
+    // lines: the last one shows the layer's top row (sky), which a TV's overscan hid. While it
+    // plays (in a level, PlayerAnimation $71 = $0A), the last line repeats the one above, in
+    // the picture and in the frame capture the enhanced renderer draws from.
+    void hide_castle_intro_line() {
+        if (vault_ || music_) return;
+        size_t n = 0;
+        const uint8_t* ram = system_ram(&n);
+        if (!ram || n < 0x200 || ram[0x0100] != 0x14 || ram[0x0071] != 0x0A) return;
+        const int per = height_ / 224;  // rows per picture line (2 if interlaced)
+        if (per >= 1 && int(frame_.size()) >= width_ * height_)
+            for (int k = 0; k < per; ++k)
+                std::memcpy(&frame_[size_t(height_ - per + k) * width_], &frame_[size_t(height_ - 2 * per + k) * width_],
+                            size_t(width_) * 4);
+        if (capture_) {
+            auto& last = capture_->lines[snes::kLines - 1];  // (line v is picture row v - 1)
+            last = capture_->lines[snes::kLines - 2];
+            for (auto& b : last.bg) b.vofs = uint16_t(b.vofs - 1);  // the row the line above shows
+            last.m7vofs = int16_t(last.m7vofs - 1);
+        }
     }
     void set_buttons(uint16_t b) override { buttons_ = b; }
 
@@ -274,6 +297,18 @@ public:
         return true;
     }
     bool infinite_lives() const override { return lives_; }
+    std::vector<uint8_t> save_ram() override {
+        const size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        const auto* p = static_cast<const uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+        return p && n ? std::vector<uint8_t>(p, p + n) : std::vector<uint8_t>{};
+    }
+    bool load_save_ram(const std::vector<uint8_t>& d) override {
+        const size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        auto* p = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+        if (!p || d.size() != n) return false;
+        std::copy(d.begin(), d.end(), p);
+        return true;
+    }
     // The temporary state is run-ahead's: the frame between saving it and loading it is the one
     // run ahead, which makes no sound (see rt816::set_run_ahead_frame).
     bool save_temp_state() override {
@@ -294,6 +329,7 @@ public:
         rt816::set_ppu_capture(c);
         rt816::set_ppu_drawing(ppu_draws);
         capturing_ = c != nullptr;
+        capture_ = c;
         return true;
     }
 
@@ -469,6 +505,7 @@ public:
 private:
     bool recompiled_ = false;
     bool capturing_ = false;
+    snes::FrameCapture* capture_ = nullptr;
     double fps_ = 60.0988;
     int rate_ = 48000;
     uint16_t buttons_ = 0;

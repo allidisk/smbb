@@ -78,6 +78,10 @@ foreach(movie smw_yi1_bot_run smw_yi2_bot_run)
   add_test(NAME snes_gpu_${movie} COMMAND smbg-gputest --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov --frames 0)
   set_tests_properties(snes_gpu_${movie} PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
 endforeach()
+# Mode 7 smoothing (M6): no recording reaches a mode 7 scene yet, so synthetically, a frame turned
+# by 20 then 24 degrees: the in-between picture lands on the halfway angle (rounding aside).
+add_test(NAME snes_gpu_mode7_blend COMMAND smbg-gputest --m7 --frames 300)
+set_tests_properties(snes_gpu_mode7_blend PROPERTIES LABELS enhanced SKIP_RETURN_CODE 77)
 # ... and turning the PPU's own drawing off (the enhanced renderer draws instead) must not change
 # the game: work RAM and the rebuilt picture match frame for frame.
 add_test(NAME snes_nodraw_smw_yi1_bot_run COMMAND smbg-tool snes-nodraw-test --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yi1_bot_run.smbgmov)
@@ -137,7 +141,11 @@ add_test(NAME lives_smw COMMAND smbg-tool lives-test smw --poke dbf=63@3900 --ex
 add_test(NAME lives_smb1_block COMMAND smbg-tool lives-test smb1 --expect BCEE --expect BD0F --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb1_hidden_1up.smbgmov)
 add_test(NAME lives_smb2j_block COMMAND smbg-tool lives-test smb2j --expect 88AF --expect 88D0 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2j_1up_block.smbgmov)
 add_test(NAME lives_smb2u_bonus_chance COMMAND smbg-tool lives-test smb2u --expect EA76 --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2u_bonus_chance.smbgmov)
-set_tests_properties(lives_smb2u_bonus_chance lives_smb1_coins lives_smb2u_mushroom lives_smb3_block lives_smw lives_smb1_block lives_smb2j_block PROPERTIES LABELS lives SKIP_RETURN_CODE 77)
+add_test(NAME lives_smw_yoshi_egg COMMAND smbg-tool lives-test smw --noslow --expect 89FE --movie ${CMAKE_SOURCE_DIR}/tests/movies/smw_yoshi_egg.smbgmov)
+set_tests_properties(lives_smw_yoshi_egg lives_smb2u_bonus_chance lives_smb1_coins lives_smb2u_mushroom lives_smb3_block lives_smw lives_smb1_block lives_smb2j_block PROPERTIES LABELS lives SKIP_RETURN_CODE 77)
+
+# Recordings keep the save they started from (M6), and older recordings still load.
+add_test(NAME movie_format COMMAND smbg-tool movie-test ${CMAKE_SOURCE_DIR}/tests/movies/smb1_bot_run.smbgmov)
 
 # SMB3's pipe into 1-1's bonus room runs code the recompiler doesn't cover (the interpreter):
 # its calls to the sound routine have to reach the voices too, or they fall silent.

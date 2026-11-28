@@ -465,3 +465,12 @@ smbg_patch_bsnes(${_b}/sfc/cpu/serialization.cpp "smbgHold"
   [=[  s.array(wram);
   s.boolean(smbgIdle); s.boolean(smbgHold); s.integer(smbgHoldLeft); s.integer(smbgSinceIdle);  //smbg
 ]=])
+
+# ... and the cartridge's battery RAM (RETRO_MEMORY_SAVE_RAM, id 0): recordings store the save they
+# started from, and replays put it back (M6).
+smbg_patch_bsnes(${_b}/sfc/cpu/cpu.cpp "smbgSaveRam"
+  [=[  if(id == 0x100) { *size = sizeof(dsp.apuram); return dsp.apuram; }  //smbg: APU RAM (SPC700 + DSP)
+]=]
+  [=[  if(id == 0x100) { *size = sizeof(dsp.apuram); return dsp.apuram; }  //smbg: APU RAM (SPC700 + DSP)
+  if(id == 0) { *size = cartridge.ram.size(); return cartridge.ram.data(); }  //smbgSaveRam: RETRO_MEMORY_SAVE_RAM
+]=])

@@ -17,6 +17,8 @@ namespace {
 
 constexpr int kScale = 4;  // the scene is drawn at 4x, then scaled to the window
 constexpr int kListW = 64; // sprites per line the shader looks at
+constexpr int kMaxExt = 72, kMaxW = 256 + 2 * kMaxExt;  // widescreen
+constexpr int kSprites = 320;  // 128, and room for a boss room's wall repeated to the sides
 
 // One line's registers for the shader (all 4-byte fields, same layout as GpuLine in kShader).
 struct GpuLine {
@@ -60,7 +62,10 @@ StructuredBuffer<GpuLine> Lines : register(t3);
 StructuredBuffer<GpuSprite> Sprites : register(t4);
 Texture2D<uint> ListT : register(t5);
 Texture2D<float4> LutT : register(t6);
-cbuffer Params : register(b0) { float inv_scale; float y0; float pad_a; float pad_b; };
+// Widescreen: ext more columns on each side; the picture's column c shows screen column
+// c - ext (the HUD's rows) or c - ext + shift (the rest). Columns before lo or from hi on are
+// black (past the level's ends, or no wide picture).
+cbuffer Params : register(b0) { float inv_scale; float y0; float ext; float shift; float lo; float hi; float hud; float edge; };
 
 uint vram(uint a) { a &= 0x7fff; return VramT.Load(int3(a & 255, a >> 8, 0)); }
 uint cg(uint v, uint i) { return CgramT.Load(int3(i & 255, v, 0)); }
@@ -136,8 +141,8 @@ LP mode7_pixel(GpuLine L, uint bg, int col, uint v) {
         float sy = (float)(int)y;
         float ox = fa * (ho - hc) + fb * (vo - vc) + fb * sy + hc * 256.0;
         float oy = fc * (ho - hc) + fd * (vo - vc) + fd * sy + vc * 256.0;
-        pixelX = (int)floor((ox + fa * (float)x) / 256.0);
-        pixelY = (int)floor((oy + fc * (float)x) / 256.0);
+        pixelX = (int)floor((ox + fa * (float)(int)x) / 256.0);
+        pixelY = (int)floor((oy + fc * (float)(int)x) / 256.0);
     } else {
         // The hardware's own arithmetic (exact).
         int originX = (int)((uint)(a * clip10(hoff - hcenter) & ~63) + (uint)(b * clip10(voff - vcenter) & ~63) + (((uint)b * y) & ~63u) + (uint)(hcenter << 8));
@@ -237,13 +242,26 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
 }
 
 float4 ps_main(float4 pos : SV_Position) : SV_Target {
-    float sx = pos.x * inv_scale, sy = pos.y * inv_scale + y0;
-    int x = (int)floor(sx);
+    float sx = pos.x * inv_scale - ext, sy = pos.y * inv_scale + y0;
     int row = (int)floor(sy);
-    if (row < 0 || row > 223 || x < 0 || x > 255) return float4(0, 0, 0, 1);
+    // Framed screens: past the edges, the frame's outermost 16 px repeat (edge 1: each side its
+    // own; 2: the left's on both).
+    if (edge > 0 && (sx < 0 || sx >= 256)) {
+        int k = (int)floor(sx);
+        sx = (float)((k >= 256 && edge < 1.5 ? 240 : 0) + (k & 15)) + (sx - (float)k);
+    }
+    if (row < 0 || row > 223 || sx + shift < lo || sx + shift >= hi) return float4(0, 0, 0, 1);
+    // (x: the screen column, for windows, raw lines and mode 7.)
+    int x = (int)floor(sx + (row < (int)hud ? 0.0 : shift));
     uint v = (uint)row + 1;
     GpuLine L = Lines[v];
-    if (L.flags & 1) return lut(RawT.Load(int3(x, v, 0)));
+    if (L.flags & 1) {
+        if (x >= 0 && x <= 255) return lut(RawT.Load(int3(x, v, 0)));
+        // Widescreen: beside a raw line (where the game switches off its status bar), as the next
+        // line that can be drawn is set up.
+        for (uint k0 = 1; k0 <= 4 && (L.flags & 1) && v + k0 <= 224; ++k0) L = Lines[v + k0];
+        if (L.flags & 1) return float4(0, 0, 0, 1);
+    }
     if (L.flags & 2) return lut(0);
     GpuLine P = Lines[v - 1];
     uint bg_mode = L.mode & 0xff;
@@ -253,8 +271,12 @@ float4 ps_main(float4 pos : SV_Position) : SV_Target {
         uint m = (L.bg_cfg[i] >> 4) & 7;
         if (m == 3) lay[i] = mode7_pixel(L, i, x, v);
         else lay[i] = bg_pixel(L, i, sx, sy);
+        // The status bar (layer 3) keeps its width.
+        if (i == 2 && row < (int)hud && (sx < 0 || sx >= 256)) lay[i].prio = 0;
     }
     lay[4] = obj_pixel(L, P, v, sx, sy);
+    // Windows end at the screen's edges: past them, what's at the edge goes on.
+    x = clamp(x, 0, 255);
 
     bool one = x >= (int)(L.win_pos & 0xff) && x <= (int)((L.win_pos >> 8) & 0xff);
     bool two = x >= (int)((L.win_pos >> 16) & 0xff) && x <= (int)(L.win_pos >> 24);
@@ -460,7 +482,7 @@ struct EnhancedSnesView::Gpu {
         if (!ok) return fail("creating the shaders");
 
         D3D11_BUFFER_DESC cb{};
-        cb.ByteWidth = 16;
+        cb.ByteWidth = 32;
         cb.Usage = D3D11_USAGE_DEFAULT;
         cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(hr = dev->CreateBuffer(&cb, nullptr, &params))) return fail("constant buffer", hr);
@@ -475,7 +497,7 @@ struct EnhancedSnesView::Gpu {
             !make_tex(lut, 256, 128, DXGI_FORMAT_R8G8B8A8_UNORM))
             return fail("textures");
         if (!make_structured(lines, lines_srv, sizeof(GpuLine), snes::kLines) ||
-            !make_structured(sprites, sprites_srv, sizeof(GpuSprite), 128))
+            !make_structured(sprites, sprites_srv, sizeof(GpuSprite), kSprites))
             return fail("buffers");
 
         // The palette Classic Mode shows (bsnes's, through libretro).
@@ -487,7 +509,7 @@ struct EnhancedSnesView::Gpu {
         }
         ctx->UpdateSubresource(lut.tex, 0, nullptr, rgba.data(), 256 * 4, 0);
 
-        scene = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 256 * kScale, 224 * kScale);
+        scene = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, kMaxW * kScale, 224 * kScale);
         if (!scene) return fail("scene texture");
         SDL_SetTextureScaleMode(scene, SDL_SCALEMODE_PIXELART);
         auto* tex = static_cast<ID3D11Texture2D*>(
@@ -503,6 +525,7 @@ EnhancedSnesView::~EnhancedSnesView() = default;
 
 void EnhancedSnesView::release_gpu() {
     gpu_.reset();
+    fill_.release();
     tried_ = false;
     frame_dirty_ = true;
 }
@@ -524,21 +547,24 @@ namespace {
 
 // Sprite sizes and on-screen positions (x and y signed, so sprites partly off the left or top
 // edge are near 0 instead of near 512 / 256).
-PairSprite pair_entry(const snes::Sprite& s, uint8_t base_size, bool interlace) {
+PairSprite pair_entry(const snes::Sprite& s, uint8_t base_size, bool interlace, bool wide) {
     PairSprite p;
     p.w = snes::sprite_width(base_size, s.large);
     p.h = snes::sprite_height(base_size, s.large, interlace);
-    p.x = s.x >= 256 ? int(s.x) - 512 : int(s.x);
+    // (9 bits of x: widescreen's furthest is 256 + 142 on the right and -142 on the left, so
+    // half way between the two tells them apart.)
+    const int wrap_at = wide ? 400 : 256;
+    p.x = s.x >= wrap_at ? int(s.x) - 512 : int(s.x);
     p.y = s.y >= 224 ? int(s.y) - 256 : int(s.y);
     p.tile = s.character | (s.nameselect ? 256 : 0);
-    p.shown = p.x + p.w > 0 && p.x < 256 && p.y + p.h > 0 && p.y < 224;
+    p.shown = (wide ? p.x + p.w > -112 && p.x < 400 : p.x + p.w > 0 && p.x < 256) && p.y + p.h > 0 && p.y < 224;
     return p;
 }
 
 std::vector<PairSprite> pair_list(const snes::FrameCapture& c) {
     std::vector<PairSprite> v(128);
     const auto& L = c.lines[0];
-    for (int i = 0; i < 128; ++i) v[size_t(i)] = pair_entry(c.oam[size_t(i)], L.obj_base_size, L.obj_interlace);
+    for (int i = 0; i < 128; ++i) v[size_t(i)] = pair_entry(c.oam[size_t(i)], L.obj_base_size, L.obj_interlace, c.wide.valid || c.wide.sides);
     return v;
 }
 
@@ -559,6 +585,19 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
     const bool blend = options.interpolate && have_ >= 2;
     const snes::FrameCapture& C = cur_;
     const snes::FrameCapture& P = prev_;
+
+    // Widescreen (see the shader's Params). The view stops at the level's ends, so near them
+    // it's shifted from the screen-centred one (blended between frames like the scroll).
+    const int ext = std::clamp(options.wide, 0, kMaxExt), W = 256 + 2 * ext;
+    const bool wide = ext > 0 && C.wide.valid;
+    double shift = wide ? C.wide.shift(ext) : 0, level_x = C.wide.level_x;
+    if (wide && blend && P.wide.valid && std::abs(C.wide.level_x - P.wide.level_x) <= 16) {
+        shift = P.wide.shift(ext) + (shift - P.wide.shift(ext)) * alpha;
+        level_x = P.wide.level_x + (level_x - P.wide.level_x) * alpha;
+    }
+    const bool sides = ext > 0 && C.wide.sides != 0;  // the room's scenery goes on at the sides
+    const float lo = sides ? -1000.0f : wide ? float(-level_x) : 0.0f, hi = sides ? 1000.0f : wide ? float(C.wide.level_w - level_x) : 256.0f;
+    const float hud = wide || sides ? float(C.wide.hud_lines) : 0.0f;
 
     // Per game frame: video RAM, every line's palette, raw lines.
     if (frame_dirty_) {
@@ -624,6 +663,9 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
                     y = float(double(b.vofs) - dy * (1.0 - alpha));
                 }
             }
+            // The shifted view: layer 1 (and layer 4's place) all of it, layer 2 at its own speed.
+            if (wide && (i == 0 || i == 3)) x += float(shift);
+            if (wide && i == 1) x += float(shift) * C.wide.rate2;
             o.bg_x[i] = x;
             o.bg_y[i] = y;
         }
@@ -653,11 +695,12 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
     }
     g.ctx->UpdateSubresource(g.lines, 0, nullptr, lines, 0, 0);
 
-    static GpuSprite sprites[128];
+    static GpuSprite sprites[kSprites];
     struct Span {
         int top, bottom;  // screen rows the sprite may touch
         bool shown;
-    } spans[128];
+    } spans[kSprites];
+    int extra = 128;  // (boss rooms' wall and lava, repeated to the sides, go after the 128)
     const auto cur_list = pair_list(C);
     const auto prev_list = have_ >= 2 ? pair_list(P) : cur_list;
     for (int i = 0; i < 128; ++i) {
@@ -670,12 +713,36 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
             x = p.x + (c.x - p.x) * alpha;
             y = p.y + (c.y - p.y) * alpha;
         }
+        // (The item box's sprite is part of the status bar.)
+        if (wide && !(s.x == 0x78 && s.y <= 0x10)) x -= shift;
         sprites[i].x = float(x);
         sprites[i].y = float(y);
         sprites[i].attr = uint32_t(s.character) | uint32_t(s.nameselect) << 8 | uint32_t(s.vflip) << 9 | uint32_t(s.hflip) << 10 |
                           uint32_t(s.priority & 3) << 11 | uint32_t(s.palette & 7) << 13;
         sprites[i].size = uint32_t(c.w) | uint32_t(c.h) << 8;
         spans[i] = Span{int(std::floor(y)), int(std::floor(y)) + c.h, c.shown};
+        // Boss rooms: the wall (the back priority: bricks, windows, torches, 64 px apart) and the
+        // lava at the bottom ($68-$6E) go on at the sides, a screen further on.
+        if (sides && C.wide.sides == 5 && c.shown && s.nameselect && s.palette == 6 && c.y >= 168 &&
+            (s.character == 0x03 || s.character == 0x08))  // Bowser's roof: it repeats every 96 px
+            for (int off : {-96, 96}) {
+                const double at = c.x + off;
+                if (extra >= kSprites || at + c.w <= -ext || at >= 256 + ext || (at > -16 && at < 256)) continue;
+                sprites[extra] = sprites[i];
+                sprites[extra].x = float(x + off);
+                spans[extra] = spans[i];
+                ++extra;
+            }
+        if (sides && C.wide.sides == 2 && c.shown && c.x > -16 && c.x < 256 && s.nameselect &&
+            ((s.priority == 0 && (s.palette == 6 || s.character == 0xE8 || s.character == 0xEA)) || (s.character >= 0x68 && s.character <= 0x6E && s.y >= 180)))
+            for (int off : {-256, 256}) {
+                const double at = c.x + off;
+                if (extra >= kSprites || at + c.w <= -ext || at >= 256 + ext) continue;
+                sprites[extra] = sprites[i];
+                sprites[extra].x = float(x + off);
+                spans[extra] = spans[i];
+                ++extra;
+            }
     }
     g.ctx->UpdateSubresource(g.sprites, 0, nullptr, sprites, 0, 0);
 
@@ -691,12 +758,15 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
                 const int i = (first + k) & 127;
                 if (spans[i].shown && row >= spans[i].top && row <= spans[i].bottom) list[v][n++] = uint16_t(i);
             }
+            for (int i = 128; i < extra && n < kListW; ++i)
+                if (row >= spans[i].top && row <= spans[i].bottom) list[v][n++] = uint16_t(i);
         }
         if (n < kListW) list[v][n] = 0xffff;
     }
     g.ctx->UpdateSubresource(g.list.tex, 0, nullptr, list, kListW * 2, 0);
 
-    const float params[4] = {1.0f / kScale, 0.0f, 0.0f, 0.0f};
+    const float edge = !sides ? 0.0f : C.wide.sides == 3 ? 1.0f : C.wide.sides == 4 ? 2.0f : 0.0f;
+    const float params[8] = {1.0f / kScale, 0.0f, float(ext), float(shift), lo, hi, hud, edge};
     g.ctx->UpdateSubresource(g.params, 0, nullptr, params, 0, 0);
 
     // The pass: SDL's queued drawing first, then ours in our own pipeline state.
@@ -704,7 +774,7 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
     ID3DDeviceContextState* sdl_state = nullptr;
     g.ctx1->SwapDeviceContextState(g.state, &sdl_state);
     g.ctx->OMSetRenderTargets(1, &g.rtv, nullptr);
-    D3D11_VIEWPORT vp{0, 0, float(256 * kScale), float(224 * kScale), 0, 1};
+    D3D11_VIEWPORT vp{0, 0, float(W * kScale), float(224 * kScale), 0, 1};
     g.ctx->RSSetViewports(1, &vp);
     g.ctx->RSSetState(g.raster);
     g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -722,8 +792,30 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
     g.ctx1->SwapDeviceContextState(sdl_state, nullptr);
     if (sdl_state) sdl_state->Release();
 
-    const SDL_FRect src{0, float(crop_y * kScale), float(256 * kScale), float(crop_h * kScale)};
+    const float scale = dst.w / float(W);  // window pixels per picture pixel
+    if (ext > 0 && C.wide.pillars && !sides) {
+        // No design for this one: the picture on a blurred copy of itself.
+        const SDL_FRect mid{float(ext * kScale), float(crop_y * kScale), float(256 * kScale), float(crop_h * kScale)};
+        const SDL_FRect at{dst.x + ext * scale, dst.y, 256 * scale, dst.h};
+        SDL_Rect clip{int(std::floor(dst.x)), int(std::floor(dst.y)), int(std::ceil(dst.w)), int(std::ceil(dst.h))};
+        SDL_SetRenderClipRect(r, &clip);
+        fill_.blurred(r, g.scene, mid, dst);
+        SDL_SetRenderClipRect(r, nullptr);
+        SDL_RenderTexture(r, g.scene, &mid, &at);
+        return;
+    }
+    const SDL_FRect src{0, float(crop_y * kScale), float(W * kScale), float(crop_h * kScale)};
     SDL_RenderTexture(r, g.scene, &src, &dst);
+    // Out of reach: the sides of one-screen places, and past an auto-scroller's walls.
+    const float bottom = dst.y + dst.h;
+    if (sides) {
+        SideFill::fade(r, dst.x, dst.x + ext * scale, dst.y, bottom, 0.7f);
+        SideFill::fade(r, dst.x + dst.w, dst.x + (ext + 256) * scale, dst.y, bottom, 0.7f);
+    } else if (wide && C.wide.walls) {
+        const float l = float(ext + 8 - shift), rr = float(ext + 248 - shift);
+        if (l > 0) SideFill::fade(r, dst.x, dst.x + l * scale, dst.y, bottom, 0.6f);
+        if (rr < W) SideFill::fade(r, dst.x + dst.w, dst.x + rr * scale, dst.y, bottom, 0.6f);
+    }
 }
 
 }  // namespace smbg

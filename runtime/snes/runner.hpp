@@ -51,6 +51,7 @@ uint64_t lag_frames();  // since the wait loop was set: lagged (on: holds that r
 // `pcs` (24-bit addresses) and may change registers and memory (with these accessors).
 using PcHook = void (*)(void* ctx, uint32_t pc);
 void set_pc_hooks(std::vector<uint32_t> pcs, PcHook fn, void* ctx);
+void set_wide_hooks(std::vector<uint32_t> pcs, PcHook fn);  // (a second set: widescreen)
 uint16_t& cpu_a();  // (8-bit A: the low byte)
 uint16_t& cpu_x();
 uint16_t& cpu_y();

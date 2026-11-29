@@ -54,6 +54,8 @@ namespace {
 std::vector<uint32_t> g_hook_pcs;
 PcHook g_hook_fn = nullptr;
 void* g_hook_ctx = nullptr;
+std::vector<uint32_t> g_wide_pcs;
+PcHook g_wide_fn = nullptr;
 }  // namespace
 
 void Rt::note_pc(uint32_t pc) {
@@ -61,6 +63,11 @@ void Rt::note_pc(uint32_t pc) {
     for (uint32_t a : g_hook_pcs)
         if (a == pc) {
             g_hook_fn(g_hook_ctx, pc);
+            break;
+        }
+    for (uint32_t a : g_wide_pcs)
+        if (a == pc) {
+            g_wide_fn(nullptr, pc);
             break;
         }
     if (wait_loop.empty()) return;
@@ -198,13 +205,18 @@ void set_no_slowdown(bool on, const std::vector<uint32_t>& wait_loop) {
 bool no_slowdown() { return SuperFamicom::cpu.smbgHoldOn; }
 
 namespace {
-void update_watching() { g_rt.watching = g_tracing || !g_wait_loop.empty() || !g_hook_pcs.empty(); }
+void update_watching() { g_rt.watching = g_tracing || !g_wait_loop.empty() || !g_hook_pcs.empty() || !g_wide_pcs.empty(); }
 }  // namespace
 
 void set_pc_hooks(std::vector<uint32_t> pcs, PcHook fn, void* ctx) {
     g_hook_pcs = fn ? std::move(pcs) : std::vector<uint32_t>{};
     g_hook_fn = fn;
     g_hook_ctx = ctx;
+    update_watching();
+}
+void set_wide_hooks(std::vector<uint32_t> pcs, PcHook fn) {
+    g_wide_pcs = fn ? std::move(pcs) : std::vector<uint32_t>{};
+    g_wide_fn = fn;
     update_watching();
 }
 uint16_t& cpu_a() { return SuperFamicom::cpu.r.a.w; }

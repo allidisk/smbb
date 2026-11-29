@@ -19,6 +19,7 @@
 #include "rom/rom_db.hpp"
 
 namespace smbg {
+namespace snes { struct FrameCapture; }
 
 // Extra pixels on each side the patches are written for (the widest case: 16:9 with square
 // pixels is 398 px, 71 more on each side).
@@ -31,5 +32,8 @@ bool nes_set_widescreen(GameId game, nes::Nes& nes, bool on);
 // After a frame: adds what the capture can't know to it (the level around the screen, for the
 // games that keep it in memory).
 void nes_wide_fill(GameId game, nes::Nes& nes, nes::FrameCapture& c);
+// The same for Super Mario World (the level's tiles around the screen go into the captured tilemap).
+void smw_wide_fill(snes::FrameCapture& c);
+void smw_set_widescreen(bool on);  // installs or removes its sprite patches
 
 }  // namespace smbg

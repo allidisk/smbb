@@ -69,6 +69,8 @@ int cmd_nt_scan(int argc, char** argv);  // widescreen.cpp
 int cmd_wide_shot(int argc, char** argv);
 int cmd_wide_12(int argc, char** argv);
 int cmd_wide_survey(int argc, char** argv);
+int cmd_wide_survey2(int argc, char** argv);
+int cmd_wide_firew(int argc, char** argv);
 int cmd_wide_fire(int argc, char** argv);
 int cmd_wide_fire3(int argc, char** argv);
 #include "classic/snes_sound_split.hpp"
@@ -891,7 +893,7 @@ int cmd_rewind_test(int argc, char** argv) {
         return 2;
     }
     static smbg::nes::FrameCapture wide_cap;  // widescreen: the patch layer's sprite placement must replay too
-    if (wide && (!core->set_frame_capture(&wide_cap) || !core->set_widescreen(true))) {
+    if (wide && ((id != smbg::GameId::SMW && !core->set_frame_capture(&wide_cap)) || !core->set_widescreen(true))) {
         std::printf("rewind-test %s: no widescreen patches\n", game.c_str());
         return 2;
     }
@@ -3018,8 +3020,10 @@ int main(int argc, char** argv) {
     if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
     if (cmd == "nt-scan") return cmd_nt_scan(argc, argv);
     if (cmd == "wide-fire3") return cmd_wide_fire3(argc, argv);
+    if (cmd == "wide-firew") return cmd_wide_firew(argc, argv);
     if (cmd == "wide-fire") return cmd_wide_fire(argc, argv);
     if (cmd == "wide-survey") return cmd_wide_survey(argc, argv);
+    if (cmd == "wide-survey2") return cmd_wide_survey2(argc, argv);
     if (cmd == "wide-12") return cmd_wide_12(argc, argv);
     if (cmd == "wide-shot") return cmd_wide_shot(argc, argv);
     return usage();

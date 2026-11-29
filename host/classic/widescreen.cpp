@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <array>
+#include <map>
 
 #include "nes/compositor.hpp"
 
@@ -521,12 +523,71 @@ int linear_row(const nes::FrameCapture& c, int line) {  // the line's level y (0
     return cy >= 30 ? -1 : ((s.y >> 8) & 1) * 240 + cy * 8 + (s.y & 7);
 }
 
+// A world map's sides: the scenery its own screen has most of (bushes, water, pipes, ...). Read
+// from the picture: the most common 16x16 block with some drawing in it, whole blocks only.
+void map_sides(nes::FrameCapture& c) {
+    const nes::LineScroll s = nes::line_scroll(c, 100);
+    const int at100 = linear_row(c, 100);
+    if (!s.rendering || c.chr.empty() || at100 < 0) return;
+    const int y0 = at100 - 100;  // plane row of line 0
+    std::map<std::array<uint8_t, 5>, int> seen;
+    const auto& L = c.lines[100];
+    const auto& chr = c.chr[std::min<size_t>(L.chr, c.chr.size() - 1)];
+    const int base = (L.ctrl & 0x10) ? 0x1000 : 0;
+    auto tile = [&](int tx, int ty, uint8_t* pal) {
+        ty = ((ty % 60) + 60) % 60;
+        const int nt = (ty >= 30 ? 2 : 0) + ((tx >> 5) & 1), cx = tx & 31, cy = ty % 30;
+        const uint8_t at = c.nt[size_t(nt * 0x400 + 0x3C0 + (cy >> 2) * 8 + (cx >> 2))];
+        *pal = uint8_t((at >> (((cy & 2) << 1) | (cx & 2))) & 3);
+        return c.nt[size_t(nt * 0x400 + cy * 32 + cx)];
+    };
+    for (int y = 32; y < 176; y += 16)
+        for (int x = 16; x < 240; x += 16) {
+            const int tx = (s.x >> 3) + (x >> 3), ty = ((y0 + y) >> 3) & ~1;
+            std::array<uint8_t, 5> b{};
+            for (int q = 0; q < 4; ++q) b[size_t(q)] = tile((tx & ~1) + (q >> 1), ty + (q & 1), &b[4]);
+            // Scenery: four different tiles, with at least two colours in three of them.
+            int drawn = 0;
+            for (int q = 0; q < 4; ++q) {
+                uint8_t lo = 0, hi = 0;
+                bool mixed = false;
+                for (int r = 0; r < 16; ++r) (r < 8 ? lo : hi) |= chr[size_t(base + b[size_t(q)] * 16 + r)];
+                for (int r = 1; r < 8 && !mixed; ++r)
+                    mixed = chr[size_t(base + b[size_t(q)] * 16 + r)] != chr[size_t(base + b[size_t(q)] * 16)];
+                drawn += (lo || hi) && mixed;
+            }
+            if (drawn >= 3 && b[0] != b[1] && b[0] != b[2] && b[1] != b[3]) ++seen[b];
+        }
+    int best = 3;  // (at least a few of it on the map)
+    for (const auto& [b, k] : seen)
+        if (k > best) {
+            best = k;
+            for (int q = 0; q < 4; ++q) c.bg.side_tile[size_t(q)] = b[size_t(q)];
+            c.bg.side_pal = b[4];
+            c.bg.side_end = 188, c.bg.side_top = 28;
+        }
+}
+
 void fill(Nes& n, nes::FrameCapture& c) {
     nes::WideBg& bg = c.bg;
     bg.valid = false;
     bg.pillars = true;
+    bg.side_end = bg.side_top = bg.rows_end = 0;
     const uint8_t* ram = n.ram();
     const int tileset = ram[0x070A];
+    if (tileset == 0) map_sides(c);
+    // (Vertical levels stay blurred: they wrap around, so nothing may look like a floor out there.)
+    if (tileset == 7) {
+        // Toad houses: their own wall block (at the left edge, half way up) on both sides.
+        const nes::LineScroll s = nes::line_scroll(c, 64);
+        if (s.rendering && !c.chr.empty()) {
+            const int ty = ((linear_row(c, 64) >> 3) & ~1) % 60, nt = ty >= 30 ? 2 : 0, cy = ty % 30;
+            for (int q = 0; q < 4; ++q) bg.side_tile[size_t(q)] = c.nt[size_t(nt * 0x400 + (cy + (q & 1)) * 32 + (q >> 1))];
+            bg.side_pal = uint8_t((c.nt[size_t(nt * 0x400 + 0x3C0 + (cy >> 2) * 8)] >> ((cy & 2) << 1)) & 3);
+            bg.side_line = 64;
+            bg.side_end = 192;
+        }
+    }
     size_t prg_size = 0;
     const uint8_t* prg = n.mapper()->prg_rom(&prg_size);
     if (!prg || tileset == 0 || tileset >= kTilesets || kBankTable + kTilesets > prg_size) return;
@@ -581,20 +642,283 @@ void fill(Nes& n, nes::FrameCapture& c) {
         }
     }
     if (seen < 200 || same * 10 < seen * 7) return;  // not a level drawn like this (or not drawn yet)
+    if (bg.level_w < 256 + 2 * kExt) {               // a one-screen room: its sides are filled
+        if (bg.level_w == 256 && bg.level_x == 0 && tileset != 7 && tileset != 15 && tileset != 18 && !ram[0x03EF]) {
+            bg.rows_end = 192;
+            auto block = [&](int side, int k, int row) {  // the k-th block from the edge
+                const int c8 = (side ? 15 - k : k) * 2 - bg.col0;
+                std::array<int, 4> b{};
+                for (int q = 0; q < 4; ++q) {
+                    const size_t at = size_t((c8 + (q >> 1)) * nes::WideBg::kRows + row * 2 + (q & 1));
+                    b[size_t(q)] = bg.tile[at] | bg.pal[at] << 8;
+                }
+                return b;
+            };
+            for (int side = 0; side < 2; ++side) {
+                auto& rep = bg.row_repeat[size_t(side)];
+                for (int row = 0; row < 27; ++row) {
+                    const auto a = block(side, 0, row), b = block(side, 1, row);
+                    rep[size_t(row)] = a == b ? 16 : a == block(side, 2, row) && b == block(side, 3, row) ? 32 : 0;
+                }
+                // Throne rooms: the wall or the pillars. Underground: the rock (8 px, which leaves
+                // out the edge toward the room inside).
+                if (tileset == 2 || tileset == 14)
+                    for (auto& n16 : rep)
+                        if (!n16) n16 = tileset == 2 ? 16 : 8;
+                // A wall's block repeats even where the room's inside is right beside it.
+                const auto plain = rep;
+                for (int row = 0; row < 27; ++row)
+                    for (int other = 0; other < 27 && !rep[size_t(row)]; ++other)
+                        if (plain[size_t(other)] == 16 && block(side, 0, other) == block(side, 0, row)) rep[size_t(row)] = 16;
+            }
+        }
+        return;
+    }
     bg.valid = true;
     bg.pillars = false;
 }
 }  // namespace smb3
 
+// ---- Super Mario Bros. 2 -----------------------------------------------------------------
+// The level is in cartridge RAM: $6000, $F0 bytes per screen (15 rows of 16 tiles of 16x16), up
+// to 10 screens; Subspace and jars are one screen at $0700 ("screen" 10). A tile's palette is its
+// top 2 bits, which also pick one of four tables of 8x8 tiles (upper left, upper right, lower
+// left, lower right).
+// RAM (Xkeeper0's names): the screen's left edge $04BE:$04C0, IsHorizontalLevel $EC, the level's
+// last screen $053F, InSubspaceOrJar $0628. Objects: 9 slots (0-4 from the level), EnemyState
+// $51,X, ObjectXHi/XLo $15/$29,X: all of them, projectiles too, keep their full position.
+// Horizontal levels stop the player at their ends; vertical ones are a screen wide and wrap.
+namespace smb2 {
+constexpr uint32_t kQuads = 15 * 0x2000 + 0x17E9;  // $F7E9: the four tables' addresses (low bytes, high bytes)
+constexpr uint16_t kAreaInit = 0x801E;     // PRG002: INC $04AE, as an area's objects start
+constexpr uint16_t kRel = 0x9AD7;          // PRG002: STA SpriteTempScreenX (A: X - the screen's left edge)
+constexpr uint16_t kObjectsDone = 0x81F5;  // PRG002: LDA $04B9, after the last object
+constexpr uint16_t kPlayerX = 0xF350;      // LDA PlayerScreenX, drawing the player
+constexpr uint16_t kOffscreen = 0x88DF;    // PRG002: RTS, $EE is the object's columns past the screen's edges
+constexpr uint16_t kSpawnCol = 0x8279;     // PRG002: CMP #$0A (A/$06:$05 is the level column to test)
+constexpr uint16_t kSpawnId = 0x82B6;      // PRG002: CMP $05 (A: an object's column; ($CC),Y: its id)
+constexpr uint16_t kRemove = 0x8984;       // PRG002: LDA ObjectXLo,X, with the bounds at $00:$01 and $02:$03
+constexpr uint16_t kFlyIn = 0x8B78;        // PRG002: STY $01, after a generator placed an Albatoss at an edge
+constexpr uint16_t kMeterX = 0xBE74;       // PRG003: STA SpriteDMAArea+3,Y, the life meter's x
+constexpr uint16_t kFlyStart = 0x923F;     // PRG002: RTS, after an Albatoss was moved to an edge
+constexpr uint16_t kDmas[] = {0xEB4C, 0xEB6E, 0xEBAB};
+// The game's behaviour must not depend on the window's shape: always the widest view.
+constexpr int kExt = 71, kView = 256 + 2 * kExt;
+
+int screen_left(const uint8_t* ram) { return ram[0x04BE] * 256 + ram[0x04C0]; }
+bool wide_level(const uint8_t* ram) {  // a horizontal level wider than the view
+    return ram[0xEC] != 0 && ram[0x04BE] < 10 && ram[0x053F] >= 1 && ram[0x053F] < 10 && ram[0x0628] == 0;
+}
+int view_left(const uint8_t* ram) {
+    nes::WideBg bg;
+    bg.level_x = screen_left(ram);
+    bg.level_w = (ram[0x053F] + 1) * 256;
+    return bg.view_left(kExt);
+}
+int free_slots(const uint8_t* ram) {
+    int n = 0;
+    for (int i = 0; i < 5; ++i) n += ram[0x51 + i] == 0;
+    return n;
+}
+int object_x(const uint8_t* ram, int x) { return ram[0x15 + x] * 256 + ram[0x29 + x]; }
+void move_object(uint8_t* ram, int x, int by) {
+    const int v = object_x(ram, x) + by;
+    ram[0x15 + x] = uint8_t(v >> 8);
+    ram[0x29 + x] = uint8_t(v);
+}
+
+// The game tests one 16-px column of the level's object list per frame, just past the edge it's
+// moving toward. Here the view's edges get the same test: every column once as it comes near,
+// then the game's own and the view's in turn. Only while a slot stays spare.
+void spawn_column(Nes& n) {
+    auto& cpu = n.cpu();
+    uint8_t* ram = n.ram();
+    auto& s = n.ppu().wide_scratch;
+    s.view_pass = 0;
+    if (!wide_level(ram)) {
+        s.swept_valid = 0;
+        return;
+    }
+    const int scroll = screen_left(ram), left = view_left(ram), level_w = (ram[0x053F] + 1) * 256;
+    const int to_r = (left + kView + 16) & ~15, to_l = (left - 32) & ~15;
+    if (!s.swept_valid || std::abs(to_r - s.swept_right) > 256 || std::abs(to_l - s.swept_left) > 256) {
+        s.swept_valid = 1;
+        s.swept_right = int16_t((scroll + 280) & ~15);
+        s.swept_left = int16_t((scroll - 32) & ~15);
+    }
+    int col;
+    if (s.swept_right < to_r) col = s.swept_right += 16;
+    else if (s.swept_left > to_l) col = s.swept_left -= 16;
+    else if (ram[0x10] & 1) return;  // (the frame counter) the game's own column
+    else col = ram[0x6E] == 2 ? to_l : to_r;
+    s.swept_right = std::min<int16_t>(s.swept_right, int16_t(to_r));
+    s.swept_left = std::max<int16_t>(s.swept_left, int16_t(to_l));
+    if (col < 0 || col >= level_w || free_slots(ram) < 2) return;
+    s.view_pass = 1;
+    ram[0x05] = uint8_t(col);
+    ram[0x06] = cpu.a = uint8_t(col >> 8);
+}
+
+void hook(void*, Nes& n, uint16_t pc) {
+    auto& cpu = n.cpu();
+    uint8_t* ram = n.ram();
+    auto& s = n.ppu().wide_scratch;
+    const int x = cpu.x;
+    if (pc == kRel && x < 9 && code_is(n, pc, {0x8D, 0x29, 0x04})) {
+        s.rel_set = 0;  // only the object being drawn
+        const int rel = ram[0xEC] ? int16_t(object_x(ram, x) - screen_left(ram)) : ram[0x29 + x];
+        note_relative(n, x, rel, cpu.a);
+    } else if (pc == kObjectsDone && code_is(n, pc, {0xAD, 0xB9, 0x04})) {
+        s.rel_set = 0;
+    } else if (pc == kPlayerX && code_is(n, pc, {0xAD, 0x28, 0x04})) {
+        s.rel_set = 0;  // (the player is always on the original screen)
+    } else if (pc == kOffscreen && x < 9 && code_is(n, uint16_t(pc - 3), {0x88, 0x10, 0xDC, 0x60})) {
+        // "On screen" for an object, to the code that draws it and the few that act on it: in view.
+        if (wide_level(ram)) {
+            const int at = object_x(ram, x), left = view_left(ram);
+            if (at > left - 64 && at < left + kView + 16) ram[0xEE] = 0;
+        }
+    } else if (pc == kMeterX && code_is(n, pc, {0x99, 0x03, 0x02})) {
+        s.hud_next = 1;
+    } else if (pc == kAreaInit && code_is(n, pc, {0xEE, 0xAE, 0x04})) {
+        s.swept_valid = s.view_pass = 0;
+    } else if (pc == kSpawnCol && code_is(n, pc, {0xC9, 0x0A, 0xB0, 0x2E})) {
+        spawn_column(n);
+    } else if (pc == kSpawnId && code_is(n, pc, {0xC5, 0x05, 0xD0, 0xE7})) {
+        // Ids $47-$5B are events (generators and the like): the game's own time only.
+        const uint8_t id = n.mapper()->cpu_read(uint16_t((ram[0xCC] | ram[0xCD] << 8) + cpu.y), 0);
+        if (s.view_pass && id >= 0x47 && id < 0x5C) cpu.a = uint8_t(~ram[0x05]);
+    } else if (pc == kRemove && x < 9 && code_is(n, pc, {0xB5, 0x29, 0xC5, 0x01})) {
+        // Removal bounds (48 px past the screen; their high bytes are kept + 1) move out with the
+        // view, while a slot is free.
+        if (wide_level(ram) && free_slots(ram) > 0) {
+            const int left = view_left(ram), scroll = screen_left(ram);
+            add16(ram, 0x00, 0x01, left - scroll);
+            add16(ram, 0x02, 0x03, left + kView - (scroll + 256));
+        }
+    } else if ((pc == kFlyIn && x < 9 && code_is(n, pc, {0x84, 0x01, 0xA9, 0x0A})) ||
+               (pc == kFlyStart && x < 9 && code_is(n, uint16_t(pc - 2), {0x95, 0x15, 0x60}))) {
+        if (wide_level(ram)) {
+            const int left = view_left(ram), scroll = screen_left(ram), rel = int16_t(object_x(ram, x) - scroll);
+            if (rel < 0) move_object(ram, x, left - scroll);
+            else if (rel >= 240) move_object(ram, x, left + kView - (scroll + 256));
+        }
+    } else {
+        for (uint16_t d : kDmas)
+            if (pc == d && code_is(n, pc, {0x8D, 0x14, 0x40})) {
+                // (A frame that isn't ready shows the buffer as far as it got: go on with the object.)
+                const auto rel_set = s.rel_set;
+                buffer_done(n, uint16_t(cpu.a << 8), nes::WideInfo::kNone, 0, nes::WideInfo::kNone, 0, false);
+                n.ppu().wide.hud = s.hud;
+                s.rel_set = ram[0xEB] ? rel_set : 0;
+            }
+    }
+}
+const std::vector<uint16_t> kPcs{kAreaInit, kRel, kObjectsDone, kPlayerX, kOffscreen, kSpawnCol, kSpawnId,
+                                 kRemove, kFlyIn, kFlyStart, kMeterX, 0xEB4C, 0xEB6E, 0xEBAB};
+
+void write(void*, Nes& n, uint16_t addr, uint8_t v) {
+    auto& s = n.ppu().wide_scratch;
+    // Every sprite written while an object is handled is that object's.
+    if ((addr & 3) != 3) return;
+    const int i = (addr >> 2) & 63;
+    s.hud = (s.hud & ~(uint64_t(1) << i)) | uint64_t(s.hud_next) << i;
+    s.hud_next = 0;
+    s.x[size_t(i)] = s.rel_set ? int16_t(s.rel16[s.rel_last] + s8(v - s.rel8[s.rel_last])) : int16_t(v);
+}
+
+void fill(Nes& n, nes::FrameCapture& c) {
+    nes::WideBg& bg = c.bg;
+    bg.valid = false;
+    bg.pillars = true;
+    bg.side_end = bg.side_top = bg.rows_end = 0;
+    const uint8_t* ram = n.ram();
+    size_t prg_size = 0;
+    const uint8_t* prg = n.mapper()->prg_rom(&prg_size);
+    const nes::LineScroll s0 = nes::line_scroll(c, 100);
+    if (!prg || prg_size < 16 * 0x2000 || !s0.rendering) return;
+    if (!(ram[0x0100] & 0x80)) {  // title, player select, title cards: their own border goes on
+        if (ram[0x0100] == 0 || (s0.x & 255)) return;
+        bg.rows_end = 240;
+        for (auto& side : bg.row_repeat) side.fill(16);
+        return;
+    }
+    if (!ram[0xEC]) return;  // (vertical levels wrap around: nothing may look like a floor out there)
+    const bool one_screen = ram[0x04BE] == 10;  // Subspace, jars
+    const int pages = one_screen ? 1 : ram[0x053F] + 1;
+    if (pages > 10) return;
+    bg.line_end = 240;
+    bg.hud_line = 240;
+    bg.level_w = pages * 256;
+    // The PPU's x is the scroll modulo 256 as it was drawn; RAM may already be a frame ahead.
+    const int ram_x = one_screen ? ram[0x04C0] : screen_left(ram);
+    bg.level_x = ram_x + int8_t(uint8_t(s0.x - ram_x));
+    if (bg.level_x < 0 || bg.level_x > bg.level_w - 256) return;
+
+    size_t quads[4];
+    for (int t = 0; t < 4; ++t) quads[t] = 15 * 0x2000 + (size_t(prg[kQuads + size_t(t)] | prg[kQuads + 4 + size_t(t)] << 8) & 0x1FFF);
+    auto level_tile = [&](int col, int row) -> uint8_t {
+        const int at = (one_screen ? 0x0700 : 0x6000 + (col >> 4) * 0xF0) + row * 16 + (col & 15);
+        return one_screen ? ram[at] : n.mapper()->cpu_read(uint16_t(at), 0);
+    };
+    bg.col0 = (bg.level_x >> 3) - 20;
+    bg.cols = 32 + 40 + 1;
+    bg.tile.assign(size_t(bg.cols * nes::WideBg::kRows), 0);
+    bg.pal.assign(bg.tile.size(), 0);
+    int seen = 0, same = 0;
+    for (int k = 0; k < bg.cols; ++k) {
+        const int col8 = bg.col0 + k;
+        if (col8 < 0 || col8 * 8 >= bg.level_w) continue;
+        const int sx = col8 * 8 - bg.level_x, plane = ((s0.x + sx) >> 3) & 63;
+        for (int r = 0; r < nes::WideBg::kRows; ++r) {
+            const int r30 = r % 30;  // (a shaken screen shows the rows again below)
+            const uint8_t t = level_tile(col8 >> 1, r30 >> 1);
+            const uint8_t tile = prg[quads[t >> 6] + size_t(t & 63) * 4 + size_t((r30 & 1) * 2 + (col8 & 1))];
+            bg.tile[size_t(k * nes::WideBg::kRows + r)] = tile;
+            bg.pal[size_t(k * nes::WideBg::kRows + r)] = uint8_t(t >> 6);
+            // Check it against the game's own nametable, well inside the screen.
+            if (r >= 30 || sx < 16 || sx > 232) continue;
+            ++seen;
+            same += c.nt[size_t((plane >> 5) * 0x400 + r * 32 + (plane & 31))] == tile;
+        }
+    }
+    if (seen < 200 || same * 10 < seen * 7) return;  // not a level (or not drawn yet)
+    if (bg.level_w < 256 + 2 * kExt) {               // a one-screen room: its sides are filled
+        if (bg.level_x == 0) {
+            // Each row's solid edge block goes on (mirrored, a wall would show a room past it); other
+            // things are mirrored, up to the first empty tile. Jars: the edge block, always.
+            auto solid = [&](uint8_t t) {
+                const size_t at = 15 * 0x2000 + 0x164E + size_t(t >> 6);  // ($F64E: where each kind starts in each 64 tiles)
+                return t >= prg[at + 4];
+            };
+            const bool jar = ram[0x0628] == 1;
+            bg.rows_end = 240;
+            auto block = [&](int side, int k, int row) { return level_tile(side ? 15 - k : k, row); };
+            for (int side = 0; side < 2; ++side)
+                for (int row = 0; row < 27; ++row) {
+                    const int r = row % 15;
+                    const auto a = block(side, 0, r), b = block(side, 1, r);
+                    bg.row_repeat[size_t(side)][size_t(row)] =
+                        a != b && a == block(side, 2, r) && b == block(side, 3, r) ? 32 : jar || a == b || solid(a) ? 16 : 0;
+                }
+        }
+        return;
+    }
+    bg.valid = true;
+    bg.pillars = false;
+}
+}  // namespace smb2
+
 }  // namespace
 
 void nes_wide_fill(GameId game, Nes& nes, nes::FrameCapture& c) {
     if (game == GameId::SMB3) smb3::fill(nes, c);
+    else if (game == GameId::SMB2USA) smb2::fill(nes, c);
     else c.bg.valid = c.bg.pillars = false;
 }
 
 bool nes_set_widescreen(GameId game, Nes& nes, bool on) {
-    if (game != GameId::SMB1 && game != GameId::SMB3) return false;
+    if (game != GameId::SMB1 && game != GameId::SMB3 && game != GameId::SMB2USA) return false;
     if (!on) {
         nes.set_pc_hooks(Nes::kHookWide, {}, nullptr, nullptr);
         nes.set_write_hook(0, 0, nullptr, nullptr);
@@ -604,6 +928,11 @@ bool nes_set_widescreen(GameId game, Nes& nes, bool on) {
     if (game == GameId::SMB3) {
         nes.set_pc_hooks(Nes::kHookWide, smb3::kPcs, &smb3::hook, nullptr);
         nes.set_write_hook(0x0200, 0x02FF, &smb3::write, nullptr);
+        return true;
+    }
+    if (game == GameId::SMB2USA) {
+        nes.set_pc_hooks(Nes::kHookWide, smb2::kPcs, &smb2::hook, nullptr);
+        nes.set_write_hook(0x0200, 0x02FF, &smb2::write, nullptr);
         return true;
     }
     nes.set_pc_hooks(Nes::kHookWide, smb1::kPcs, &smb1::hook, nullptr);

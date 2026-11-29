@@ -1025,7 +1025,7 @@ constexpr SettingRow kSettingRows[] = {
     {"RUN-AHEAD", &Settings::run_ahead,
      "Shows the game one frame ahead, so the smooth picture adds no delay. Only with Smooth Picture."},
     {"WIDESCREEN", &Settings::widescreen,
-     "Shows more of the level on 16:9 and 16:10 screens (Super Mario Bros. so far). Only with Smooth Picture."},
+     "Shows more of the level on 16:9 and 16:10 screens (SMB, SMB3 and SMW so far). Only with Smooth Picture."},
     {"SEPARATE SOUND", &Settings::separate_sound,
      "Music and sound effects play side by side: an effect never cuts out the music."},
     {"NO SLOWDOWN", &Settings::no_slowdown, "Crowded screens keep full speed instead of slowing down."},

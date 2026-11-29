@@ -57,7 +57,7 @@ EnhancedNesView::~EnhancedNesView() {
     for (SDL_Texture* t : strips_) SDL_DestroyTexture(t);
     for (SDL_Texture* t : masked_tex_)
         if (t) SDL_DestroyTexture(t);
-    for (SDL_Texture* t : {back_, sprites_, scene_})
+    for (SDL_Texture* t : {back_, sprites_, scene_, side_tex_})
         if (t) SDL_DestroyTexture(t);
 }
 
@@ -206,6 +206,42 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
             return;
         }
         int x0 = 0, x1 = row_w;
+        if (ext > 0 && C.bg.pillars && line < C.bg.rows_end) {
+            // A one-screen room: what touches its edges goes on, mirrored, up to the first empty tile.
+            const int scroll = int(std::floor(pos[line].x));
+            const int ly = ((((py >> 8) & 1) * 240 + (py & 255)) % 480 + 480) % 480;
+            for (int side = 0; side < 2; ++side) {
+                if (const int every = (ly >> 4) < 27 ? C.bg.row_repeat[size_t(side)][size_t(ly >> 4)] : 0) {
+                    for (int t = 0; t * 8 < ext; ++t) {
+                        const int at = side ? 32 - every / 8 + t % (every / 8) : every / 8 - 1 - t % (every / 8);
+                        uint8_t tpix[8], tp = 0;
+                        nes::bg_tile_row(C, line, (scroll >> 3) + at, py, tpix, &tp);
+                        for (int k = 0; k < 8; ++k) {
+                            const int x = (side ? ext + 256 + t * 8 : ext - 8 - t * 8) + k;
+                            if (x >= 0 && x < row_w && tpix[k]) row[x] = rgba(cl, pal_entry(cl, tp * 4 + tpix[k]));
+                        }
+                    }
+                    continue;
+                }
+                for (int t = 0; t * 8 < ext; ++t) {
+                    const int col = (scroll >> 3) + (side ? 31 - t : t);
+                    uint8_t tpix[8], tp = 0;
+                    bool empty = true;
+                    for (int k = 0; k < 8 && empty; ++k) {
+                        nes::bg_tile_row(C, line, col, (py & ~7) | k, tpix, &tp);
+                        empty = std::all_of(tpix, tpix + 8, [](uint8_t p) { return p == 0; });
+                    }
+                    if (empty) break;
+                    nes::bg_tile_row(C, line, col, py, tpix, &tp);
+                    for (int k = 0; k < 8; ++k) {
+                        const int x = side ? ext + 256 + t * 8 + k : ext - 1 - t * 8 - k;
+                        const uint8_t p = tpix[side ? 7 - k : k];
+                        if (x >= 0 && x < row_w && p) row[x] = rgba(cl, pal_entry(cl, tp * 4 + p));
+                    }
+                }
+            }
+            x0 = ext, x1 = ext + 256;
+        }
         if (line < hud_top) x0 = ext, x1 = ext + 264;
         const bool edge = area_edge && line >= hud_top;
         const int start = edge ? (nes::line_scroll(C, line).x + C.wide.area_start) & 511 : 0;  // the area's x 0 in the plane
@@ -284,7 +320,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                 by = py + (y - py) * alpha;
             }
         }
-        bx += ext - shift;  // into scene coordinates
+        bx += (wide && (C.wide.hud >> i & 1)) ? ext : ext - shift;  // into scene coordinates
         // Its pixels: each row with the palette and CHR banks of the line it's drawn on, as the
         // PPU fetches them (SMB3 switches banks for its status bar, where a sprite's lower rows
         // then come out blank).
@@ -425,7 +461,8 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     // widescreen: the column is inside the picture there, and the level is drawn past it.
     for (int y = crop_y; y < crop_y + crop_h; ++y) {
         const auto& cl = C.lines[size_t(y)];
-        const bool original = ext == 0 || C.bg.pillars || (level && y >= C.bg.hud_line);  // these lines keep the original width
+        const bool joined = ext > 0 && C.bg.pillars && (y < C.bg.rows_end || (C.bg.side_top == 0 && y < C.bg.side_end));  // (the sides meet it)
+        const bool original = !joined && (ext == 0 || C.bg.pillars || (level && y >= C.bg.hud_line));  // these lines keep the original width
         if (original && (cl.mask & 0x18) && !(cl.mask & 0x02) && !pos[y].raw) {
             const int ya = int(std::lround(top + y * sy)), yb = int(std::lround(top + (y + 1) * sy));
             SDL_FRect d{float(ext * sx), float(ya), float(8 * sx), float(yb - ya)};
@@ -438,11 +475,49 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     draw_bands(true);  // raw lines: exactly as the PPU drew them, over everything
     // Black sides: beside the status bar, and where this game has no wide picture (map, vertical levels).
     if (ext > 0 && (C.bg.pillars || level)) {
-        const int y0 = level ? C.bg.hud_line : 0;
+        const int y0 = level ? C.bg.hud_line : C.bg.rows_end;
         SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
         for (int x : {0, ext + 256}) {
             const SDL_FRect side{float(x * kScale), float(y0 * kScale), float(ext * kScale), float((240 - y0) * kScale)};
             if (y0 < 240) SDL_RenderFillRect(r, &side);
+        }
+        // A pattern of the place's own (a world map's scenery), out of reach and fading.
+        if (C.bg.pillars && C.bg.side_end > 0 && !C.chr.empty()) {
+            if (!side_tex_) side_tex_ = make_texture(16, 16);
+            const auto& sl = C.lines[size_t(C.bg.side_line)];
+            const auto& chr = C.chr[std::min<size_t>(sl.chr, C.chr.size() - 1)];
+            const int base = (sl.ctrl & 0x10) ? 0x1000 : 0;
+            uint32_t px16[256];
+            for (int py = 0; py < 16; ++py)
+                for (int px = 0; px < 16; ++px) {
+                    const int a = base + C.bg.side_tile[size_t((px >> 3) * 2 + (py >> 3))] * 16 + (py & 7), bit = 7 - (px & 7);
+                    const int p = ((chr[size_t(a)] >> bit) & 1) | (((chr[size_t(a + 8)] >> bit) & 1) << 1);
+                    px16[py * 16 + px] = rgba(sl, pal_entry(sl, p ? C.bg.side_pal * 4 + p : 0)) | 0xFF000000u;
+                }
+            SDL_UpdateTexture(side_tex_, nullptr, px16, 16 * 4);
+            // In step with the picture's own rows.
+            const int lin = linear_y(nes::line_scroll(C, C.bg.side_line));
+            const int first = -(((lin - C.bg.side_line) % 16 + 16) % 16);
+            const SDL_Rect lines_only{0, 0, W * kScale, C.bg.side_end * kScale};
+            for (int side = 0; side < 2; ++side) {
+                // (A map's: as high as its frame.)
+                SDL_Rect area2{side ? (ext + 256) * kScale : 0, C.bg.side_top * kScale, ext * kScale, (C.bg.side_end - C.bg.side_top) * kScale};
+                SDL_SetRenderClipRect(r, &area2);
+                for (int y = first; y < C.bg.side_end; y += 16)
+                    for (int k = 0; k * 16 < ext + 16; ++k) {
+                        const int x = side ? ext + 256 + k * 16 : ext - 16 - k * 16;
+                        const SDL_FRect d{float(x * kScale), float(y * kScale), float(16 * kScale), float(16 * kScale)};
+                        SDL_RenderTexture(r, side_tex_, nullptr, &d);
+                    }
+            }
+            SDL_SetRenderClipRect(r, &lines_only);
+            SideFill::fade(r, 0, float(ext * kScale), 0, float(C.bg.side_end * kScale), 0.8f);
+            SideFill::fade(r, float(W * kScale), float((ext + 256) * kScale), 0, float(C.bg.side_end * kScale), 0.8f);
+            SDL_SetRenderClipRect(r, &clip);
+        }
+        if (C.bg.pillars && C.bg.rows_end > 0) {
+            SideFill::fade(r, 0, float(ext * kScale), 0, float(C.bg.rows_end * kScale), 0.7f);
+            SideFill::fade(r, float(W * kScale), float((ext + 256) * kScale), 0, float(C.bg.rows_end * kScale), 0.7f);
         }
         // The few lines where the game switches to its status bar are half playfield: black.
         int y1 = y0;
@@ -455,15 +530,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     // (`from`: the picture's edge, `to`: the boundary, scene pixels.)
     auto fade = [&](float from, float to) {
         const float top_y = float(crop_y * kScale), bot_y = float((level ? std::min(crop_y + crop_h, C.bg.hud_line) : crop_y + crop_h) * kScale);
-        const SDL_FColor dark{0, 0, 0, kFadeMax}, clear{0, 0, 0, 0};
-        const SDL_Vertex v[4] = {{{from, top_y}, dark, {0, 0}}, {{to, top_y}, clear, {0, 0}},
-                                 {{to, bot_y}, clear, {0, 0}}, {{from, bot_y}, dark, {0, 0}}};
-        const int idx[6] = {0, 1, 2, 0, 2, 3};
-        SDL_BlendMode old_blend;
-        SDL_GetRenderDrawBlendMode(r, &old_blend);
-        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
-        SDL_RenderGeometry(r, nullptr, v, 4, idx, 6);
-        SDL_SetRenderDrawBlendMode(r, old_blend);
+        SideFill::fade(r, from, to, top_y, bot_y, kFadeMax);
     };
     if (wide && !C.bg.pillars) {
         const double l = ext + C.wide.wall_left - shift, rr = ext + C.wide.wall_right - shift;
@@ -474,6 +541,18 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
 
     // The finished picture, cropped to the visible lines, into the window.
     SDL_SetRenderTarget(r, prev_target);
+    if (ext > 0 && C.bg.pillars && C.bg.side_end == 0 && C.bg.rows_end == 0) {
+        // No design for this one: the picture on a blurred copy of itself.
+        const float s1 = out.w / float(W);
+        const SDL_FRect mid{float(ext * kScale), float(crop_y * kScale), float(256 * kScale), float(crop_h * kScale)};
+        const SDL_FRect at{out.x + ext * s1, out.y, 256 * s1, out.h};
+        SDL_Rect whole{int(std::floor(out.x)), int(std::floor(out.y)), int(std::ceil(out.w)), int(std::ceil(out.h))};
+        SDL_SetRenderClipRect(r, &whole);
+        fill_.blurred(r, scene_, mid, out);
+        SDL_SetRenderClipRect(r, nullptr);
+        SDL_RenderTexture(r, scene_, &mid, &at);
+        return;
+    }
     const SDL_FRect src{0, float(crop_y * kScale), float(W * kScale), float(crop_h * kScale)};
     SDL_RenderTexture(r, scene_, &src, &out);
 }

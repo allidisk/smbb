@@ -13,6 +13,7 @@
 
 #include "classic/core.hpp"
 #include "classic/lives.hpp"
+#include "classic/widescreen.hpp"
 #include "classic/no_slowdown.hpp"
 #include "classic/snes_sound_split.hpp"
 #include "libretro.h"
@@ -71,6 +72,7 @@ public:
         if (recompiled_) {
             rt816::set_no_slowdown(false, {});  // (process-wide: not for the next game)
             rt816::set_pc_hooks({}, nullptr, nullptr);
+            rt816::set_wide_hooks({}, nullptr);
             rt816::install(nullptr);
         }
         if (capturing_) rt816::set_ppu_capture(nullptr);
@@ -213,7 +215,20 @@ public:
         port_log_.clear();
         if (++frames_ % 60 == 0) flush_save();
         hide_castle_intro_line();
+        if (capture_) {
+            if (wide_) smw_wide_fill(*capture_);
+            else capture_->wide = {};
+        }
     }
+    // Widescreen (classic/widescreen.hpp): recompiled only.
+    bool set_widescreen(bool on) override {
+        if (!recompiled_) return false;
+        wide_ = on;
+        smw_set_widescreen(on);
+        return true;
+    }
+    bool widescreen() const override { return wide_; }
+    bool wide_ = false;
     // SMW's castle intro (Mario walking up to the gate) draws its background on 223 of the 224
     // lines: the last one shows the layer's top row (sky), which a TV's overscan hid. While it
     // plays (in a level, PlayerAnimation $71 = $0A), the last line repeats the one above, in

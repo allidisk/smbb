@@ -18,6 +18,7 @@
 #include <memory>
 #include <vector>
 
+#include "app/sides.hpp"
 #include "snes/capture.hpp"
 
 namespace smbg {
@@ -29,6 +30,7 @@ public:
 
     struct Options {
         bool interpolate = true;
+        int wide = 0;  // widescreen (M7): extra pixels on each side of the original 256 (0-72)
     };
     Options options;
 
@@ -55,6 +57,7 @@ private:
     snes::FrameCapture prev_, cur_;
     int have_ = 0;               // frames received (0, 1, 2+)
     bool frame_dirty_ = true;    // cur_'s VRAM / palettes / raw lines not uploaded yet
+    SideFill fill_;
     std::vector<int> pair_;      // cur_ sprite -> prev_ sprite it moved from, or -1
 };
 

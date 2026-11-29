@@ -1,0 +1,297 @@
+// Widescreen for Super Mario World (M7). See classic/widescreen.hpp.
+//
+// The whole level is in work RAM: $7EC800 (Map16 numbers, low bytes) and $7FC800 (high), $1B0
+// bytes per screen (27 rows of 16 tiles of 16x16). A Map16 number's four 8x8 tiles (upper left,
+// lower left, upper right, lower right; tilemap words) are in bank $0D, at the address in the
+// table at $7E0FBE. RAM (SMWDisX names): GameMode $0100, LevelModeSetting flags $5B (bit 0:
+// vertical), Layer1XPos $1A, Layer1YPos $1C, LastScreenHoriz $5E, HorizLayer2Setting $1413.
+#include <algorithm>
+#include <cstdlib>
+#include <initializer_list>
+#include <vector>
+
+#include "classic/widescreen.hpp"
+#include "runtime/snes/runner.hpp"
+#include "snes/capture.hpp"
+
+namespace smbg {
+namespace {
+
+constexpr int kHudLines = 37;  // the status bar's rows (the game's IRQ ends it at line $24)
+
+// Tilemap word address of a 64x64-tile layer's tile.
+int tilemap_at(const snes::BgRegs& b, int tx, int ty) {
+    tx &= b.screen_size & 1 ? 63 : 31;
+    ty &= b.screen_size & 2 ? 63 : 31;
+    int a = b.screen + (ty & 31) * 32 + (tx & 31);
+    if (tx & 32) a += 0x400;
+    if (ty & 32) a += b.screen_size == 3 ? 0x800 : 0x400;
+    return a & 0x7FFF;
+}
+
+// ---- Sprites (SMWDisX names) --------------------------------------------------------------
+// SpriteStatus $14C8,X (12 slots; which ones a level's sprites may use depends on
+// SpriteMemorySetting $1692), SpriteXPosLow/High $E4/$14E0,X, SpriteLoadStatus $1938,X.
+// The game keeps 16-bit positions for nearly everything and OAM x has 9 bits, so things need
+// only be let through: what's drawn, and where sprites appear and go. Interactions keep
+// looking at the original screen (SpriteOffscreenX $15A0,X is left alone).
+// Nothing is remembered from one frame to the next, so save states, rewind and run-ahead
+// need nothing from here.
+constexpr int kExt = 71, kView = 256 + 2 * kExt;  // always the widest view, whatever the window
+// GetDrawInfo in banks 1, 2, 3 and one of bank 2's own: CMP #$0180 (A, 16 bits: x on screen + 64).
+constexpr uint32_t kDraw[] = {0x01A388, 0x02D39B, 0x03B783, 0x02FCA2};
+constexpr uint32_t kSpawn = 0x02A828;     // LoadSprFromLevel: STA $01 (the column to test is A:$00)
+constexpr uint32_t kSpawnCmp = 0x02A852;  // CMP $00 (A: a listed sprite's column; Y: its data)
+constexpr uint32_t kSweepOn = 0x02A757, kSweepOff = 0x02A75A;  // around the level-load pass
+// SubOffscreen in banks 1, 2, 3: CMP SpriteXPosLow,X (A: the bound's low byte), SBC SpriteXPosHigh,X.
+constexpr uint32_t kGoneLo[] = {0x01AC64, 0x02D05E, 0x03B890}, kGoneHi[] = {0x01AC6F, 0x02D069, 0x03B89B};
+// Extended sprites (fireballs, hammers, ...) share one drawing routine, which also deletes the
+// ones off screen: SBC Layer1XPos+1, STA OAMTileXPos,Y, STA OAMTileSize,Y (bit 0: x's 9th bit).
+constexpr uint32_t kExtOff = 0x02A1BC, kExtSize = 0x02A20A;
+// The two bullet launchers: SBC Layer1XPos+1 (off screen?), CMP (too near an edge?).
+constexpr uint32_t kLaunchOff[] = {0x02B3D4, 0x02B484}, kLaunchEdge[] = {0x02B3E1, 0x02B491};
+
+bool g_sweep = false;                             // the level-load pass is running
+int g_gone_hi = 0;                                // between a removal bound's low and high byte
+bool g_ext_out = false, g_launch_out = false;     // within one sprite's code
+
+uint8_t& a8() { return reinterpret_cast<uint8_t&>(rt816::cpu_a()); }
+uint8_t* W() { return rt816::wram(); }
+int layer1_x() { return int16_t(W()[0x1A] | W()[0x1B] << 8); }
+bool in_any_level() { return W()[0x0100] == 0x14 && W()[0x0D9B] == 0; }
+bool in_level() { return in_any_level() && !(W()[0x5B] & 1); }  // a horizontal one
+int view_left() {
+    snes::WideView v;
+    v.level_x = layer1_x();
+    v.level_w = W()[0x5B] & 1 ? 512 : W()[0x5E] * 256;
+    return v.view_left(kExt);
+}
+// Slots the level's ordinary sprites may use that are free (CODE_02A8DD's search).
+int free_slots() {
+    const uint8_t y = W()[0x1692];
+    const int first = rt816::peek(0x02A773u + y), last = int8_t(rt816::peek(0x02A7ACu + y));
+    int n = 0;
+    for (int i = first; i > last && i >= 0; --i) n += W()[0x14C8 + i] == 0;
+    return n;
+}
+bool code(uint32_t pc, std::initializer_list<uint8_t> bytes) {
+    for (uint8_t b : bytes)
+        if (rt816::peek(pc++) != b) return false;
+    return true;
+}
+bool in_view(int x, int before, int after) {
+    const int left = view_left();
+    return x > left - before && x < left + kView + after;
+}
+
+void hook(void*, uint32_t pc) {
+    uint8_t* w = W();
+    const int x = rt816::cpu_x() & 0xFF;
+    for (uint32_t d : kDraw)
+        if (pc == d) {
+            if (!code(pc, {0xC9, 0x80, 0x01}) || !in_any_level()) return;
+            const int rel = int16_t(rt816::cpu_a()) - 64;
+            if (rel >= -64 - 160 && rel < 256 + 160) rt816::cpu_a() = 0x100;  // "near enough to draw"
+            return;
+        }
+    for (int k = 0; k < 3; ++k) {
+        if (pc == kGoneLo[k]) {
+            g_gone_hi = 0;
+            if (!code(pc, {0xD5, 0xE4, 0x08}) || !in_level() || free_slots() == 0) return;
+            const int left = view_left(), l1 = layer1_x();
+            const int by = (w[0x01] & 1) == 0 ? left + kView - (l1 + 256) : left - l1;  // right or left bound
+            const int v = (w[0x00] & 1) * 256 + a8() + by;
+            a8() = uint8_t(v);
+            w[0x00] = uint8_t((w[0x00] & ~1) | ((v & 0x1FF) >= 256));
+            g_gone_hi = (v - (v & 0x1FF)) / 256;
+            return;
+        }
+        if (pc == kGoneHi[k]) {
+            if (code(pc, {0xFD, 0xE0, 0x14})) a8() = uint8_t(a8() + g_gone_hi);
+            g_gone_hi = 0;
+            return;
+        }
+    }
+    for (int k = 0; k < 2; ++k) {
+        if (pc == kLaunchOff[k]) {
+            g_launch_out = false;
+            if (!code(pc, {0xE5, 0x1B, 0xD0}) || !in_level() || w[0x143E]) return;  // (auto-scroll: the original's rule)
+            const int at = w[0x179B + x] | w[0x17A3 + x] << 8, rel = at - layer1_x();
+            if ((rel < 0 || rel >= 256) && in_view(at, 8, -8) && std::abs(at - (w[0x94] | w[0x95] << 8)) < 200) {
+                a8() = uint8_t(w[0x1B] + (w[0x179B + x] >= w[0x1A] ? 0 : 1));  // "on this screen"
+                g_launch_out = true;
+            }
+            return;
+        }
+        if (pc == kLaunchEdge[k]) {
+            if (g_launch_out) a8() = 0x80;
+            g_launch_out = false;
+            return;
+        }
+    }
+    switch (pc) {
+        case kSweepOn: g_sweep = true; break;
+        case kSweepOff: g_sweep = false; break;
+        case kSpawn: {
+            // The game tests one column of the level's sprite list at a time, at the edge of the
+            // screen the camera moves toward; most of the time the view's edge is tested instead,
+            // while a slot stays spare. (The level-load pass already covers the widest view.)
+            if (g_sweep || !code(pc, {0x85, 0x01, 0xA2, 0x00}) || !in_level()) break;
+            if ((w[0x13] >> 1) % 3 == 0 || free_slots() < 2) break;
+            const int left = view_left();
+            const int col = w[0x55] == 0 ? (left - 48) & ~15 : (left + kView + 32) & ~15;
+            if (col < 0) break;
+            w[0x00] = uint8_t(col);
+            a8() = uint8_t(col >> 8);
+            break;
+        }
+        case kSpawnCmp: {
+            // Ids from $C9 (launchers, generators, scroll commands) keep the game's own timing.
+            if (g_sweep || !code(pc, {0xC5, 0x00, 0xD0}) || !in_level()) break;
+            const int dir = w[0x55] <= 2 ? w[0x55] : 2;
+            const int own = (layer1_x() + int16_t(rt816::peek(0x02A7F6u + uint32_t(dir)) | rt816::peek(0x02A7F9u + uint32_t(dir)) << 8)) & ~15;
+            if ((w[0x00] | w[0x01] << 8) == (own & 0xFFFF)) break;
+            const uint32_t ce = w[0xCE] | w[0xCF] << 8 | w[0xD0] << 16;
+            if (rt816::peek(ce + (rt816::cpu_y() & 0xFF) + 1) >= 0xC9) a8() = uint8_t(w[0x00] ^ 0x10);  // not here
+            break;
+        }
+        case kExtOff: {
+            g_ext_out = false;
+            if (!code(pc, {0xE5, 0x1B, 0xD0}) || !in_any_level()) break;
+            const int at = int16_t(w[0x171F + x] | w[0x1733 + x] << 8), rel = at - layer1_x();
+            if ((rel < 0 || rel >= 256) && in_view(at, 16, 8)) {
+                a8() = uint8_t(w[0x1B] + (w[0x171F + x] >= w[0x1A] ? 0 : 1));
+                g_ext_out = true;
+            }
+            break;
+        }
+        case kExtSize:
+            if (g_ext_out && code(pc, {0x99, 0x20, 0x04})) a8() |= 1;
+            g_ext_out = false;
+            break;
+        default: break;
+    }
+}
+
+}  // namespace
+
+void smw_set_widescreen(bool on) {
+    g_sweep = g_ext_out = g_launch_out = false;
+    g_gone_hi = 0;
+    std::vector<uint32_t> pcs{kSpawn, kSpawnCmp, kSweepOn, kSweepOff, kExtOff, kExtSize};
+    for (uint32_t a : kDraw) pcs.push_back(a);
+    for (int k = 0; k < 3; ++k) pcs.push_back(kGoneLo[k]), pcs.push_back(kGoneHi[k]);
+    for (int k = 0; k < 2; ++k) pcs.push_back(kLaunchOff[k]), pcs.push_back(kLaunchEdge[k]);
+    rt816::set_wide_hooks(on ? pcs : std::vector<uint32_t>{}, on ? &hook : nullptr);
+}
+
+void smw_wide_fill(snes::FrameCapture& c) {
+    snes::WideView& v = c.wide;
+    v = {};
+    v.pillars = true;
+    const uint8_t* w = rt816::wram();
+    auto w16 = [&](int a) { return w[a] | w[a + 1] << 8; };
+    const auto& L = c.lines[120];
+    const auto& b1 = L.bg[0];
+    if (c.vram.size() < 0x8000) return;
+    // Framed screens: the title and file select; the overworld (and fading in or out of it).
+    if (w[0x0100] >= 0x07 && w[0x0100] <= 0x0A) v.sides = 3;
+    if (w[0x0100] >= 0x0C && w[0x0100] <= 0x0F) v.sides = 4;
+    if (w[0x0100] < 0x10 || w[0x0100] > 0x14) return;
+    // Boss rooms (mode 7 in the middle): the ceiling, bridge and lava go on by themselves.
+    if (w[0x0100] == 0x14 && w[0x0D9B] != 0 && L.bg_mode == 7) {
+        v.sides = w[0x0D9B] == 0xC1 ? 5 : 2;  // (Bowser's: the roof goes on)
+        v.hud_lines = kHudLines;
+        return;
+    }
+    // A level in mode 1 with a 512x512 layer 1, on screen.
+    if (L.bg_mode != 1 || L.raw || b1.screen_size != 3 || b1.tile_size != 0) return;
+    if (w[0x5B] & 1) {
+        // Vertical levels are two screens wide, all of it in the tilemap.
+        if (w[0x0100] != 0x14) return;
+        const int ram_x = int16_t(w16(0x1A));
+        v.level_x = ram_x + int16_t(uint16_t(b1.hofs) - uint16_t(ram_x));
+        if (v.level_x < 0 || v.level_x > 256) return;
+        v.level_w = 512;
+        v.rate2 = w[0x1413] == 0 ? 0.0f : w[0x1413] == 1 ? 1.0f : w[0x1413] == 2 ? 0.5f : 1.0f / 32;
+        v.hud_lines = kHudLines;
+        v.valid = true;
+        v.pillars = false;
+        return;
+    }
+    const int screens = w[0x5E];
+    if (screens < 1 || screens > 0x20) return;
+    // The PPU's scroll as it was drawn (work RAM may already be a frame ahead).
+    const int ram_x = int16_t(w16(0x1A));
+    v.level_x = ram_x + int16_t(uint16_t(b1.hofs) - uint16_t(ram_x));
+    if (std::abs(v.level_x - ram_x) > 32 || v.level_x < 0) return;
+    v.level_w = screens * 256;
+    const int top = b1.vofs;  // level y of the picture's first row (line 1 shows row vofs + 1)
+
+    auto level_word = [&](int tx, int ty, int* word) {  // 8x8 tile coordinates in the level
+        const int col = tx >> 1, row = ty >> 1;
+        if (col < 0 || row < 0 || row >= 27 || (col >> 4) >= screens) return false;
+        const int at = (col >> 4) * 0x1B0 + row * 16 + (col & 15);
+        if (at >= 0x3800) return false;
+        const int num = (w[0xC800 + at] | w[0x1C800 + at] << 8) & 0x3FFF;
+        if (num >= 0x200) return false;
+        const uint32_t def = 0x0D0000u | uint32_t(w16(0x0FBE + num * 2));
+        const uint32_t q = uint32_t((tx & 1) * 4 + (ty & 1) * 2);
+        *word = rt816::peek(def + q) | rt816::peek(def + q + 1) << 8;
+        return true;
+    };
+    // Check the level against the game's own tilemap, well inside the screen.
+    const int x8 = v.level_x >> 3, y8 = top >> 3;
+    int seen = 0, same = 0;
+    for (int tx = x8 + 2; tx < x8 + 30; tx += 1)
+        for (int ty = y8 + 6; ty < y8 + 27; ++ty) {
+            int word = 0;
+            if (!level_word(tx, ty, &word)) continue;
+            ++seen;
+            same += c.vram[size_t(tilemap_at(b1, tx, ty))] == word;
+        }
+    if (seen < 200 || same * 10 < seen * 7) return;
+    // The level around the screen, into the captured tilemap (the view is under 512 px, so
+    // nothing in it overlaps). The screen itself keeps the game's own tiles.
+    for (int tx = x8 - 22; tx <= x8 + 32 + 22; ++tx) {
+        if (tx >= x8 + 1 && tx <= x8 + 31) continue;
+        if (tx < 0 || tx * 8 >= v.level_w) continue;
+        // (Two columns 64 apart share a place: the one inside the widest view counts.)
+        const int left = v.view_left(71);
+        if (tx * 8 < left - 16 || tx * 8 > left + 398 + 16) continue;
+        for (int ty = 0; ty < 54; ++ty) {
+            int word = 0;
+            if (level_word(tx, ty, &word)) c.vram[size_t(tilemap_at(b1, tx, ty))] = uint16_t(word);
+        }
+    }
+    if (screens == 1) {
+        // A one-screen room: what touches its edges (the ground, a hill) goes on to the sides,
+        // mirrored, up to where it ends; anything standing apart doesn't. Layer 2 runs on behind.
+        int blank = 0;
+        (void)level_word(0, 0, &blank);  // (the sky's tile, in every such room)
+        for (int ty = 0; ty < 54; ++ty)
+            for (int side = 0; side < 2; ++side) {
+                bool on = true;
+                for (int k = 0; k < 12; ++k) {
+                    int word = 0;
+                    on = on && level_word(side ? 31 - k : k, ty, &word) && word != blank;
+                    const int tx = side ? 32 + k : -1 - k;
+                    c.vram[size_t(tilemap_at(b1, tx, ty))] = uint16_t(on ? word ^ 0x4000 : blank);  // (bit 14: mirrored)
+                }
+            }
+        v.sides = 1;
+    }
+    // Layer 2's speed against layer 1's: none, the same, half, or nearly still.
+    switch (w[0x1413]) {
+        case 0: v.rate2 = 0; break;
+        case 1: v.rate2 = 1; break;
+        case 2: v.rate2 = 0.5f; break;
+        default: v.rate2 = 1.0f / 32; break;
+    }
+    v.hud_lines = kHudLines;
+    v.walls = w[0x143E] != 0 && w[0x1411] == 0;  // the camera scrolls by itself, not with Mario
+    v.valid = true;
+    v.pillars = false;
+}
+
+}  // namespace smbg

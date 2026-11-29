@@ -94,7 +94,34 @@ struct Sprite {
     uint8_t priority = 0, palette = 0;
 };
 
+// Widescreen (M7): the level around the screen. Filled in after the frame by the game's patch
+// layer (classic/widescreen_smw.cpp), which also writes the level's tiles around the screen
+// into the captured tilemap of layer 1.
+struct WideView {
+    bool valid = false;
+    bool pillars = false;  // widescreen is on, but not for this picture (map, title, boss rooms): the sides are filled
+    // Places only a screen wide whose own scenery goes on at the sides, out of reach and fading:
+    // 1 the layers as they are (one-screen rooms, whose ground the patch layer extends), 2 boss
+    // rooms (their wall and lava are sprites, repeated 256 px to each side), 3 the title (the
+    // frame's outermost 16 px repeat on each side), 4 the overworld (its left 16 px, both sides).
+    // 5 Bowser's room (the roof, every 96 px).
+    int sides = 0;
+    bool walls = false;  // an auto-scroller: Mario is held on the original screen (the rest fades)
+    int level_x = 0;       // level x at the screen's left edge
+    int level_w = 0;       // the level's width: the view stays inside it
+    int hud_lines = 0;     // picture rows from the top with the status bar (layer 3 keeps its width there)
+    float rate2 = 1;       // how far layer 2 scrolls per pixel of layer 1
+    // Level x of the picture's left edge for `ext` more pixels on each side.
+    int view_left(int ext) const {
+        const int w = 256 + 2 * ext, left = level_x - ext;
+        if (level_w < w) return left;
+        return left < 0 ? 0 : left > level_w - w ? level_w - w : left;
+    }
+    int shift(int ext) const { return valid ? view_left(ext) - (level_x - ext) : 0; }
+};
+
 struct FrameCapture {
+    WideView wide;
     std::array<LineRegs, kLines> lines{};
     std::vector<uint16_t> vram;                     // 32K words
     std::vector<std::array<uint16_t, 256>> cgram;   // the palettes the frame used

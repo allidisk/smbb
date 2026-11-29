@@ -28,6 +28,7 @@ struct WideInfo {
     // of the original screen). Left of it the picture is dimmed, so it's clear he can't go there.
     int16_t wall_left = kNone;
     int16_t wall_right = kNone;  // the same on the right (SMB3's auto-scrollers)
+    uint64_t hud = 0;  // a bit per sprite that is part of a status display: it stays put when the view shifts
     uint8_t hud_top = 0;  // lines from the top that are a status bar: their extensions are backdrop
 };
 
@@ -35,7 +36,18 @@ struct WideInfo {
 // screen, from the level itself. Filled in after the frame (classic/widescreen.hpp).
 struct WideBg {
     bool valid = false;
-    bool pillars = false;  // this game has no wide picture right now (map, vertical levels): black sides
+    bool pillars = false;  // this game has no wide picture right now (map, vertical levels): the sides are filled
+    // ... with this 16x16 pattern (upper left, lower left, upper right, lower right tiles, and
+    // its palette), on lines up to side_end, if side_end isn't 0 (else a blurred copy).
+    int side_end = 0, side_top = 0;
+    // Or (one-screen rooms), on lines up to rows_end: each 16-line row of the level on each side
+    // (left, right): its last 8, 16 or 32 px repeat, or (0) what touches the edge is mirrored, up
+    // to the first empty tile.
+    int rows_end = 0;
+    std::array<std::array<uint8_t, 27>, 2> row_repeat{};
+    std::array<uint8_t, 4> side_tile{};
+    uint8_t side_pal = 0;
+    int side_line = 100;  // the line whose palette and tiles it uses
     int level_x = 0;       // level x at the screen's left edge
     int level_w = 0;       // the level's width: the view stays inside it
     int line_end = 0;      // lines 0 to line_end - 1 are the playfield
@@ -166,6 +178,8 @@ public:
         uint8_t burst_left = 0;             // bit per Mario projectile: bursting at the left edge
         int16_t fire_x = -1;
         uint8_t vis_kept = 0, vis_slot = 0xFF;  // an object's SprHVis put aside while it decides to fire
+        uint64_t hud = 0;                   // (SMB2) the life meter's sprites; the next x written is one
+        uint8_t hud_next = 0;
         uint8_t spawn_moved = 0;            // (SMB1) the spawn test's edge is moved out right now
     };
     WideScratch wide_scratch;

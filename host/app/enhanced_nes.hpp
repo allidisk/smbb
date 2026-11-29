@@ -13,6 +13,7 @@
 #include <memory>
 #include <vector>
 
+#include "app/sides.hpp"
 #include "nes/ppu.hpp"
 
 namespace smbg {
@@ -60,6 +61,8 @@ private:
     std::vector<uint32_t> strip_px_, back_px_, sp_px_;
     SDL_Texture* masked_tex_[64] = {};  // front sprites with pixels hidden by the PPU's sprite priority
     std::vector<uint32_t> mask_px_;
+    SDL_Texture* side_tex_ = nullptr;   // a world map's side pattern
+    SideFill fill_;
 };
 
 }  // namespace smbg

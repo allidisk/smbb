@@ -173,6 +173,7 @@ add_library(smbg_classic STATIC
   host/classic/no_slowdown.cpp
   host/classic/lives.cpp
   host/classic/widescreen.cpp
+  host/classic/widescreen_smw.cpp
   host/classic/nes_core.cpp
   host/classic/sound_split.cpp
   host/classic/snes_sound_split.cpp

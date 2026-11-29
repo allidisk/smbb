@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include "nes/compositor.hpp"
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
+#include "runtime/snes/runner.hpp"
 
 namespace fs = std::filesystem;
 
@@ -109,7 +111,7 @@ std::vector<uint32_t> wide_picture(const smbg::nes::FrameCapture& c, int ext, bo
         if (!s.sprites || c.chr.empty() || L.raw) continue;
         const auto& chr = c.chr[std::min<size_t>(L.chr, c.chr.size() - 1)];
         for (int i = 63; i >= 0; --i) {  // lower slots on top
-            const int sy = c.sprite_y(i, true), sx = c.sprite_x(i, true) + ext - c.bg.shift(ext);
+            const int sy = c.sprite_y(i, true), sx = c.sprite_x(i, true) + ext - ((c.wide.hud >> i & 1) ? 0 : c.bg.shift(ext));
             if (sy >= 239) continue;
             const int r0 = y - (sy + 1);
             if (r0 < 0 || r0 >= h) continue;
@@ -129,13 +131,23 @@ std::vector<uint32_t> wide_picture(const smbg::nes::FrameCapture& c, int ext, bo
         if (wide && c.wide.wall_left != smbg::nes::WideInfo::kNone)  // dimmed past the wall
             for (int x = 0, wx = std::min(W, ext + c.wide.wall_left); x < wx; ++x) {
                 const uint32_t v = row[x];
-                const int keep = 255 - 153 * (wx - x) / wx;  // the renderer's fade (kFadeMax 0.6 at the edge)
+                const double t = double(wx - x) / wx;  // the renderer's fade (0.6 at the edge, eased)
+                const int keep = int(255 - 153 * t * t * (3 - 2 * t));
                 auto ch = [&](int sh) { return uint32_t(((v >> sh) & 0xFF) * uint32_t(keep) / 255) << sh; };
                 row[x] = 0xFF000000u | ch(0) | ch(8) | ch(16);
             }
         if (edges && ext > 0) row[ext - 1] = row[ext + 256] = 0xFF0000FF;
     }
     return px;
+}
+
+// Was any sprite where sprite i of `cap` is, at about the same place in the wide picture a frame ago?
+// (Games that rotate their slots to flicker put another object's sprite in the same one.)
+bool was_there(const smbg::nes::FrameCapture& cap, const smbg::nes::FrameCapture& prev, int i) {
+    for (int k = 0; k < 64; ++k)
+        if (prev.sprite_y(k, true) < 239 && std::abs(prev.sprite_y(k, true) - cap.sprite_y(i, true)) <= 8 && std::abs(prev.sprite_x(k, true) - cap.sprite_x(i, true)) <= 8)
+            return true;
+    return false;
 }
 
 }  // namespace
@@ -201,13 +213,13 @@ int cmd_wide_shot(int argc, char** argv) {
         core->set_buttons(mv.frames[f].buttons);
         core->run_frame();
         core->audio().clear();
-        if (cap.wide.valid && prev.wide.valid) {
+        if (cap.wide.valid && prev.wide.valid && !cap.bg.pillars) {
             for (int i = 0; i < 64; ++i) {
                 if (cap.sprite_y(i, true) >= 239 || prev.sprite_y(i, true) >= 239) continue;
                 if (cap.oam[size_t(i * 4 + 1)] != prev.oam[size_t(i * 4 + 1)]) continue;
                 const int d8 = int8_t(uint8_t(cap.oam[size_t(i * 4 + 3)] - prev.oam[size_t(i * 4 + 3)]));
                 const int dw = cap.sprite_x(i, true) - prev.sprite_x(i, true);
-                if (std::abs(d8) <= 8 && std::abs(dw) >= 128) {
+                if (std::abs(d8) <= 8 && std::abs(dw) >= 128 && !was_there(cap, prev, i)) {
                     if (flips < 12)
                         std::printf("  frame %zu: sprite %d (tile %02X) x %d -> %d (OAM %d -> %d)\n", f, i, cap.oam[size_t(i * 4 + 1)],
                                     prev.sprite_x(i, true), cap.sprite_x(i, true), prev.oam[size_t(i * 4 + 3)], cap.oam[size_t(i * 4 + 3)]);
@@ -448,6 +460,79 @@ int cmd_wide_fire3(int argc, char** argv) {
     return slot >= 0 && gone == 0 && (at < 240 ? hit >= 0 : hit < 0 && burst > 0) ? 0 : 1;
 }
 
+// smbg-tool wide-firew --movie m [--at X] [--no-patch]
+//     SMW: in the recording's first level, fire Mario throws fireballs at a Koopa held X px from
+//     the screen's left edge (default 300: past the original screen). Do they get there and hit?
+int cmd_wide_firew(int argc, char** argv) {
+    int at = 300;
+    bool patch = true;
+    std::string movie_path;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--at" && i + 1 < argc) at = std::atoi(argv[++i]);
+        else if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--no-patch") patch = false;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    smbg::Movie mv;
+    if (!mv.load(movie_path, &err)) return 2;
+    const fs::path saves = fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-firew";
+    std::error_code ec;
+    fs::remove_all(saves, ec);  // (the recording starts without a save)
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, saves, true, &err);
+    if (!core) return 77;
+    if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);
+    if (patch) core->set_widescreen(true);
+    core->power();
+    uint8_t* w = smbg::rt816::wram();
+    auto run = [&](uint16_t b) {
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+    };
+    size_t f = 0;
+    for (; f < mv.frames.size() && !(w[0x0100] == 0x14 && w[0x5E] > 4); ++f) run(mv.frames[f].buttons);
+    for (int k = 0; k < 30; ++k) run(1 << 7);
+    // (Into the level, so the camera can scroll both ways.)
+    for (int k = 0; k < 120; ++k) {
+        w[0x1497] = 0x40;
+        run(uint16_t((1 << 7) | (1 << 1) | (k % 40 < 20 ? 1 : 0)));
+    }
+    int thrown = 0, reached = -1, hit = -1, hit_id = 0, hit_state = 0;
+    bool active = false;
+    uint8_t was[2] = {};
+    for (int k = 0; k < 600 && hit < 0; ++k) {
+        w[0x19] = 3, w[0x1497] = 0x40;  // fire Mario, not hurt
+        for (int i = 0; i < 12; ++i)
+            if (i != 5) w[0x14C8 + i] = 0;  // only the Koopa
+        const int l1 = w[0x1A] | w[0x1B] << 8, kx = l1 + at;
+        if (k == 0) {
+            w[0x9E + 5] = 4, w[0x14C8 + 5] = 1;  // a green Koopa, about to be set up
+            w[0x161A + 5] = 0xFF;
+        }
+        if (k < 2 || w[0x14C8 + 5] == 8) {
+            w[0xE4 + 5] = uint8_t(kx), w[0x14E0 + 5] = uint8_t(kx >> 8);
+            const int ky = (w[0x96] | w[0x97] << 8) + 8;
+            w[0xD8 + 5] = uint8_t(ky), w[0x14D4 + 5] = uint8_t(ky >> 8);
+        }
+        run(uint16_t(k % 24 < 4 ? 1 << 1 : 0));
+        for (int i = 0; i < 2; ++i) {
+            const uint8_t id = w[0x170B + 8 + i];
+            if (id == 5) {
+                thrown += was[i] != 5;
+                reached = std::max(reached, (w[0x171F + 8 + i] | w[0x1733 + 8 + i] << 8) - (w[0x1A] | w[0x1B] << 8));
+            }
+            was[i] = id;
+        }
+        active |= w[0x14C8 + 5] == 8 && w[0x9E + 5] == 4;
+        if (active && (w[0x14C8 + 5] != 8 || w[0x9E + 5] != 4)) hit = k, hit_id = w[0x9E + 5], hit_state = w[0x14C8 + 5];
+    }
+    std::printf("wide-firew%s: Koopa at screen x %d; %d fireballs, farthest at screen x %d; %s (sprite %02X state %02X after %d frames)\n", patch ? "" : " (no patches)", at,
+                thrown, reached, hit < 0 ? "never changed" : "changed", hit_id, hit_state, hit);
+    return thrown > 0 && hit_id == 0x21 ? 0 : 1;  // (a fireball makes it a coin)
+}
+
 // smbg-tool wide-survey [--world W] [--frames N] [--png prefix] [--no-patch]
 //     SMB3: enters every space of every world map and plays a little (holding right), with the
 //     widescreen patches. Reports each level: its kind, auto-scroll, how often the wide picture
@@ -612,6 +697,153 @@ int cmd_wide_survey(int argc, char** argv) {
     }
     std::printf("wide-survey: %d levels, %d with sprites on the wrong side\n", levels, bad);
     return bad ? 1 : 0;
+}
+
+// smbg-tool wide-survey2 [--level F-L] [--frames N] [--png prefix] [--no-patch] [--quiet] [--movie m]
+//     SMB2: enters every area of every level (put in the game's own area transition), at every
+//     second screen, and runs to the right, never hurt: are horizontal areas wide, does any
+//     sprite show on the wrong side, does anything appear or vanish inside the extra space?
+int cmd_wide_survey2(int argc, char** argv) {
+    int first = 0, last = 19, frames = 260;
+    std::string prefix, movie = "tests/movies/smb2u_crowds.smbgmov";
+    bool patch = true, quiet = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--level" && i + 1 < argc) {
+            if (std::sscanf(argv[++i], "%d-%d", &first, &last) == 1) last = first;
+        } else if (a == "--frames" && i + 1 < argc) frames = std::atoi(argv[++i]);
+        else if (a == "--png" && i + 1 < argc) prefix = argv[++i];
+        else if (a == "--no-patch") patch = false;
+        else if (a == "--movie" && i + 1 < argc) movie = argv[++i];
+        else if (a == "--quiet") quiet = true;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMB2USA, fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-survey2", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    if (patch) core->set_widescreen(true);
+    core->power();
+    size_t size = 0;
+    uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+    auto run = [&](uint16_t b) {
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+    };
+    // A recording's start, into 1-1.
+    smbg::Movie mv;
+    if (!mv.load(movie, &err)) return 2;
+    for (size_t f = 0; f < 1250 && f < mv.frames.size(); ++f) run(mv.frames[f].buttons);
+    auto start = core->snapshot();
+    struct Target {
+        int level = 0, area = 0, page = 0;
+    } target;
+    // The game has just read its own area transition (F6A1's RTS): ours instead.
+    core->nes_machine()->set_pc_hooks(
+        {0xF6BF},
+        [](void* ctx, smbg::nes::Nes& n, uint16_t pc) {
+            const Target& t = *static_cast<const Target*>(ctx);
+            if (n.mapper()->cpu_read(pc, 0) != 0x60 || n.mapper()->cpu_read(uint16_t(pc - 3), 0) != 0x8D) return;
+            n.ram()[0x0531] = uint8_t(t.level), n.ram()[0x0532] = uint8_t(t.area), n.ram()[0x0533] = uint8_t(t.page);
+            n.ram()[0x0534] = 0;
+            n.ram()[0x0635] = uint8_t(t.level / 3);
+        },
+        &target);
+    std::set<uint64_t> seen_areas;
+    int areas = 0, horizontal = 0, not_wide = 0, flips_all = 0, popped_all = 0, gone_all = 0, outside_all = 0;
+    for (int level = first; level <= last; ++level)
+        for (int area = 0; area < 10; ++area) {
+            int pages = 0;
+            for (int page = 0; page <= pages; page += 2) {
+                core->restore(*start);
+                target = Target{level, area, page};
+                run(0);
+                ram[0x0627] = 1;
+                int wait = 0;
+                for (; wait < 60 && ram[0x0627]; ++wait) run(0);
+                for (int f = 0; f < 200; ++f) run(0);
+                for (int f = 0; f < 150; ++f) run(!std::getenv("SMBG_NOPAUSE") && (f == 4 || f == 60) ? 0x08 : 0);  // pause and back (loads the world's graphics)
+                if (std::getenv("SMBG_DBG")) std::printf("L%d A%d P%d: wait %d now %d %d %d state %d pages %d horiz %d\n", level, area, page, wait, ram[0x0531], ram[0x0532], ram[0x0533], ram[0x50], ram[0x053F], ram[0xEC]);
+                if (ram[0x0531] != level || ram[0x0532] != area) continue;
+                if (ram[0xEC] && ram[0x053F] < 10) pages = ram[0x053F];
+                if (page == 0) {  // (many of the 10 areas are the same placeholder)
+                    uint64_t hash = ram[0xEC];
+                    for (int a = 0x6000; a < 0x6960; ++a) hash = hash * 1099511628211u + core->nes_machine()->mapper()->cpu_read(uint16_t(a), 0);
+                    if (!seen_areas.insert(hash).second) break;
+                }
+                int wide = 0, pillar = 0, drawn = 0, seen = 0, flips = 0, popped = 0, gone = 0, outside = 0, slots = 0;
+                uint8_t was[9] = {}, was_id[9] = {};
+                int was_x[9] = {};
+                for (int i = 0; i < 9; ++i) was[i] = ram[0x51 + i], was_id[i] = ram[0x90 + i];
+                smbg::nes::FrameCapture prev;
+                const int area0 = ram[0x0532];
+                const bool horiz = ram[0xEC] != 0;
+                int was_left = -1;
+                for (int f = 0; f < frames; ++f) {
+                    ram[0x04C2] = 0x1F, ram[0x0085] = 0x20;  // health, and flashing
+                    run(uint16_t(0x80 | 0x40 | (f % 45 < 22 ? 0x01 : 0)));
+                    if (ram[0x0532] != area0 || ram[0x50] >= 7 || ram[0x0628] != 0 || ram[0x0627] != 0) break;
+                    ++seen;
+                    wide += cap.bg.valid, pillar += cap.bg.pillars;
+                    drawn += smbg::nes::line_scroll(cap, 100).rendering;
+                    const int left = ram[0x04BE] * 256 + ram[0x04C0];
+                    const int vl = cap.bg.valid ? cap.bg.view_left(71) : left;
+                    int used = 0;
+                    for (int i = 0; i < 9; ++i) {
+                        const int x = ram[0x15 + i] * 256 + ram[0x29 + i];
+                        const uint8_t st = ram[0x51 + i], id = ram[0x90 + i];
+                        used += i < 5 && st;
+                        const int rel = x - left, in = cap.bg.valid && left == was_left ? 1 : 1;
+                        // In the extra space, well inside the view, on lines that show.
+                        auto extra = [&](int wx) { return cap.bg.valid && in && (wx - left < -16 || wx - left > 264) && wx > vl + 8 && wx < vl + 382; };
+                        if (st && !was[i] && extra(x) && f > 2 && ram[0x1F + i] == 0 && ram[0x33 + i] < 0xE0 && id < 0x3A && id != 0x32) {
+                            ++popped;
+                            if (!quiet) std::printf("    f %d: id %02X appeared at screen x %d, y %d (view %d to %d)\n", f, id, rel, ram[0x33 + i], vl - left, vl + 398 - left);
+                        }
+                        if (!st && was[i] == 1 && extra(was_x[i]) && ram[0x1F + i] == 0 && ram[0x33 + i] < 0xE0 && was_id[i] < 0x3A) {
+                            ++gone;
+                            if (!quiet) std::printf("    f %d: id %02X vanished at screen x %d, y %d\n", f, was_id[i], was_x[i] - left, ram[0x33 + i]);
+                        }
+                        was[i] = st, was_id[i] = id, was_x[i] = x;
+                    }
+                    was_left = left;
+                    if (std::getenv("SMBG_DBG") && horiz && !cap.bg.valid) std::printf("    f %d not wide: left %d pages %d sub %d state %d scroll %d rendering %d raw %d\n", f, left, ram[0x053F], ram[0x0628], ram[0x50], smbg::nes::line_scroll(cap, 100).x, smbg::nes::line_scroll(cap, 100).rendering, cap.lines[100].raw);
+                    slots += used == 5;
+                    if (cap.bg.valid && cap.wide.valid && prev.wide.valid)
+                        for (int i = 0; i < 64; ++i) {
+                            const int wx = cap.sprite_x(i, true);
+                            if (cap.sprite_y(i, true) >= 239) continue;
+                            outside += wx < -8 || wx >= 256;
+                            if (prev.sprite_y(i, true) >= 239 || cap.oam[size_t(i * 4 + 1)] != prev.oam[size_t(i * 4 + 1)]) continue;
+                            const int d8 = int8_t(uint8_t(cap.oam[size_t(i * 4 + 3)] - prev.oam[size_t(i * 4 + 3)]));
+                            if (std::abs(d8) <= 8 && std::abs(cap.sprite_y(i, true) - prev.sprite_y(i, true)) <= 8 && std::abs(wx - prev.sprite_x(i, true)) >= 128 && !was_there(cap, prev, i)) {
+                                ++flips;
+                                if (!quiet) std::printf("    f %d: sprite %d tile %02X y %d: x %d -> %d\n", f, i, cap.oam[size_t(i * 4 + 1)], cap.sprite_y(i, true), prev.sprite_x(i, true), wx);
+                            }
+                        }
+                    prev = cap;
+                    if (!prefix.empty() && f == frames * 2 / 3) {
+                        char name[64];
+                        std::snprintf(name, sizeof name, "_%02d_%d_%d.png", level, area, page);
+                        write_rgba_png(prefix + name, wide_picture(cap, 71, true), 398, 224);
+                    }
+                }
+                if (!seen) continue;
+                ++areas, horizontal += horiz;
+                const bool narrow = horiz && pages > 0 && wide * 10 < drawn * 9;
+                not_wide += narrow;
+                flips_all += flips, popped_all += popped, gone_all += gone, outside_all += outside;
+                std::printf("%d-%d area %d screen %d of %d: %s  %d frames  wide %d%%  kept %d%%  outside %d  wrong side %d  appeared %d  vanished %d  slots full %d%s\n", level / 3 + 1,
+                            level % 3 + 1, area, page, pages + 1, horiz ? "horizontal" : "VERTICAL", seen, wide * 100 / seen, pillar * 100 / seen, outside, flips, popped, gone, slots,
+                            narrow ? "  NOT WIDE" : "");
+                std::fflush(stdout);
+            }
+        }
+    std::printf("wide-survey2: %d entries (%d horizontal, %d of them not wide), %d sprite-frames in the extra space, %d on the wrong side, %d appeared and %d vanished there\n", areas,
+                horizontal, not_wide, outside_all, flips_all, popped_all, gone_all);
+    return flips_all || not_wide ? 1 : 0;
 }
 
 int cmd_nt_scan(int argc, char** argv) {

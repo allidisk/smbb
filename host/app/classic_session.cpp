@@ -334,6 +334,9 @@ void ClassicSession::draw(SDL_Renderer* r, int ww, int wh) {
     // Each system's real screen shape: 4:3 (NES/SNES), 10:9 (Game Boy), 3:2 (GBA).
     SDL_FRect dst = view::fit_rect(ww, wh, int(core_->display_aspect() * 10000), 10000);
     if (enhanced_ && snes_enhanced_ && snes_view_.ready()) {
+        const int ext = widescreen_ ? view::game_extension(ww, wh, 224) : 0;
+        snes_view_.options.wide = ext;
+        if (ext > 0) dst = view::fit_rect(ww, wh, 256 + 2 * ext, 224);
         snes_view_.draw(r, dst, alpha_, 0, 224);
         return;
     }

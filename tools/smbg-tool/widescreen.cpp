@@ -846,6 +846,175 @@ int cmd_wide_survey2(int argc, char** argv) {
     return flips_all || not_wide ? 1 : 0;
 }
 
+// smbg-tool wide-surveyj [--world F-L] [--frames N] [--png prefix] [--no-patch] [--quiet] [--movie m]
+//     The Lost Levels: enters every level of worlds 1-9 and A-D (0-12), and the areas their pipes
+//     and vines lead to, and runs right, never hurt: are sprites on the right side, does anything
+//     appear or vanish inside the extra space, is anything inside terrain?
+int cmd_wide_surveyj(int argc, char** argv) {
+    int first = 0, last = 12, frames = 900;
+    std::string prefix, movie = "tests/movies/smb2j_bot_run.smbgmov";
+    bool patch = true, quiet = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--world" && i + 1 < argc) {
+            if (std::sscanf(argv[++i], "%d-%d", &first, &last) == 1) last = first;
+        } else if (a == "--frames" && i + 1 < argc) frames = std::atoi(argv[++i]);
+        else if (a == "--png" && i + 1 < argc) prefix = argv[++i];
+        else if (a == "--movie" && i + 1 < argc) movie = argv[++i];
+        else if (a == "--no-patch") patch = false;
+        else if (a == "--quiet") quiet = true;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    auto core = smbg::make_classic_core(roms, smbg::GameId::LostLevels, fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-surveyj", true, &err);
+    if (!core) return 77;
+    // The disk's program files, by name (the game loads them over its level data between worlds).
+    std::map<std::string, std::pair<int, std::vector<uint8_t>>> files;
+    {
+        const auto& d = roms.get(smbg::GameId::LostLevels)->data;
+        for (size_t p = 58; p + 17 < d.size() && d[p] == 3;) {
+            const std::string name(d.begin() + long(p) + 3, d.begin() + long(p) + 11);
+            const size_t n = size_t(d[p + 13] | d[p + 14] << 8);
+            files[name] = {d[p + 11] | d[p + 12] << 8, {d.begin() + long(p) + 17, d.begin() + long(p + 17 + n)}};
+            p += 17 + n;
+        }
+    }
+    if (!files.count("SM2DATA2") || !files.count("SM2DATA3") || !files.count("SM2DATA4")) return 2;
+    smbg::Movie mv;
+    if (!mv.load(movie, &err)) return 2;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    if (patch) core->set_widescreen(true);
+    core->power();
+    size_t size = 0;
+    uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+    auto* nes = core->nes_machine();
+    auto run = [&](uint16_t b) {
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+    };
+    for (size_t f = 0; f < 1450 && f < mv.frames.size(); ++f) run(mv.frames[f].buttons);
+    auto start = core->snapshot();
+    struct Target {
+        int world = 0, ptr = 0;
+    } target;
+    nes->set_pc_hooks(  // LoadAreaPointer's user: our area instead
+        {0xC2C3},
+        [](void* ctx, smbg::nes::Nes& n, uint16_t pc) {
+            if (n.mapper()->cpu_read(pc, 0) == 0xAD && n.mapper()->cpu_read(uint16_t(pc + 1), 0) == 0x50) n.ram()[0x0750] = uint8_t(static_cast<const Target*>(ctx)->ptr);
+        },
+        &target);
+    int areas = 0, flips_all = 0, popped_all = 0, gone_all = 0, outside_all = 0, inside_all = 0;
+    for (int world = first; world <= last; ++world) {
+        const bool hard = world >= 9;
+        std::vector<int> todo;
+        std::set<int> done;
+        auto load = [&]() {
+            core->restore(*start);
+            auto put = [&](const char* name) {
+                const auto& [at, bytes] = files[name];
+                for (size_t i = 0; i < bytes.size(); ++i) nes->mapper()->cpu_write(uint16_t(at + int(i)), bytes[i]);
+            };
+            if (hard) put("SM2DATA4");
+            else if (world >= 4) put("SM2DATA2");
+            if (world == 8) put("SM2DATA3");
+            ram[0x07F7] = 1, ram[0x07FB] = hard, ram[0x075F] = uint8_t(hard ? world - 9 : world);
+        };
+        load();
+        const int w = hard ? world - 9 : world;
+        auto byte = [&](int a) { return int(nes->mapper()->cpu_read(uint16_t(a), 0)); };
+        const int from = byte(0xC357 + w), to = hard ? from + 4 : world == 8 ? from + 4 : byte(0xC357 + w + 1);
+        for (int k = from; k < to; ++k) todo.push_back(byte(0xC360 + k) & 0x7F);
+        for (size_t q = 0; q < todo.size(); ++q) {
+            if (!done.insert(todo[q]).second) continue;
+            load();
+            target = Target{world, todo[q]};
+            ram[0x0760] = 0, ram[0x075C] = 0, ram[0x0751] = 0, ram[0x0752] = 0, ram[0x075B] = 0;
+            ram[0x0770] = 1, ram[0x0774] = 1, ram[0x0772] = 0, ram[0x0722] = 0, ram[0x073C] = 0;  // as the game changes areas
+            for (int f = 0; f < 900 && !(f > 20 && ram[0x0772] == 4 && ram[0x0750] == todo[q]); ++f) run(0);
+            if (std::getenv("SMBG_DBG")) std::printf("ptr %02X: now %02X mode %d task %d world %d\n", todo[q], ram[0x0750], ram[0x0770], ram[0x0772], ram[0x075F]);
+            if (ram[0x0750] != todo[q] || ram[0x0770] != 1) continue;
+            // The areas this one leads to.
+            for (int a = ram[0xE9] | ram[0xEA] << 8, k = 0; k < 120 && byte(a) != 0xFF; ++k) {
+                const bool go = (byte(a) & 15) == 14;
+                if (go && (byte(a + 2) >> 5) == w) todo.push_back(byte(a + 1) & 0x7F);
+                a += go ? 3 : 2;
+            }
+            int flips = 0, popped = 0, gone = 0, outside = 0, inside = 0, seen = 0, full = 0, far = 0, wind = 0;
+            uint8_t was[5] = {}, was_id[5] = {};
+            int was_x[5] = {};
+            for (int i = 0; i < 5; ++i) was[i] = ram[0x0F + i];
+            smbg::nes::FrameCapture prev;
+            for (int f = 0; f < frames; ++f) {
+                ram[0x079E] = 8;  // InjuryTimer: never hurt
+                ram[0x07F8] = 4;  // time
+                // Run and jump; out of holes and over walls.
+                if (ram[0xCE] > 0xC8 || ram[0xB5] > 1) ram[0xCE] = 0x40, ram[0xB5] = 1, ram[0x9F] = 0;
+                if (f % 120 == 119 && ram[0xCE] > 0x50) ram[0xCE] = 0x30, ram[0xB5] = 1, ram[0x9F] = 0;
+                run(uint16_t(0x80 | 0x02 | (f % 40 < 24 ? 0x01 : 0)));
+                if (ram[0x0770] != 1 || ram[0x0772] != 4 || ram[0x0750] != todo[q]) break;
+                ++seen;
+                wind += ram[0x07F9] != 0;
+                const int left = ram[0x071A] * 256 + ram[0x071C];
+                far = left;
+                int used = 0;
+                for (int i = 0; i < 5; ++i) {
+                    const int x = ram[0x6E + i] * 256 + ram[0x87 + i], rel = x - left;
+                    const uint8_t st = ram[0x0F + i], id = ram[0x16 + i];
+                    used += st != 0;
+                    auto extra = [](int r) { return (r < -8 && r > -64) || (r > 256 && r < 320); };
+                    if (st && !was[i] && extra(rel) && f > 2 && id < 0x30) {
+                        ++popped;
+                        if (!quiet) std::printf("    f %d: id %02X appeared at screen x %d, y %d\n", f, id, rel, ram[0xCF + i]);
+                    }
+                    if (!st && was[i] && extra(was_x[i] - left) && was_id[i] < 0x30 && ram[0xB6 + i] == 1 && ram[0xCF + i] < 0xD0) {
+                        ++gone;
+                        if (!quiet) std::printf("    f %d: id %02X vanished at screen x %d, y %d\n", f, was_id[i], was_x[i] - left, ram[0xCF + i]);
+                    }
+                    // Walkers with their middle inside solid ground or blocks.
+                    if (st && id <= 0x06 && id != 0x04 && ram[0xB6 + i] == 1) {
+                        const int row = (ram[0xCF + i] + 12 - 32) / 16, cx = x + 8;
+                        if (row >= 0 && row < 13 && rel > -90 && rel < 330) {
+                            const uint8_t m = ram[0x500 + ((cx >> 8) & 1) * 0xD0 + row * 16 + ((cx >> 4) & 15)];
+                            inside += m >= 0x51 && m < 0x56;
+                        }
+                    }
+                    was[i] = st, was_id[i] = id, was_x[i] = x;
+                }
+                full += used == 5;
+                if (cap.wide.valid && prev.wide.valid)
+                    for (int i = 0; i < 64; ++i) {
+                        const int wx = cap.sprite_x(i, true);
+                        if (cap.sprite_y(i, true) >= 239 || cap.oam[size_t(i * 4 + 1)] == 0xFC) continue;  // ($FC is blank)
+                        outside += wx < -8 || wx >= 256;
+                        if (prev.sprite_y(i, true) >= 239 || cap.oam[size_t(i * 4 + 1)] != prev.oam[size_t(i * 4 + 1)]) continue;
+                        const int d8 = int8_t(uint8_t(cap.oam[size_t(i * 4 + 3)] - prev.oam[size_t(i * 4 + 3)]));
+                        if (std::abs(d8) <= 8 && std::abs(cap.sprite_y(i, true) - prev.sprite_y(i, true)) <= 8 && std::abs(wx - prev.sprite_x(i, true)) >= 128 && !was_there(cap, prev, i)) {
+                            ++flips;
+                            if (!quiet) std::printf("    f %d: sprite %d tile %02X y %d: x %d -> %d (OAM %d -> %d)\n", f, i, cap.oam[size_t(i * 4 + 1)], cap.sprite_y(i, true), prev.sprite_x(i, true), wx,
+                                                    prev.oam[size_t(i * 4 + 3)], cap.oam[size_t(i * 4 + 3)]);
+                        }
+                    }
+                prev = cap;
+                if (!prefix.empty() && (f == 2 || f == 200 || f == frames * 2 / 3)) {
+                    char name[64];
+                    std::snprintf(name, sizeof name, "_%02d_%02X_%03d.png", world, todo[q], f);
+                    write_rgba_png(prefix + name, wide_picture(cap, 71, true), 398, 224);
+                }
+            }
+            if (!seen) continue;
+            ++areas, flips_all += flips, popped_all += popped, gone_all += gone, outside_all += outside, inside_all += inside;
+            std::printf("world %c area %02X (type %d)%s: %d frames, to x %d  outside %d  wrong side %d  appeared %d  vanished %d  in terrain %d  slots full %d%s\n", "123456789ABCD"[world], todo[q],
+                        ram[0x074E], q < size_t(to - from) ? "" : " sub", seen, far, outside, flips, popped, gone, inside, full, wind ? "  WIND" : "");
+            std::fflush(stdout);
+        }
+    }
+    std::printf("wide-surveyj%s: %d areas, %d sprite-frames in the extra space, %d on the wrong side, %d appeared and %d vanished there, %d walker-frames in terrain\n", patch ? "" : " (no patches)", areas,
+                outside_all, flips_all, popped_all, gone_all, inside_all);
+    return flips_all ? 1 : 0;
+}
+
 int cmd_nt_scan(int argc, char** argv) {
     if (argc < 3) return 2;
     const std::string key = argv[2];

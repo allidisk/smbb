@@ -178,7 +178,7 @@ public:
         uint8_t burst_left = 0;             // bit per Mario projectile: bursting at the left edge
         int16_t fire_x = -1;
         uint8_t vis_kept = 0, vis_slot = 0xFF;  // an object's SprHVis put aside while it decides to fire
-        uint64_t hud = 0;                   // (SMB2) the life meter's sprites; the next x written is one
+        uint64_t hud = 0;                   // (SMB2) the life meter's sprites; the next x written is one (Lost Levels: is a leaf's)
         uint8_t hud_next = 0;
         uint8_t spawn_moved = 0;            // (SMB1) the spawn test's edge is moved out right now
     };

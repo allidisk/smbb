@@ -219,6 +219,17 @@ add_test(NAME wide_smb2u_areas COMMAND smbg-tool wide-survey2 --level 0-1 --quie
 add_test(NAME rewind_smb2u_wide COMMAND smbg-tool rewind-test smb2u --recompiled --split --wide)
 set_tests_properties(wide_smb2u_areas PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 set_tests_properties(rewind_smb2u_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)
+# The Lost Levels (SMB1's patches): no sprite on the wrong side in worlds 1 and A, or in a recording.
+add_test(NAME wide_smb2j_1up_block COMMAND smbg-tool wide-shot smb2j --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2j_1up_block.smbgmov
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+foreach(world 0 9)
+  add_test(NAME wide_smb2j_world${world} COMMAND smbg-tool wide-surveyj --world ${world} --quiet --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2j_bot_run.smbgmov
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  set_tests_properties(wide_smb2j_world${world} PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME rewind_smb2j_wide COMMAND smbg-tool rewind-test smb2j --recompiled --split --wide)
+set_tests_properties(wide_smb2j_1up_block PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
+set_tests_properties(rewind_smb2j_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)
 # SMB1: its working state rewinds with the machine (rewind, quick saves, run-ahead).
 add_test(NAME rewind_smb1_wide COMMAND smbg-tool rewind-test smb1 --recompiled --split --wide)
 set_tests_properties(rewind_smb1_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)

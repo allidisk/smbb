@@ -70,6 +70,7 @@ int cmd_wide_shot(int argc, char** argv);
 int cmd_wide_12(int argc, char** argv);
 int cmd_wide_survey(int argc, char** argv);
 int cmd_wide_survey2(int argc, char** argv);
+int cmd_wide_surveyj(int argc, char** argv);
 int cmd_wide_firew(int argc, char** argv);
 int cmd_wide_fire(int argc, char** argv);
 int cmd_wide_fire3(int argc, char** argv);
@@ -3024,6 +3025,7 @@ int main(int argc, char** argv) {
     if (cmd == "wide-fire") return cmd_wide_fire(argc, argv);
     if (cmd == "wide-survey") return cmd_wide_survey(argc, argv);
     if (cmd == "wide-survey2") return cmd_wide_survey2(argc, argv);
+    if (cmd == "wide-surveyj") return cmd_wide_surveyj(argc, argv);
     if (cmd == "wide-12") return cmd_wide_12(argc, argv);
     if (cmd == "wide-shot") return cmd_wide_shot(argc, argv);
     return usage();

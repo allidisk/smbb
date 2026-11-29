@@ -107,24 +107,32 @@ void buffer_done(Nes& n, uint16_t page, int area_start, uint16_t start_terrain, 
     s.rel_set = 0;
 }
 
-void wide_write(void*, Nes& n, uint16_t addr, uint8_t v) { buffer_write(n, addr, v); }
-
-// ---- Super Mario Bros. (doppelganger's SMBDIS.ASM names) ---------------------------------
+// ---- Super Mario Bros. and the Lost Levels (doppelganger's SMBDIS.ASM names) ---------------------------------
 // RAM: ScreenLeft_PageLoc $071A, ScreenRight_PageLoc $071B, ScreenLeft_X_Pos $071C,
 // ScreenRight_X_Pos $071D; SprObject_PageLoc $6D,X and SprObject_X_Position $86,X (enemies
 // at $6E/$87); the sprite buffer is $0200.
 namespace smb1 {
-constexpr uint16_t kRelPos = 0xF17C;      // GetObjRelativePosition: STA SprObject_Rel_XPos,Y (A: 8-bit x on screen)
-constexpr uint16_t kDma = 0x80B3;         // NonMaskableInterrupt: STA SPR_DMA
-// CheckRightBounds' spawn test, with $06/$07 = right edge + 48 and Y on the enemy's data:
-// LDA $07 / CMP Enemy_X_Position,X / LDA $06 / SBC Enemy_PageLoc,X / BCC (not yet).
-constexpr uint16_t kSpawnTest = 0xC1CB, kSpawnTestEnd = 0xC1D3;
-constexpr uint16_t kGroupRight = 0xC746;  // enemy groups (Goombas/Koopas $37-$3E): after $02/$03 = right edge
-constexpr uint16_t kFlameRight = 0xC5E9;  // Bowser's flames from off screen: JMP after placing at right edge + 32
-constexpr uint16_t kDespawn = 0xD6A8;     // OffscreenBoundaryCheck, after $00/$01 = left - 72, $02/$03 = right + 72
-// FireballObjCore: LDA FBall_OffscreenBits / AND #$CC / BNE (erase). X: the fireball (0-1);
-// its bounding box is already worked out (at BoundingBox_UL_XPos $04AC + X*4 + $1C).
-constexpr uint16_t kFireballOffscreen = 0xB6E1;
+// The Lost Levels is the same engine (its SM2MAIN file, loaded at $6000), with the same RAM.
+struct Sites {
+    uint16_t rel_pos;         // GetObjRelativePosition: STA SprObject_Rel_XPos,Y (A: 8-bit x on screen)
+    uint16_t dma;             // NonMaskableInterrupt: STA SPR_DMA
+    // CheckRightBounds' spawn test, with $06/$07 = right edge + 48 and Y on the enemy's data:
+    // LDA $07 / CMP Enemy_X_Position,X / LDA $06 / SBC Enemy_PageLoc,X / BCC (not yet).
+    uint16_t spawn_test, spawn_test_end;
+    uint16_t group_right;     // enemy groups (Goombas/Koopas $37-$3E): after $02/$03 = right edge
+    uint16_t flame_right;     // Bowser's flames from off screen: JMP after placing at right edge + 32
+    uint16_t flame_jmp;       // ... its target
+    uint16_t despawn;         // OffscreenBoundaryCheck, after $00/$01 = left - 72, $02/$03 = right + 72
+    // FireballObjCore: LDA FBall_OffscreenBits / AND #$CC / BNE (erase). X: the fireball (0-1);
+    // its bounding box is already worked out (at BoundingBox_UL_XPos $04AC + X*4 + $1C).
+    uint16_t fireball;
+};
+constexpr Sites kSmb1{0xF17C, 0x80B3, 0xC1CB, 0xC1D3, 0xC746, 0xC5E9, 0xC61F, 0xD6A8, 0xB6E1};
+constexpr Sites kSmb2j{0xBE61, 0x60E7, 0x8DA8, 0x8DB0, 0x9357, 0x91FA, 0x9230, 0xA2E6, 0x824D};
+
+// The Lost Levels' wind (SM2DATA2 and SM2DATA4): STA Sprite_X_Position,Y of a leaf (12 of them,
+// screen x 0-255 only, blown round and round).
+constexpr uint16_t kLeafX = 0xC575;
 
 int screen_left(const uint8_t* ram) { return ram[0x071A] * 256 + ram[0x071C]; }
 
@@ -154,13 +162,16 @@ int free_slots(const uint8_t* ram) {
     return n;
 }
 
+template <const Sites& S>
 void hook(void*, Nes& n, uint16_t pc) {
     auto& cpu = n.cpu();
     uint8_t* ram = n.ram();
-    if (pc == kRelPos && code_is(n, pc, {0x99, 0xAD, 0x03})) {
+    if (pc == S.rel_pos && code_is(n, pc, {0x99, 0xAD, 0x03})) {
         const int obj = ram[0x6D + cpu.x] * 256 + ram[0x86 + cpu.x];
         note_relative(n, cpu.y, obj - screen_left(ram), cpu.a);
-    } else if (pc == kDma && code_is(n, pc, {0x8D, 0x14, 0x40})) {
+    } else if (pc == kLeafX && code_is(n, uint16_t(pc - 3), {0xBD, 0x38, 0xC5, 0x99, 0x03, 0x02})) {
+        n.ppu().wide_scratch.hud_next = 1;  // (this write is a leaf's)
+    } else if (pc == S.dma && code_is(n, pc, {0x8D, 0x14, 0x40})) {
         // The area starts at x 0 (left of it: its first column repeats). In play the screen never
         // scrolls back, so Mario can't go left of it (dimmed). The status bar is lines 0-31.
         const int left = screen_left(ram);
@@ -171,14 +182,14 @@ void hook(void*, Nes& n, uint16_t pc) {
         for (int r = 0; r < 13; ++r)
             if (ram[0x0500 + r * 16]) terrain |= uint16_t(1 << (r + 2));
         buffer_done(n, uint16_t(cpu.a << 8), -left, terrain, playing ? 0 : nes::WideInfo::kNone, 32);
-    } else if ((pc == kSpawnTest && code_is(n, pc, {0xA5, 0x07, 0xD5, 0x87})) ||
-               (pc == kSpawnTestEnd && code_is(n, pc, {0x90}) && ram_spawn_moved(n))) {
+    } else if ((pc == S.spawn_test && code_is(n, pc, {0xA5, 0x07, 0xD5, 0x87})) ||
+               (pc == S.spawn_test_end && code_is(n, pc, {0x90}) && ram_spawn_moved(n))) {
         // Enemies and lifts appear 32 px further out (80 past the original edge, past the
         // wide picture's 71): still inside the level the game has loaded (its collision
         // reaches ~96 px past the edge; further out they'd fall into unloaded walls). The
         // special objects (flags, springs, cannons, warp zone, Toad, ...: ids $30-$36, $3F+)
         // appear where they always did (nothing about them needs to be seen early).
-        if (pc == kSpawnTest) {
+        if (pc == S.spawn_test) {
             const uint16_t data = uint16_t(ram[0xE9] | ram[0xEA] << 8);
             const uint8_t id = n.mapper()->cpu_read(uint16_t(data + cpu.y + 1), 0) & 0x3F;
             const bool group = id >= 0x37 && id <= 0x3E;  // 2-3 enemies at once
@@ -191,16 +202,16 @@ void hook(void*, Nes& n, uint16_t pc) {
             add16(ram, 0x06, 0x07, -kSpawnMargin);  // as the game left it
             n.ppu().wide_scratch.spawn_moved = 0;
         }
-    } else if (pc == kGroupRight && code_is(n, pc, {0xA0, 0x02})) {
+    } else if (pc == S.group_right && code_is(n, pc, {0xA0, 0x02})) {
         add16(ram, 0x02, 0x03, kGroupMargin);
-    } else if (pc == kFlameRight && code_is(n, pc, {0x4C, 0x1F, 0xC6})) {
+    } else if (pc == S.flame_right && code_is(n, pc, {0x4C, uint8_t(S.flame_jmp), uint8_t(S.flame_jmp >> 8)})) {
         add16(ram, uint16_t(0x6E + cpu.x), uint16_t(0x87 + cpu.x), kWideMargin);
-    } else if (pc == kDespawn && code_is(n, pc, {0xB5, 0x87})) {
+    } else if (pc == S.despawn && code_is(n, pc, {0xB5, 0x87})) {
         if (!kReserve || free_slots(ram) > 0) {
             add16(ram, 0x00, 0x01, -kDespawnMargin);
             add16(ram, 0x02, 0x03, kDespawnMargin);
         }
-    } else if (pc == kFireballOffscreen && code_is(n, pc, {0xAD, 0xD2, 0x03, 0x29, 0xCC}) && cpu.x < 2) {
+    } else if (pc == S.fireball && code_is(n, pc, {0xAD, 0xD2, 0x03, 0x29, 0xCC}) && cpu.x < 2) {
         // A fireball reaching the original edge can't hit anything from there on (enemies past
         // it count as offscreen to the game), so it bursts there, as if that were its range:
         // the game's own explosion (Fireball_State bit 7) instead of just disappearing. (A
@@ -214,7 +225,18 @@ void hook(void*, Nes& n, uint16_t pc) {
         }
     }
 }
-const std::vector<uint16_t> kPcs{kRelPos, kDma, kSpawnTest, kSpawnTestEnd, kGroupRight, kFlameRight, kDespawn, kFireballOffscreen};
+std::vector<uint16_t> pcs(const Sites& s) {
+    return {s.rel_pos, s.dma, s.spawn_test, s.spawn_test_end, s.group_right, s.flame_right, s.despawn, s.fireball, kLeafX};
+}
+
+void write(void*, Nes& n, uint16_t addr, uint8_t v) {
+    auto& s = n.ppu().wide_scratch;
+    buffer_write(n, addr, v);
+    if ((addr & 3) == 3 && s.hud_next) {  // leaves: spread over the whole picture
+        s.hud_next = 0;
+        s.x[size_t((addr >> 2) & 63)] = int16_t(v * (256 + 2 * kWideMargin) / 256 - kWideMargin);
+    }
+}
 }  // namespace smb1
 
 // ---- Super Mario Bros. 3 -----------------------------------------------------------------
@@ -914,11 +936,17 @@ void fill(Nes& n, nes::FrameCapture& c) {
 void nes_wide_fill(GameId game, Nes& nes, nes::FrameCapture& c) {
     if (game == GameId::SMB3) smb3::fill(nes, c);
     else if (game == GameId::SMB2USA) smb2::fill(nes, c);
-    else c.bg.valid = c.bg.pillars = false;
+    else {
+        // SMB1 and the Lost Levels are drawn from their nametables (the disk system's own start-up
+        // screens, before the game runs, aren't).
+        c.bg.valid = false;
+        c.bg.pillars = game == GameId::LostLevels && !c.wide.valid;
+        c.bg.side_end = c.bg.rows_end = 0;
+    }
 }
 
 bool nes_set_widescreen(GameId game, Nes& nes, bool on) {
-    if (game != GameId::SMB1 && game != GameId::SMB3 && game != GameId::SMB2USA) return false;
+    if (game != GameId::SMB1 && game != GameId::LostLevels && game != GameId::SMB3 && game != GameId::SMB2USA) return false;
     if (!on) {
         nes.set_pc_hooks(Nes::kHookWide, {}, nullptr, nullptr);
         nes.set_write_hook(0, 0, nullptr, nullptr);
@@ -935,8 +963,9 @@ bool nes_set_widescreen(GameId game, Nes& nes, bool on) {
         nes.set_write_hook(0x0200, 0x02FF, &smb2::write, nullptr);
         return true;
     }
-    nes.set_pc_hooks(Nes::kHookWide, smb1::kPcs, &smb1::hook, nullptr);
-    nes.set_write_hook(0x0200, 0x02FF, &wide_write, nullptr);
+    if (game == GameId::LostLevels) nes.set_pc_hooks(Nes::kHookWide, smb1::pcs(smb1::kSmb2j), &smb1::hook<smb1::kSmb2j>, nullptr);
+    else nes.set_pc_hooks(Nes::kHookWide, smb1::pcs(smb1::kSmb1), &smb1::hook<smb1::kSmb1>, nullptr);
+    nes.set_write_hook(0x0200, 0x02FF, &smb1::write, nullptr);
     return true;
 }
 

@@ -28,4 +28,8 @@ constexpr int kWideMargin = 72;
 // has none (yet).
 bool nes_set_widescreen(GameId game, nes::Nes& nes, bool on);
 
+// After a frame: adds what the capture can't know to it (the level around the screen, for the
+// games that keep it in memory).
+void nes_wide_fill(GameId game, nes::Nes& nes, nes::FrameCapture& c);
+
 }  // namespace smbg

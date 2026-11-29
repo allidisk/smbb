@@ -57,12 +57,45 @@ std::vector<uint32_t> wide_picture(const smbg::nes::FrameCapture& c, int ext, bo
         for (int x = 0; x < W; ++x) {
             row[x] = pal(L, 0);
             const int ox = x - ext;  // original screen x
+            if (ext > 0 && ox >= 0 && ox < 8 && (L.mask & 0x18) && !(L.mask & 0x02) && !L.raw &&
+                (c.bg.pillars || (c.bg.valid && y >= c.bg.hud_line))) {
+                row[x] = 0xFF000000u;  // original width: the column the game hides
+                bgpix[size_t(x)] = 1;
+                continue;
+            }
             if (L.raw) {
-                if (ox >= 0 && ox < 256) row[x] = smbg::nes::palette_rgba()[size_t(c.raw_pixels[L.raw_index][size_t(ox)] & 0x1FF)];
+                const bool strip = c.bg.valid && y >= c.bg.line_end && y < c.bg.hud_line;  // (repeats)
+                if (strip || (ox >= 0 && ox < 256))
+                    row[x] = smbg::nes::palette_rgba()[size_t(c.raw_pixels[L.raw_index][size_t(ox & 255)] & 0x1FF)];
                 continue;
             }
             if (!s.bg || c.chr.empty()) continue;
             if (wide && y < c.wide.hud_top && (ox < 0 || ox >= 256)) continue;
+            if (c.bg.valid && y < c.bg.line_end) {  // drawn from the level (the renderer's rule)
+                const int lx = c.bg.view_left(ext) + x, on = lx - c.bg.level_x, k = (lx >> 3) - c.bg.col0;
+                const int cy = (s.y >> 3) & 31, ly = ((s.y >> 8) & 1) * 240 + cy * 8 + (s.y & 7);
+                if (lx < 0 || lx >= c.bg.level_w || k < 0 || k >= c.bg.cols || cy >= 30) {
+                    row[x] = 0xFF000000u;
+                    continue;
+                }
+                uint8_t p = 0, pl = 0;
+                if (on >= 8 && on <= 240) {
+                    smbg::nes::bg_pixel(c, y, s.x + on, s.y, &p, &pl);
+                } else if ((ly >> 3) < smbg::nes::WideBg::kRows) {
+                    const size_t at = size_t(k * smbg::nes::WideBg::kRows + (ly >> 3));
+                    const auto& chr = c.chr[std::min<size_t>(L.chr, c.chr.size() - 1)];
+                    const int a = ((L.ctrl & 0x10) ? 0x1000 : 0) + c.bg.tile[at] * 16 + (ly & 7);
+                    p = uint8_t(((chr[size_t(a)] >> (7 - (lx & 7))) & 1) | (((chr[size_t(a + 8)] >> (7 - (lx & 7))) & 1) << 1));
+                    pl = c.bg.pal[at];
+                }
+                bgpix[size_t(x)] = p;
+                if (p) row[x] = pal(L, pl * 4 + p);
+                continue;
+            }
+            if ((c.bg.pillars || (c.bg.valid && y >= c.bg.hud_line)) && (ox < 0 || ox >= 256)) {
+                row[x] = 0xFF000000u;
+                continue;
+            }
             int sx_ = ox;  // left of the area's start: its first 16 px repeat
             if (wide && c.wide.area_start != smbg::nes::WideInfo::kNone && y >= c.wide.hud_top && ox < c.wide.area_start) {
                 if (!((c.wide.start_terrain >> (y >> 4)) & 1)) continue;
@@ -76,7 +109,7 @@ std::vector<uint32_t> wide_picture(const smbg::nes::FrameCapture& c, int ext, bo
         if (!s.sprites || c.chr.empty() || L.raw) continue;
         const auto& chr = c.chr[std::min<size_t>(L.chr, c.chr.size() - 1)];
         for (int i = 63; i >= 0; --i) {  // lower slots on top
-            const int sy = c.sprite_y(i, true), sx = c.sprite_x(i, true) + ext;
+            const int sy = c.sprite_y(i, true), sx = c.sprite_x(i, true) + ext - c.bg.shift(ext);
             if (sy >= 239) continue;
             const int r0 = y - (sy + 1);
             if (r0 < 0 || r0 >= h) continue;
@@ -300,6 +333,285 @@ int cmd_wide_12(int argc, char** argv) {
     std::printf("wide-12%s: %d appeared, %d inside terrain, all 5 slots full for %d frames, reached left %d, area %02X; enemy-frames inside bricks or ground %d; warp zone %s\n",
                 patch ? "" : " (no patches)", spawned, inside, full, last_left, ram[0x0750], embedded, warp_seen ? "opened" : "NEVER OPENED");
     return warp_seen ? 0 : 1;
+}
+
+// smbg-tool wide-fire [--no-patch] [--png prefix]
+//     SMB1 1-1 with fire Mario throwing fireballs to the right, then to the left: each must burst
+//     at the original edge (the patches), or just disappear there (--no-patch).
+int cmd_wide_fire(int argc, char** argv) {
+    bool patch = true;
+    std::string prefix;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--no-patch") patch = false;
+        else if (a == "--png" && i + 1 < argc) prefix = argv[++i];
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMB1, fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-fire", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    if (patch) core->set_widescreen(true);
+    core->power();
+    size_t size = 0;
+    uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+    int thrown = 0, burst[2] = {}, gone[2] = {}, last_rel[2] = {}, shots = 0;
+    uint8_t was[2] = {};
+    for (int f = 0; f < 1500; ++f) {
+        uint16_t b = f >= 40 && f < 46 ? 0x08 : 0;
+        const bool running = ram[0x0770] == 1 && ram[0x0772] == 3;
+        if (running) {
+            ram[0x0756] = 2, ram[0x0754] = 0, ram[0x079E] = 8;  // fire Mario, big, not hurt
+            for (int i = 0; i < 5; ++i) ram[0x0F + i] = 0;       // no enemies in the way
+            if (f < 420) b = f < 330 ? 0x80 : 0;                 // into the open (the first blocks), and stand
+            else if (f < 900) b = f == 420 ? 0x80 : f % 30 < 4 ? 0x02 : 0;
+            else b = f < 904 ? 0x40 : f % 30 < 4 ? 0x02 : 0;
+        }
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+        if (!running) continue;
+        for (int i = 0; i < 2; ++i) {
+            const uint8_t st = ram[0x24 + i];
+            const int rel = ram[0x74 + i] * 256 + ram[0x8D + i] - ram[0x071A] * 256 - ram[0x071C];
+            const int side = f >= 900;
+            thrown += st && !was[i];
+            if ((st & 0x80) && !(was[i] & 0x80) && (rel < 8 || rel > 240)) ++burst[side];
+            if (!st && was[i] && !(was[i] & 0x80) && (last_rel[i] < 8 || last_rel[i] > 240)) ++gone[side];
+            if ((st & 0x80) && (rel < 8 || rel > 240) && !prefix.empty() && shots < 8)
+                write_rgba_png(prefix + "_" + std::to_string(shots++) + ".png", wide_picture(cap, 71, true), 398, 224);
+            was[i] = st, last_rel[i] = rel;
+        }
+    }
+    std::printf("wide-fire%s: %d thrown; at the right edge %d burst, %d just disappeared; at the left %d burst, %d just disappeared\n",
+                patch ? "" : " (no patches)", thrown, burst[0], gone[0], burst[1], gone[1]);
+    return patch ? (burst[0] > 0 && burst[1] > 0 && gone[0] + gone[1] == 0 ? 0 : 1) : 0;
+}
+
+// smbg-tool wide-fire3 [--at X] [--png prefix]
+//     SMB3 1-1 with fire Mario at the level's start and a Goomba held at level x X (default 300:
+//     past the original screen): do his fireballs fly out there, and does one hit it?
+int cmd_wide_fire3(int argc, char** argv) {
+    int at = 300;
+    std::string prefix;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--at" && i + 1 < argc) at = std::atoi(argv[++i]);
+        else if (a == "--png" && i + 1 < argc) prefix = argv[++i];
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMB3, fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-fire3", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    core->set_widescreen(true);
+    core->power();
+    size_t size = 0;
+    uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+    auto run = [&](uint16_t b) {
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+    };
+    for (int f = 0; f < 900; ++f) run(f > 60 && f % 60 < 4 && f < 500 ? 0x08 : 0);
+    ram[0x75] = 0x20, ram[0x77] = 0, ram[0x79] = 0x40;  // 1-1's space
+    run(0);
+    for (int f = 0; f < 4; ++f) run(0x01);
+    for (int f = 0; f < 330; ++f) run(0);
+    int thrown = 0, reached = 0, hit = -1, hit_rel = 0, slot = -1, shots = 0, burst = 0, gone = 0;
+    uint8_t was[8] = {};
+    for (int f = 0; f < 900 && hit < 0; ++f) {
+        ram[0xED] = 2, ram[0x0552] = 0x20;  // fire Mario, not hurt
+        if (slot < 0)
+            for (int i = 0; i < 5; ++i)
+                if (ram[0x0661 + i] == 2 && ram[0x0671 + i] == 0x72) slot = i;
+        if (slot >= 0 && ram[0x0661 + slot] == 2) ram[0x91 + slot] = uint8_t(at), ram[0x76 + slot] = uint8_t(at >> 8);
+        run(uint16_t(f % 24 < 4 ? 0x02 : 0));
+        for (int p = 0; p < 2; ++p) {  // Mario's own two projectiles ($7CE1: 1 fireball, 3+ bursting)
+            auto* m = core->nes_machine()->mapper();
+            const uint8_t id = m->cpu_read(uint16_t(0x7CE1 + p), 0);
+            const int rel = uint8_t(m->cpu_read(uint16_t(0x7CE5 + p), 0) - ram[0xFD]);
+            thrown += id == 1 && was[p] != 1;
+            if (id == 1) reached = std::max(reached, rel);
+            if (rel > 225 || rel < 24) burst += id == 3 || (id > 3 && was[p] == 1), gone += id == 0 && was[p] == 1;
+            if (id >= 4 && id < 8 && (rel > 225 || rel < 24) && !prefix.empty() && shots < 4)
+                write_rgba_png(prefix + "_" + std::to_string(shots++) + ".png", wide_picture(cap, 71, true), 398, 224);
+            was[p] = id;
+        }
+        if (slot >= 0 && ram[0x0661 + slot] != 2) hit = f, hit_rel = at - ram[0x12] * 256 - ram[0xFD];
+    }
+    std::printf("wide-fire3: Goomba %s at level x %d; %d fireballs, farthest at screen x %d; at the edges %d burst, %d just disappeared; %s%s\n",
+                slot < 0 ? "NOT FOUND" : "held", at, thrown, reached, burst, gone, hit < 0 ? "never hit" : "hit", hit < 0 ? "" : (" at screen x " + std::to_string(hit_rel)).c_str());
+    // On the original screen it's hit; past it, the fireballs burst at the edge instead.
+    return slot >= 0 && gone == 0 && (at < 240 ? hit >= 0 : hit < 0 && burst > 0) ? 0 : 1;
+}
+
+// smbg-tool wide-survey [--world W] [--frames N] [--png prefix] [--no-patch]
+//     SMB3: enters every space of every world map and plays a little (holding right), with the
+//     widescreen patches. Reports each level: its kind, auto-scroll, how often the wide picture
+//     was used, sprites placed on the wrong side, and how full the object slots got.
+int cmd_wide_survey(int argc, char** argv) {
+    int only = -1, frames = 420, screen = -1;  // screen: one map screen (0-3) only
+    std::string prefix;
+    bool patch = true;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--world" && i + 1 < argc) only = std::atoi(argv[++i]) - 1;
+        else if (a == "--screen" && i + 1 < argc) screen = std::atoi(argv[++i]);
+        else if (a == "--frames" && i + 1 < argc) frames = std::atoi(argv[++i]);
+        else if (a == "--png" && i + 1 < argc) prefix = argv[++i];
+        else if (a == "--no-patch") patch = false;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    int levels = 0, bad = 0;
+    smbg::nes::CartInfo cart;
+    if (!smbg::make_nes_cart(roms, smbg::GameId::SMB3, cart, &err)) return 77;
+    smbg::nes::Nes rom;  // (only for its program ROM)
+    if (!rom.load(std::move(cart), &err)) return 2;
+    size_t prg_size = 0;
+    const uint8_t* prg = rom.mapper()->prg_rom(&prg_size);
+    for (int world = 0; world < 8; ++world) {
+        if (only >= 0 && world != only) continue;
+        auto core = smbg::make_classic_core(roms, smbg::GameId::SMB3, fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-survey", true, &err);
+        if (!core) return 77;
+        smbg::nes::FrameCapture cap;
+        core->set_frame_capture(&cap);
+        if (patch) core->set_widescreen(true);
+        core->power();
+        size_t size = 0;
+        uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+        auto run = [&](uint16_t b) {
+            core->set_buttons(b);
+            core->run_frame();
+            core->audio().clear();
+        };
+        for (int f = 0; f < 900; ++f) {  // title screen, then the map
+            run(f > 60 && f % 60 < 4 && f < 500 ? 0x08 : 0);
+            ram[0x0727] = uint8_t(world);
+        }
+        auto map = core->snapshot();
+        // The world's real entrances (PRG012): row << 4 | tileset, screen << 4 | column. Then its
+        // airship, entered from the first one with the airship's pointers put in (kind 1), and
+        // the other ships' table (kind 2).
+        struct Entry {
+            int sx, gx, gy, tileset, kind;
+            uint16_t lay = 0, obj = 0;
+        };
+        std::vector<Entry> entries;
+        {
+            const uint8_t* b12 = prg + 12 * 0x2000 - 0xA000;  // bank 12 at $A000
+            auto word = [&](int a) { return b12[a] | b12[a + 1] << 8; };
+            const int rows = word(0xB3DC + world * 2), cols = word(0xB3EE + world * 2);
+            for (int i = 0; i < cols - rows && i < 64; ++i)
+                entries.push_back(Entry{b12[cols + i] >> 4, b12[cols + i] & 15, b12[rows + i] >> 4, b12[rows + i] & 15, 0});
+            if (entries.empty()) continue;
+            // Each level's other area (its header: the area's layout, objects and tileset), kind 3.
+            const int layouts = word(0xB412 + world * 2);
+            std::vector<Entry> others;
+            for (size_t i = 0; i < entries.size(); ++i) {
+                const int lay = word(layouts + int(i) * 2), ts = entries[i].tileset;
+                if (ts == 7 || ts == 15 || lay < 0xA000 || lay >= 0xE000) continue;
+                const size_t bank = prg[30 * 0x2000 + (lay >= 0xC000 ? 0x3D6 : 0x3E9) + ts];
+                const uint8_t* h = prg + bank * 0x2000 + (lay & 0x1FFF);
+                Entry o = entries[i];
+                o.kind = 3, o.lay = uint16_t(h[0] | h[1] << 8), o.obj = uint16_t(h[2] | h[3] << 8), o.tileset = h[6] & 15;
+                if (o.lay >= 0xA000 && o.lay < 0xE000 && o.obj >= 0xC000 && o.tileset) others.push_back(o);
+            }
+            Entry ship = entries[0];
+            ship.kind = 1, ship.tileset = 10, ship.lay = uint16_t(word(0xB281 + world * 2)), ship.obj = uint16_t(word(0xB291 + world * 2));
+            entries.push_back(ship);
+            ship.kind = 2, ship.lay = uint16_t(word(0xB327 + world * 2)), ship.obj = uint16_t(word(0xB337 + world * 2));
+            entries.push_back(ship);
+            entries.insert(entries.end(), others.begin(), others.end());
+        }
+        for (const Entry& e : entries) {
+            {
+                {
+                    const int sx = e.sx, gx = e.gx, gy = e.gy;
+                    if (screen >= 0 && sx != screen) continue;
+                    if (e.tileset == 7 || e.tileset == 15) continue;  // Toad houses, bonus panels
+                    core->restore(*map);
+                    ram[0x75] = uint8_t(gy * 16), ram[0x77] = uint8_t(sx), ram[0x79] = uint8_t(gx * 16);  // World_Map_Y / XHi / X
+                    // Other levels than the entrance's own: put their pointers in where the game has
+                    // just looked its own up (PRG030 $892A).
+                    core->nes_machine()->set_pc_hooks(
+                        {0x892A},
+                        [](void* ctx, smbg::nes::Nes& n, uint16_t) {
+                            const Entry& e = *static_cast<const Entry*>(ctx);
+                            if (!e.kind || n.mapper()->cpu_read(0x892A, 0) != 0xAD || n.mapper()->cpu_read(0x892B, 0) != 0x27) return;
+                            uint8_t* r = n.ram();
+                            r[0x61] = uint8_t(e.lay), r[0x62] = uint8_t(e.lay >> 8), r[0x65] = uint8_t(e.obj), r[0x66] = uint8_t(e.obj >> 8);
+                            r[0x070A] = uint8_t(e.tileset);
+                        },
+                        const_cast<Entry*>(&e));
+                    run(0);
+                    for (int f = 0; f < 4; ++f) run(0x01);
+                    int tileset = 0, wait = 0;
+                    for (; wait < 200 && (tileset = ram[0x070A]) == 0; ++wait) run(0);
+                    if (!tileset) continue;
+                    // Wait until the level is on screen.
+                    for (int f = 0; f < 260; ++f) run(0);
+                    ++levels;
+                    int wide = 0, pillar = 0, autos = 0, drawn = 0, vert = 0, proj = 0, proj_in = 0, flips = 0, full = 0, ext_sprites = 0, seen = 0;
+                    smbg::nes::FrameCapture prev;
+                    std::string shot;
+                    for (int f = 0; f < frames; ++f) {
+                        ram[0x0552] = 0x20;  // flashing: not hurt
+                        run(uint16_t(0x80 | (f % 50 < 20 ? 0x01 : 0)));
+                        ++seen;
+                        wide += cap.bg.valid;
+                        pillar += cap.bg.pillars;
+                        drawn += smbg::nes::line_scroll(cap, 100).rendering;
+                        vert += ram[0x03EF] != 0;
+                        for (int p = 0; p < 8; ++p) {
+                            const auto& ws = core->nes_machine()->ppu().wide_scratch;
+                            if (!core->nes_machine()->mapper()->cpu_read(uint16_t(0x7FC6 + p), 0)) continue;
+                            const int r = ws.proj_x[size_t(p)] - ram[0x12] * 256 - ram[0xFD];
+                            ++(r < 0 || r >= 256 ? proj : proj_in);
+                        }
+                        autos += int8_t(ram[0x05FC]) > 0;
+                        int used = 0;
+                        for (int i = 0; i < 5; ++i) used += ram[0x0661 + i] != 0;
+                        full += used == 5;
+                        if (cap.bg.valid && cap.wide.valid && prev.wide.valid)
+                            for (int i = 0; i < 64; ++i) {
+                                const int wx = cap.sprite_x(i, true);
+                                if (cap.sprite_y(i, true) >= 239) continue;
+                                ext_sprites += wx < -8 || wx >= 256;
+                                if (prev.sprite_y(i, true) >= 239 || cap.oam[size_t(i * 4 + 1)] != prev.oam[size_t(i * 4 + 1)]) continue;
+                                const int d8 = int8_t(uint8_t(cap.oam[size_t(i * 4 + 3)] - prev.oam[size_t(i * 4 + 3)]));
+                                if (std::abs(d8) <= 8 && std::abs(cap.sprite_y(i, true) - prev.sprite_y(i, true)) <= 8 &&
+                                    std::abs(wx - prev.sprite_x(i, true)) >= 128) {
+                                    ++flips;
+                                    std::printf("  f %d sprite %d tile %02X y %d: x %d -> %d, scroll %d; objects (id state x):", f, i,
+                                                cap.oam[size_t(i * 4 + 1)], cap.sprite_y(i, true), prev.sprite_x(i, true), wx, cap.bg.level_x);
+                                    for (int o = 0; o < 8; ++o)
+                                        if (ram[0x0661 + o])
+                                            std::printf(" %02X/%d/%+d", ram[0x0671 + o], ram[0x0661 + o],
+                                                        ram[0x76 + o] * 256 + ram[0x91 + o] - ram[0x12] * 256 - ram[0xFD]);
+                                    std::printf("\n");
+                                }
+                            }
+                        prev = cap;
+                        if (!prefix.empty() && f == frames / 2) {
+                            shot = prefix + "_w" + std::to_string(world + 1) + "_" + std::to_string(e.kind) + "_" + std::to_string(sx) + "_" + std::to_string(gx) + "_" + std::to_string(gy) + ".png";
+                            write_rgba_png(shot, wide_picture(cap, 71, false), 398, 224);
+                        }
+                    }
+                    bad += flips > 0;
+                    std::printf("world %d %s %d,%d,%d: tileset %02d%s%s  drawn %3d%%  wide %3d%%  black sides %3d%%  sprites outside %d  wrong side %d  slots full %d  projectiles outside %d of %d%s\n",
+                                world + 1, e.kind == 1 ? "airship" : e.kind == 2 ? "ship" : e.kind == 3 ? "other" : "map", sx, gx, gy, e.tileset, autos ? " AUTO-SCROLL" : "", vert ? " VERTICAL" : "", drawn * 100 / seen, wide * 100 / seen, pillar * 100 / seen, ext_sprites,
+                                flips, full, proj, proj + proj_in, ram[0x070A] == 0 ? "  (left the level)" : "");
+                    std::fflush(stdout);
+                }
+            }
+        }
+    }
+    std::printf("wide-survey: %d levels, %d with sprites on the wrong side\n", levels, bad);
+    return bad ? 1 : 0;
 }
 
 int cmd_nt_scan(int argc, char** argv) {

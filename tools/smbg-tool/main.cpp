@@ -68,6 +68,9 @@ size_t process_private_bytes();  // memory.cpp
 int cmd_nt_scan(int argc, char** argv);  // widescreen.cpp
 int cmd_wide_shot(int argc, char** argv);
 int cmd_wide_12(int argc, char** argv);
+int cmd_wide_survey(int argc, char** argv);
+int cmd_wide_fire(int argc, char** argv);
+int cmd_wide_fire3(int argc, char** argv);
 #include "classic/snes_sound_split.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
@@ -3014,6 +3017,9 @@ int main(int argc, char** argv) {
     if (cmd == "snes-nodraw-test") return cmd_snes_nodraw_test(argc, argv);
     if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
     if (cmd == "nt-scan") return cmd_nt_scan(argc, argv);
+    if (cmd == "wide-fire3") return cmd_wide_fire3(argc, argv);
+    if (cmd == "wide-fire") return cmd_wide_fire(argc, argv);
+    if (cmd == "wide-survey") return cmd_wide_survey(argc, argv);
     if (cmd == "wide-12") return cmd_wide_12(argc, argv);
     if (cmd == "wide-shot") return cmd_wide_shot(argc, argv);
     return usage();

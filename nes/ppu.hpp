@@ -27,7 +27,31 @@ struct WideInfo {
     // A hard left boundary, in original-screen x (SMB1 never scrolls back: Mario can't go left
     // of the original screen). Left of it the picture is dimmed, so it's clear he can't go there.
     int16_t wall_left = kNone;
+    int16_t wall_right = kNone;  // the same on the right (SMB3's auto-scrollers)
     uint8_t hud_top = 0;  // lines from the top that are a status bar: their extensions are backdrop
+};
+
+// Widescreen, for games that keep the whole level in memory (SMB3): the background around the
+// screen, from the level itself. Filled in after the frame (classic/widescreen.hpp).
+struct WideBg {
+    bool valid = false;
+    bool pillars = false;  // this game has no wide picture right now (map, vertical levels): black sides
+    int level_x = 0;       // level x at the screen's left edge
+    int level_w = 0;       // the level's width: the view stays inside it
+    int line_end = 0;      // lines 0 to line_end - 1 are the playfield
+    int hud_line = 240;    // the status bar's first line; lines in between scroll on their own (water
+                           // and the like), 256 px wide in memory: they repeat to the sides
+    int col0 = 0, cols = 0;  // 8-px level columns covered (col0 may be negative: none there)
+    static constexpr int kRows = 54;
+    std::vector<uint8_t> tile, pal;  // cols x kRows
+    // Level x of the picture's left edge for `ext` more pixels on each side: centred on the
+    // screen, but never past the level's ends.
+    int view_left(int ext) const {
+        const int w = 256 + 2 * ext, left = level_x - ext;
+        if (level_w < w) return left;
+        return left < 0 ? 0 : left > level_w - w ? level_w - w : left;
+    }
+    int shift(int ext) const { return valid ? view_left(ext) - (level_x - ext) : 0; }
 };
 
 // What the PPU used to draw one frame, for re-rendering it outside the PPU (the enhanced
@@ -56,6 +80,7 @@ struct FrameCapture {
     std::vector<std::array<uint16_t, 256>> raw_pixels;  // the PPU's own pixels of raw lines
     uint64_t frame = 0;
     WideInfo wide;  // (widescreen) from the game's patch layer; invalid without one
+    WideBg bg;      // (widescreen) the level around the screen; invalid for games drawn from their nametables
 
     // A sprite's position, in the wide picture when the frame has a patch layer's WideInfo
     // and `wide` is asked for (otherwise OAM's).
@@ -128,6 +153,19 @@ public:
         uint8_t rel_set = 0, rel_last = 0;  // which are set; the latest
         uint16_t last_addr = 0;             // the previous buffer write (memory clears write runs of one value)
         uint8_t last_v = 0;
+        // (SMB3) spawning: this call tests a column at the view's edge (not the game's own); the
+        // columns tested so far on each side; removal: what's left to add to a bound's high byte.
+        uint8_t view_pass = 0, swept_valid = 0;
+        int16_t swept_right = 0, swept_left = 0;
+        int8_t bound_hi = 0;
+        // (SMB3) projectiles: each slot's level x (the game keeps 8 bits), the slot being handled
+        // (-1: none), and where a cannon outside the original screen just fired from.
+        std::array<int16_t, 8> proj_x{};
+        std::array<uint8_t, 8> proj_id{};
+        int8_t proj_slot = -1;              // (-2: one of Mario's, bursting at an edge)
+        uint8_t burst_left = 0;             // bit per Mario projectile: bursting at the left edge
+        int16_t fire_x = -1;
+        uint8_t vis_kept = 0, vis_slot = 0xFF;  // an object's SprHVis put aside while it decides to fire
         uint8_t spawn_moved = 0;            // (SMB1) the spawn test's edge is moved out right now
     };
     WideScratch wide_scratch;

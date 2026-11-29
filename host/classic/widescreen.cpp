@@ -1,7 +1,10 @@
 #include "classic/widescreen.hpp"
 
+
 #include <algorithm>
 #include <cstdlib>
+
+#include "nes/compositor.hpp"
 
 namespace smbg {
 namespace {
@@ -79,7 +82,8 @@ void buffer_write(Nes& n, uint16_t addr, uint8_t v) {
 // Just before the game's sprite DMA: the buffer as it will be shown. Sprites the game hid
 // (y moved to $F0+) that it had drawn this frame at a wide x outside the original screen
 // were hidden for being past its edge: they show in the extension.
-void buffer_done(Nes& n, uint16_t page, int area_start, uint16_t start_terrain, int wall_left, uint8_t hud_top) {
+void buffer_done(Nes& n, uint16_t page, int area_start, uint16_t start_terrain, int wall_left, uint8_t hud_top,
+                 bool unhide = true, int wall_right = nes::WideInfo::kNone) {
     auto& s = n.ppu().wide_scratch;
     nes::WideInfo& w = n.ppu().wide;
     w.valid = true;
@@ -88,13 +92,14 @@ void buffer_done(Nes& n, uint16_t page, int area_start, uint16_t start_terrain, 
         const int x = s.x[size_t(i)];
         uint8_t y = buf[i * 4];
         const bool drawn = (s.drawn >> i) & 1;
-        if (y >= 0xF0 && drawn && (x < 0 || x > 248)) y = s.drawn_y[size_t(i)];
+        if (unhide && y >= 0xF0 && drawn && (x < 0 || x > 248)) y = s.drawn_y[size_t(i)];
         w.x[size_t(i)] = int16_t(x);
         w.y[size_t(i)] = y;
     }
     w.area_start = int16_t(std::clamp(area_start, -32768, 32767));
     w.start_terrain = start_terrain;
     w.wall_left = int16_t(std::clamp(wall_left, -32768, 32767));
+    w.wall_right = int16_t(std::clamp(wall_right, -32768, 32767));
     w.hud_top = hud_top;
     s.drawn = 0;
     s.rel_set = 0;
@@ -194,32 +199,411 @@ void hook(void*, Nes& n, uint16_t pc) {
             add16(ram, 0x02, 0x03, kDespawnMargin);
         }
     } else if (pc == kFireballOffscreen && code_is(n, pc, {0xAD, 0xD2, 0x03, 0x29, 0xCC}) && cpu.x < 2) {
-        // A fireball past the original edge but still in the wide picture lives on (it keeps
-        // bouncing off the ground). Its collision box is in screen coordinates, pinned to the
-        // edge, so it's moved out of reach: no hits from the extension (enemies there count
-        // as offscreen to the game and can't be hit anyway).
+        // A fireball reaching the original edge can't hit anything from there on (enemies past
+        // it count as offscreen to the game), so it bursts there, as if that were its range:
+        // the game's own explosion (Fireball_State bit 7) instead of just disappearing. (A
+        // fireball already bursting doesn't come through here.)
         const int x = cpu.x;
         const int rel = ram[0x74 + x] * 256 + ram[0x8D + x] - screen_left(ram);
         const bool on_screen_y = ram[0xBC + x] == 1 && ram[0xD5 + x] < 0xE8;
-        const bool in_wide = (rel < 0 && rel > 8 - kWideMargin) || (rel > 255 && rel < 256 + kWideMargin - 8);
-        if (on_screen_y && in_wide) {
+        if ((ram[0x03D2] & 0xCC) && on_screen_y && rel > -24 && rel < 280) {
             ram[0x03D2] = 0;
-            uint8_t* box = ram + 0x04AC + x * 4 + 0x1C;
-            box[1] = box[3] = 0xFF;  // top and bottom below everything
+            ram[0x24 + x] = 0x80;
         }
     }
 }
 const std::vector<uint16_t> kPcs{kRelPos, kDma, kSpawnTest, kSpawnTestEnd, kGroupRight, kFlameRight, kDespawn, kFireballOffscreen};
 }  // namespace smb1
 
+// ---- Super Mario Bros. 3 -----------------------------------------------------------------
+// The level is in cartridge RAM: $6000, $1B0 bytes per screen (27 rows of 16 tiles of 16x16).
+// A tile's palette is its top 2 bits; its four 8x8 tiles come from the 4 pages (upper left,
+// lower left, upper right, lower right) at the start of the level kind's bank.
+// RAM: Level_Tileset $070A, scroll $12:$FD, the level's last screen $22.
+namespace smb3 {
+constexpr uint32_t kBankTable = 30 * 0x2000 + 0x1AA7;  // PRG030 $9AA7: the bank for each Level_Tileset
+constexpr int kTilesets = 19;
+
+// Objects (Southbird's names): Objects_State $0661,X; Objects_X/XHi $91/$76,X; SpriteX $AC,X;
+// SprHVis $0651,X (a bit per 8-px column off the original screen). 5 ordinary slots (0-4).
+// Many routines read SprHVis to decide things (hits, shooting, removal) and keep doing so;
+// only the shared drawing code is told otherwise.
+constexpr uint16_t kRel1 = 0xD561, kRel2 = 0xD5A4;  // PRG000: STA Objects_SpriteX,X (A: X - scroll)
+constexpr uint16_t kDrawVis = 0xD5C9;               // PRG000 drawing: STA $07, with SprHVis in A
+constexpr uint16_t kSpawnCol = 0xB847;              // PRG005: STA $06 (the column to test is A:$05)
+constexpr uint16_t kSpawnFlag = 0xB87D;             // PRG005: CMP #$00 (A: the object's "spawned" flag; Y: its data)
+constexpr uint16_t kBoundLo = 0xD417, kBoundHi = 0xD421;  // PRG000 removal: CMP Objects_X,X / PLP (A: the bound)
+constexpr uint16_t kDmas[] = {0xF4ED, 0xF5A3, 0xF61A, 0xF68C, 0xF703};
+// The game's behaviour must not depend on the window's shape: always the widest view.
+constexpr int kExt = 71, kView = 256 + 2 * kExt;
+
+int scroll_x(const uint8_t* ram) { return ram[0x12] * 256 + ram[0xFD]; }
+int view_left(const uint8_t* ram) {
+    nes::WideBg bg;
+    bg.level_x = scroll_x(ram);
+    bg.level_w = (ram[0x22] + 1) * 256;
+    return bg.view_left(kExt);
+}
+int free_slots(const uint8_t* ram) {
+    int n = 0;
+    for (int i = 0; i < 5; ++i) n += ram[0x0661 + i] == 0;
+    return n;
+}
+
+// The game tests one column of the level's object list per frame, at the edge of the screen
+// it's moving toward. Here the view's edges get the same test, every column once as it comes
+// near, plus the game's own test as a second chance. Only ordinary objects, and only while a
+// slot stays spare.
+void spawn_column(Nes& n) {
+    auto& cpu = n.cpu();
+    uint8_t* ram = n.ram();
+    auto& s = n.ppu().wide_scratch;
+    s.view_pass = 0;
+    const int ret = ram[0x100 | uint8_t(cpu.s + 1)] | ram[0x100 | uint8_t(cpu.s + 2)] << 8;
+    if (ret == 0xBF57 || ret == 0xBF5A || ram[0x070A] == 0) {  // the first spawn, as the level loads
+        s.swept_valid = 0;
+        return;
+    }
+    const int scroll = scroll_x(ram), left = view_left(ram);
+    const int to_r = (left + kView + 16) & ~15, to_l = (left - 32) & ~15;
+    if (!s.swept_valid || std::abs(to_r - s.swept_right) > 256 || std::abs(to_l - s.swept_left) > 256) {
+        s.swept_valid = 1;
+        s.swept_right = int16_t((scroll + 272) & ~15);
+        s.swept_left = int16_t((scroll - 32) & ~15);
+    }
+    int col;
+    if (s.swept_right < to_r) col = s.swept_right += 16;
+    else if (s.swept_left > to_l) col = s.swept_left -= 16;
+    else if (ram[0x15] & 1) return;  // (the frame counter) the game's own column
+    else col = ram[0x5B] ? to_l : to_r;
+    s.swept_right = std::min<int16_t>(s.swept_right, int16_t(to_r));
+    s.swept_left = std::max<int16_t>(s.swept_left, int16_t(to_l));
+    if (col < 0 || free_slots(ram) < 2) return;
+    s.view_pass = 1;
+    ram[0x05] = uint8_t(col);
+    cpu.a = uint8_t(col >> 8);
+}
+
+// Projectiles (SpecialObj_ID $7FC6,X, XLo $05C9,X, 8 slots, PRG007): the game keeps 8 bits of
+// their x, relative to one camera, and deletes them at the screen's edges. The layer keeps
+// the rest. While one is outside the original screen, the game's own code handles it with
+// what that code would see if the camera were there: it isn't deleted until it leaves the
+// view, its wall checks look at the right part of the level, it can't touch Mario (who is on
+// the original screen; only 8 bits are compared), and it's drawn where it is.
+constexpr uint16_t kProj = 0xAF24;       // PRG007: LDA SpecialObj_ID,X, each slot's start
+constexpr uint16_t kProjDone = 0xAF23;   // PRG007: RTS, after the last
+constexpr uint16_t kProjEdge = 0xAF5D;   // CMP #$F8 (A: x - scroll)
+constexpr uint16_t kProjHit = 0xB801;    // CMP #$10 (A: x - Mario's, 8 bits)
+constexpr uint16_t kProjWall = 0xAE77;   // ADC #$00 (A: the scroll's high byte; carry from the low)
+// Mario's fireballs and hammers aren't among those slots (PlayerProj_ID $7CE1,X, 2 of them).
+// They only hit what's on the original screen, so at its edge they burst (id 3, the game's
+// own) instead of disappearing: it reads as their range.
+constexpr uint16_t kBall = 0xA333;       // PRG007: LDA PlayerProj_ID,X, each one's start
+constexpr uint16_t kBurstX = 0xA72D;     // PRG007: STA Sprite_RAM+3,Y, a burst's first x
+constexpr uint16_t kBallEdge = 0xA3E6;  // PRG007: CMP #$13 (A: x - scroll + 11; below: at an edge)
+// Firing: an object's "any of me off screen?" ($DD54) when asked by the code that fires, one
+// that reads SprHVis itself, and the cannons' checks. Only outside auto-scrollers (where
+// there's only so much room to dodge).
+constexpr uint16_t kAnyOff = 0xDD57;                      // ORA Objects_SprVVis,X (A: SprHVis)
+constexpr uint16_t kSpit = 0xA5E6, kSpitGo = 0xA5EB;      // PRG004: LDA SprHVis,X / BNE ...; LDY #$05
+constexpr uint16_t kCannonHi[] = {0xBC2B, 0xBE03, 0xBF4A};  // SBC Horz_Scroll_Hi (A: the cannon's)
+constexpr uint16_t kCannonLo[] = {0xBC35, 0xBE10, 0xBF61};  // CMP: the cannon near an edge?
+
+bool in_level(const uint8_t* ram) { return ram[0x070A] != 0 && ram[0x03EF] == 0; }
+bool may_fire_outside(const uint8_t* ram, int level_x) {  // never when Mario seems near only in 8 bits
+    const int left = view_left(ram), mario = ram[0x75] * 256 + ram[0x90];
+    return in_level(ram) && int8_t(ram[0x05FC]) <= 0 && level_x > left - 8 && level_x < left + kView - 8 && std::abs(level_x - mario) < 200;
+}
+
+// Brings a slot's level x up to date with the game's 8 bits; returns it minus the scroll.
+int projectile(Nes& n, int slot) {
+    auto& s = n.ppu().wide_scratch;
+    const uint8_t* ram = n.ram();
+    const uint8_t lo = ram[0x05C9 + slot], id = n.mapper()->cpu_read(uint16_t(0x7FC6 + slot), 0);
+    const int scroll = scroll_x(ram);
+    if (id != s.proj_id[size_t(slot)] && !(s.proj_id[size_t(slot)] && std::abs(s8(lo - s.proj_x[size_t(slot)])) <= 8)) {
+        // New: next to whoever fired it (a cannon outside the screen, Mario or an object), else
+        // on the original screen.
+        int best_d = 41, best = scroll + uint8_t(lo - scroll);
+        auto from = [&](int at) {
+            const int d = std::abs(s8(lo - at));
+            if (d < best_d) best_d = d, best = at + s8(lo - at);
+        };
+        from(ram[0x75] * 256 + ram[0x90]);
+        if (s.fire_x >= 0) from(s.fire_x);
+        for (int i = 0; i < 8; ++i)
+            if (ram[0x0661 + i] >= 2) from(ram[0x76 + i] * 256 + ram[0x91 + i]);
+        s.proj_x[size_t(slot)] = int16_t(best);
+    } else {
+        s.proj_x[size_t(slot)] = int16_t(s.proj_x[size_t(slot)] + s8(lo - s.proj_x[size_t(slot)]));
+    }
+    s.proj_id[size_t(slot)] = id;
+    return s.proj_x[size_t(slot)] - scroll;
+}
+
+// True if it was one of the projectile hooks.
+bool projectile_hook(Nes& n, uint16_t pc) {
+    auto& cpu = n.cpu();
+    uint8_t* ram = n.ram();
+    auto& s = n.ppu().wide_scratch;
+    const int x = cpu.x;
+    if (pc == kProj && x < 8 && code_is(n, pc, {0xBD, 0xC6, 0x7F, 0xF0})) {
+        s.proj_slot = int8_t(x);
+        if (n.mapper()->cpu_read(uint16_t(0x7FC6 + x), 0)) projectile(n, x);
+        else s.proj_id[size_t(x)] = 0;
+        return true;
+    }
+    if (pc == kProjDone && code_is(n, 0xAF20, {0xCA, 0x10, 0xF8, 0x60})) {
+        s.proj_slot = -1;
+        s.fire_x = -1;
+        return true;
+    }
+    if (pc == kProjEdge && x < 8 && code_is(n, pc, {0xC9, 0xF8, 0xB0, 0x3A})) {
+        if (!in_level(ram)) return true;
+        const int rel = projectile(n, x), at = s.proj_x[size_t(x)], left = view_left(ram);
+        if (rel < 0 || rel >= 0xF8) cpu.a = at > left - 16 && at < left + kView + 8 ? 0x80 : 0xFF;
+        return true;
+    }
+    if (pc == kProjHit && x < 8 && code_is(n, pc, {0xC9, 0x10, 0xB0, 0x3E})) {
+        const int rel = projectile(n, x);
+        if (in_level(ram) && (rel < 0 || rel >= 256)) cpu.a = 0xFF;
+        return true;
+    }
+    if (pc == kProjWall && x < 8 && code_is(n, pc, {0x69, 0x00, 0x0A, 0xA8, 0xB9, 0x00, 0x80})) {
+        const int rel = projectile(n, x);
+        if (in_level(ram) && (rel < 0 || rel >= 256)) {
+            const int carry = (uint8_t(ram[0x05C9 + x] + 4 - ram[0xFD]) + ram[0xFD]) >> 8;
+            cpu.a = uint8_t(((s.proj_x[size_t(x)] + 4) >> 8) - carry);
+        }
+        return true;
+    }
+    if (pc == kBallEdge && x < 2 && code_is(n, pc, {0xC9, 0x13, 0xB0, 0x06, 0xA9, 0x00})) {
+        const uint8_t id = n.mapper()->cpu_read(uint16_t(0x7CE1 + x), 0);
+        if (cpu.a < 0x13 && (id == 1 || id == 2) && in_level(ram)) {
+            n.mapper()->cpu_write(uint16_t(0x7CE1 + x), 3);
+            s.burst_left = uint8_t((s.burst_left & ~(1 << x)) | (cpu.a >= 0x0B ? 1 << x : 0));
+            cpu.a = 0x13;
+        }
+        return true;
+    }
+    if (pc == kBall && x < 2 && code_is(n, pc, {0xBD, 0xE1, 0x7C, 0xF0})) {
+        s.proj_slot = -1;
+        if (n.mapper()->cpu_read(uint16_t(0x7CE1 + x), 0) == 1) s.burst_left = uint8_t(s.burst_left & ~(1 << x));
+        return true;
+    }
+    if (pc == kBurstX && x < 2 && code_is(n, pc, {0x99, 0x03, 0x02})) {
+        // The screen may scroll while one bursts at the left edge: its 8-bit x would wrap round.
+        s.rel_set = 0;
+        note_relative(n, x, s.burst_left >> x & 1 ? s8(cpu.a) : cpu.a, cpu.a);
+        s.proj_slot = -2;
+        return true;
+    }
+    if (pc == kAnyOff && x < 8 && code_is(n, pc, {0x1D, 0x81, 0x06, 0x60})) {
+        const int ret = ram[0x100 | uint8_t(cpu.s + 1)] | ram[0x100 | uint8_t(cpu.s + 2)] << 8;
+        const int32_t bank = n.mapper()->prg_offset(0xA000) / 0x2000;
+        const bool firing = ret == 0xC456 || (ret == 0xB5F9 && bank == 2) || (ret == 0xB0C3 && bank == 3);
+        if (firing && cpu.a && may_fire_outside(ram, ram[0x76 + x] * 256 + ram[0x91 + x])) cpu.a = 0;
+        return true;
+    }
+    if (pc == kSpit && x < 8 && code_is(n, pc, {0xBD, 0x51, 0x06, 0xD0, 0x30, 0xA0, 0x05})) {
+        s.vis_slot = 0xFF;
+        if (ram[0x0651 + x] && may_fire_outside(ram, ram[0x76 + x] * 256 + ram[0x91 + x])) {
+            s.vis_slot = uint8_t(x), s.vis_kept = ram[0x0651 + x];
+            ram[0x0651 + x] = 0;
+        }
+        return true;
+    }
+    if (pc == kSpitGo && x < 8 && code_is(n, pc, {0xA0, 0x05, 0xB9, 0xC6, 0x7F})) {
+        if (s.vis_slot == x) ram[0x0651 + x] = s.vis_kept;
+        s.vis_slot = 0xFF;
+        return true;
+    }
+    for (int k = 0; k < 3; ++k) {
+        if (pc == kCannonHi[k] && x < 8 && code_is(n, pc, {0xE5, 0x12, 0xD0})) {
+            const int at = n.mapper()->cpu_read(uint16_t(0x7A2D + x), 0) * 256 + n.mapper()->cpu_read(uint16_t(0x7A35 + x), 0);
+            const int rel = at - scroll_x(ram);
+            s.fire_x = -1;
+            if ((rel < 0 || rel >= 0xF0) && may_fire_outside(ram, at)) {
+                cpu.a = uint8_t(ram[0x12] + (uint8_t(at) >= ram[0xFD] ? 0 : 1));  // "on this screen"
+                s.fire_x = int16_t(at);
+            }
+            return true;
+        }
+        if (pc == kCannonLo[k] && x < 8 && code_is(n, pc, {0xC9}) && n.mapper()->prg_offset(0xA000) == 7 * 0x2000) {
+            if (s.fire_x >= 0) cpu.a = 0x80;
+            return true;
+        }
+    }
+    return false;
+}
+
+void hook(void*, Nes& n, uint16_t pc) {
+    auto& cpu = n.cpu();
+    uint8_t* ram = n.ram();
+    auto& s = n.ppu().wide_scratch;
+    if (projectile_hook(n, pc)) return;
+    const int x = cpu.x;
+    auto rel = [&]() { return ram[0x76 + x] * 256 + ram[0x91 + x] - scroll_x(ram); };
+    if ((pc == kRel1 || pc == kRel2) && x < 8 && code_is(n, pc, {0x95, 0xAC})) {
+        s.rel_set = 0;  // only the object being drawn
+        note_relative(n, x, int16_t(rel()), cpu.a);
+    } else if (pc == kDrawVis && x < 8 && code_is(n, pc, {0x85, 0x07, 0xBD, 0x69, 0x06})) {
+        const int r = int16_t(rel());
+        if (ram[0x0661 + x] >= 2 && r > -kView && r < 256 + kView) cpu.a = 0;  // draw all of it
+    } else if (pc == kSpawnCol && code_is(n, pc, {0x85, 0x06, 0xC5, 0x22})) {
+        spawn_column(n);
+    } else if (pc == kSpawnFlag && code_is(n, pc, {0xC9, 0x00, 0x30, 0xE2})) {
+        // Ids from $B4 are events (auto-scroll starts and the like): the game's own time only.
+        if (s.view_pass && n.mapper()->cpu_read(uint16_t(0x7B3F + cpu.y), 0) >= 0xB4) cpu.a = 0x80;
+    } else if (pc == kBoundLo && code_is(n, pc, {0xD5, 0x91, 0x08, 0xA5, 0x12})) {
+        // Removal bounds move out with the view, while a slot is free.
+        s.bound_hi = 0;
+        if (x < 5 && free_slots(ram) > 0) {
+            const int scroll = scroll_x(ram), left = view_left(ram);
+            const int by = ram[0x01] == 0 ? left + kView - (scroll + 256) : left - scroll;
+            const int v = (ram[0x00] & 1) * 256 + cpu.a + by;  // the bound's low byte and carry
+            cpu.a = uint8_t(v);
+            ram[0x00] = uint8_t((ram[0x00] & ~1) | ((v & 0x1FF) >= 256));
+            s.bound_hi = int8_t((v - (v & 0x1FF)) / 256);
+        }
+    } else if (pc == kBoundHi && code_is(n, pc, {0x28, 0xF5, 0x76})) {
+        cpu.a = uint8_t(cpu.a + s.bound_hi);
+        s.bound_hi = 0;
+    } else {
+        for (uint16_t d : kDmas)
+            if (pc == d && code_is(n, pc, {0x8D, 0x14, 0x40})) {
+                // Auto-scroll: Mario is held at screen x 16 to 224 (and is 16 wide), and the
+                // edges move; past them the picture fades. Those limits stay the original's.
+                static const bool force = std::getenv("SMBG_TEST_AUTOSCROLL") != nullptr;  // (testing) the gradients in any level
+                const bool autoscroll = ram[0x070A] != 0 && (int8_t(ram[0x05FC]) > 0 || force);
+                buffer_done(n, uint16_t(cpu.a << 8), nes::WideInfo::kNone, 0, autoscroll ? 16 : nes::WideInfo::kNone, 0, false,
+                            autoscroll ? 240 : nes::WideInfo::kNone);
+            }
+    }
+}
+const std::vector<uint16_t> kPcs{kRel1, kRel2, kDrawVis, kSpawnCol, kSpawnFlag, kBoundLo, kBoundHi, 0xF4ED, 0xF5A3, 0xF61A, 0xF68C, 0xF703,
+                                 kProj, kProjDone, kProjEdge, kProjHit, kProjWall, kBallEdge, kBall, kBurstX, kAnyOff, kSpit, kSpitGo,
+                                 0xBC2B, 0xBE03, 0xBF4A, 0xBC35, 0xBE10, 0xBF61};
+
+void write(void*, Nes& n, uint16_t addr, uint8_t v) {
+    // Only sprites written by the objects' own code (PRG000 at $C000, and not PRG007: fireballs,
+    // hammers, scores) belong to the object last measured.
+    auto& s = n.ppu().wide_scratch;
+    const uint8_t* ram = n.ram();
+    if (n.mapper()->prg_offset(0xC000) != 0 || n.mapper()->prg_offset(0xA000) == 7 * 0x2000) {
+        if (s.proj_slot != -2) s.rel_set = 0;
+        if (s.proj_slot >= 0 && n.mapper()->prg_offset(0xA000) == 7 * 0x2000 && s.proj_id[size_t(s.proj_slot)] && in_level(ram))
+            note_relative(n, s.proj_slot, s.proj_x[size_t(s.proj_slot)] - scroll_x(ram), uint8_t(ram[0x05C9 + s.proj_slot] - ram[0xFD]));
+    } else if ((addr & 3) == 3) {
+        // Not near the object last measured (a chain chomp's links are drawn before it, from
+        // their own positions): the live object nearest to it.
+        const bool fits = s.rel_set && std::abs(s8(v - s.rel8[s.rel_last]) - 4) <= 28;
+        if (!fits) {
+            int best = -1, best_d = 49;
+            for (int i = 0; i < 8; ++i) {
+                if (ram[0x0661 + i] < 2) continue;
+                const int r = int16_t(ram[0x76 + i] * 256 + ram[0x91 + i] - scroll_x(ram)), d = std::abs(s8(v - r) - 4);
+                if (d < best_d) best = i, best_d = d;
+            }
+            s.rel_set = 0;
+            if (best >= 0) {
+                const int r = int16_t(ram[0x76 + best] * 256 + ram[0x91 + best] - scroll_x(ram));
+                note_relative(n, best, r + s8(v - r), v);  // (exactly this sprite's place)
+            }
+        }
+    }
+    buffer_write(n, addr, v);
+}
+
+int linear_row(const nes::FrameCapture& c, int line) {  // the line's level y (0-479), or -1
+    const nes::LineScroll s = nes::line_scroll(c, line);
+    const int cy = (s.y >> 3) & 31;
+    return cy >= 30 ? -1 : ((s.y >> 8) & 1) * 240 + cy * 8 + (s.y & 7);
+}
+
+void fill(Nes& n, nes::FrameCapture& c) {
+    nes::WideBg& bg = c.bg;
+    bg.valid = false;
+    bg.pillars = true;
+    const uint8_t* ram = n.ram();
+    const int tileset = ram[0x070A];
+    size_t prg_size = 0;
+    const uint8_t* prg = n.mapper()->prg_rom(&prg_size);
+    if (!prg || tileset == 0 || tileset >= kTilesets || kBankTable + kTilesets > prg_size) return;
+    const size_t table = size_t(prg[kBankTable + size_t(tileset)]) * 0x2000;
+    if (table + 0x400 > prg_size) return;
+
+    // The playfield: lines that continue line 0's scroll (raw ones in between allowed).
+    const nes::LineScroll s0 = nes::line_scroll(c, 0);
+    const int y0 = linear_row(c, 0);
+    if (!s0.rendering || y0 < 0) return;
+    bg.line_end = 0;
+    for (int y = 0; y < 240; ++y) {
+        const nes::LineScroll s = nes::line_scroll(c, y);
+        if (!c.lines[size_t(y)].raw && s.rendering && s.x == s0.x && linear_row(c, y) == (y0 + y) % 480) bg.line_end = y + 1;
+    }
+    bg.hud_line = std::max(bg.line_end, 192);
+    // The PPU's x is the scroll modulo 256 as it was drawn; RAM may already be a frame ahead.
+    const int ram_x = ram[0x12] * 256 + ram[0xFD];
+    bg.level_x = ram_x + int8_t(uint8_t(s0.x - ram_x));
+    bg.level_w = (ram[0x22] + 1) * 256;
+    if (bg.level_x < 0 || ram[0x22] > 14) return;
+
+    auto quarter = [&](int col8, int row8, uint8_t* tile, uint8_t* pal) {
+        const int col = col8 >> 1, row = row8 >> 1;
+        const uint8_t t = n.mapper()->cpu_read(uint16_t(0x6000 + (col >> 4) * 0x1B0 + row * 16 + (col & 15)), 0);
+        *tile = prg[table + size_t((col8 & 1) * 0x200 + (row8 & 1) * 0x100) + t];
+        *pal = uint8_t(t >> 6);
+    };
+    bg.col0 = (bg.level_x >> 3) - 20;
+    bg.cols = 32 + 40 + 1;
+    bg.tile.assign(size_t(bg.cols * nes::WideBg::kRows), 0);
+    bg.pal.assign(bg.tile.size(), 0);
+    int seen = 0, same = 0;
+    for (int k = 0; k < bg.cols; ++k) {
+        const int col8 = bg.col0 + k;
+        if (col8 < 0 || col8 * 8 >= bg.level_w) continue;
+        for (int r = 0; r < nes::WideBg::kRows; ++r) {
+            uint8_t tile = 0, pal = 0;
+            quarter(col8, r, &tile, &pal);
+            bg.tile[size_t(k * nes::WideBg::kRows + r)] = tile;
+            bg.pal[size_t(k * nes::WideBg::kRows + r)] = pal;
+        }
+        // Check it against the game's own nametable, well inside the screen.
+        const int sx = col8 * 8 - bg.level_x;
+        if (sx < 16 || sx > 232) continue;
+        for (int y = 0; y < bg.line_end; y += 8) {
+            const int ly = (y0 + y) % 480, r = ly >> 3;
+            if (r >= nes::WideBg::kRows) continue;
+            const int nt = (r >= 30 ? 2 : 0) + ((col8 >> 5) & 1);
+            ++seen;
+            same += c.nt[size_t(nt * 0x400 + (r % 30) * 32 + (col8 & 31))] == bg.tile[size_t(k * nes::WideBg::kRows + r)];
+        }
+    }
+    if (seen < 200 || same * 10 < seen * 7) return;  // not a level drawn like this (or not drawn yet)
+    bg.valid = true;
+    bg.pillars = false;
+}
+}  // namespace smb3
+
 }  // namespace
 
+void nes_wide_fill(GameId game, Nes& nes, nes::FrameCapture& c) {
+    if (game == GameId::SMB3) smb3::fill(nes, c);
+    else c.bg.valid = c.bg.pillars = false;
+}
+
 bool nes_set_widescreen(GameId game, Nes& nes, bool on) {
-    if (game != GameId::SMB1) return false;
+    if (game != GameId::SMB1 && game != GameId::SMB3) return false;
     if (!on) {
         nes.set_pc_hooks(Nes::kHookWide, {}, nullptr, nullptr);
         nes.set_write_hook(0, 0, nullptr, nullptr);
         nes.ppu().wide = {};
+        return true;
+    }
+    if (game == GameId::SMB3) {
+        nes.set_pc_hooks(Nes::kHookWide, smb3::kPcs, &smb3::hook, nullptr);
+        nes.set_write_hook(0x0200, 0x02FF, &smb3::write, nullptr);
         return true;
     }
     nes.set_pc_hooks(Nes::kHookWide, smb1::kPcs, &smb1::hook, nullptr);

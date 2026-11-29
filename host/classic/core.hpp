@@ -12,7 +12,7 @@ struct Module;
 }
 
 namespace smbg {
-namespace nes { struct FrameCapture; }
+namespace nes { struct FrameCapture; class Nes; }
 namespace snes { struct FrameCapture; }
 
 // What the front end needs from an emulator core, NES or SNES. SDL-free so the
@@ -71,6 +71,8 @@ public:
     // has none (yet).
     virtual bool set_widescreen(bool on) { (void)on; return false; }
     virtual bool widescreen() const { return false; }
+    // (Tools) the NES inside, for the NES games.
+    virtual nes::Nes* nes_machine() { return nullptr; }
     // Super NES frame capture (M6, the enhanced SMW renderer): every frame drawn is described
     // into *c (snes/capture.hpp); null turns it off. `ppu_draws` false turns the PPU's own
     // drawing off (the enhanced renderer draws from the capture; the game can't tell). False if

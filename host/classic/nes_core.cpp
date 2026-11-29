@@ -92,6 +92,7 @@ public:
     void run_frame() override {
         if (module_) runner_.run_frame();
         else nes_.run_frame();
+        if (wide_ && nes_.ppu().capture) nes_wide_fill(game_, nes_, *nes_.ppu().capture);
         auto& s = nes_.apu().samples();
         // With the sound split heard, the game's own APU still runs, it just isn't heard.
         split_audio_.clear();
@@ -243,7 +244,7 @@ public:
         return nes_.ram();
     }
 
-    nes::Nes& nes() { return nes_; }
+    nes::Nes* nes_machine() override { return &nes_; }
 
 private:
     // Infinite lives' data patches (classic/lives.hpp): applied to the cartridge's program ROM,

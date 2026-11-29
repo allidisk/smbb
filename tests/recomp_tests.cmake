@@ -189,6 +189,19 @@ endforeach()
 add_test(NAME wide_smb1_warp_zone COMMAND smbg-tool wide-12 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME wide_smb1_warp_zone_ground COMMAND smbg-tool wide-12 --ground WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(wide_smb1_warp_zone wide_smb1_warp_zone_ground PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
-# ... and its working state rewinds with the machine (rewind, quick saves, run-ahead).
+# Mario's fireballs burst at the original edges (their range) instead of disappearing.
+add_test(NAME wide_smb1_fireballs COMMAND smbg-tool wide-fire WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME wide_smb3_fireballs COMMAND smbg-tool wide-fire3 --at 300 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME wide_smb3_fireball_hit COMMAND smbg-tool wide-fire3 --at 150 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(wide_smb1_fireballs wide_smb3_fireballs wide_smb3_fireball_hit PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
+# SMB3: no sprite on the wrong side; its working state rewinds.
+foreach(movie smb3_bot_run smb3_blocks_pipes)
+  add_test(NAME wide_${movie} COMMAND smbg-tool wide-shot smb3 --movie ${CMAKE_SOURCE_DIR}/tests/movies/${movie}.smbgmov
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  set_tests_properties(wide_${movie} PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME rewind_smb3_wide COMMAND smbg-tool rewind-test smb3 --recompiled --split --wide)
+set_tests_properties(rewind_smb3_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)
+# SMB1: its working state rewinds with the machine (rewind, quick saves, run-ahead).
 add_test(NAME rewind_smb1_wide COMMAND smbg-tool rewind-test smb1 --recompiled --split --wide)
 set_tests_properties(rewind_smb1_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)

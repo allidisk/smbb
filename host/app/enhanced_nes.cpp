@@ -106,6 +106,12 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     // Widescreen: `ext` more pixels on each side; scene x 0 is the original left edge - ext.
     const int ext = std::clamp(options.wide, 0, kMaxExt), W = 256 + 2 * ext, row_w = W + 8;
     const bool wide = ext > 0 && C.wide.valid;  // the game's patch layer placed the sprites
+    // Games that keep the whole level (WideBg): the view stops at the level's ends, so near
+    // them it's shifted from the screen-centred one (blended between frames like the scroll).
+    const bool level = ext > 0 && C.bg.valid;
+    double shift = level ? C.bg.shift(ext) : 0;
+    if (level && blend && P.bg.valid && std::abs(C.bg.level_x - P.bg.level_x) <= 16)
+        shift = P.bg.shift(ext) + (shift - P.bg.shift(ext)) * alpha;
     const SDL_FRect area{0, 0, float(W * kScale), float(240 * kScale)};
     auto q = [](double v) { return float(std::lround(v)); };  // whole scene pixels
 
@@ -133,6 +139,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                 }
             }
         }
+        if (level && y < C.bg.line_end) lp.x += shift;
         // (Raw lines cover it with their own pixels, except in a widescreen extension.)
         back_px_[size_t(y)] = (cl.mask & 0x18) && (!lp.raw || options.wide > 0) ? rgba(cl, pal_entry(cl, 0)) : rgba(cl, cl.off_color);
     }
@@ -149,7 +156,14 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         const auto& cl = C.lines[size_t(line)];
         if (pos[line].raw) {
             const auto& src = C.raw_pixels[cl.raw_index];
-            for (int x = 0; x < 264; ++x) row[ext + x] = nes::palette_rgba()[size_t(src[size_t(std::min(x, 255))] & 0x1FF)];
+            // A strip with its own scroll (water): 256 px in memory, repeating.
+            if (level && line >= C.bg.line_end && line < C.bg.hud_line) {
+                for (int x = 0; x < row_w; ++x) row[x] = nes::palette_rgba()[size_t(src[size_t((x - ext) & 255)] & 0x1FF)];
+                return;
+            }
+            const int at = ext - (level && line < C.bg.line_end ? int(std::lround(shift)) : 0);
+            for (int x = 0; x < 264; ++x)
+                if (at + x >= 0 && at + x < row_w && (x < 256 || !level)) row[at + x] = nes::palette_rgba()[size_t(src[size_t(std::min(x, 255))] & 0x1FF)];
             return;
         }
         if (C.chr.empty() || !(cl.mask & 0x08)) return;
@@ -157,6 +171,40 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         const int py = pos[line].y >= 0 ? to_ppu_y(int(std::floor(pos[line].y)) + dy) : pos[line].ppu_y;
         int cur_tile = -1;
         uint8_t pix[8] = {}, tpal = 0;
+        if (level && line < C.bg.line_end) {
+            // Inside the screen (but for its edge columns, which the game is redrawing): the
+            // nametable, like always. Around it: the level itself.
+            const int scroll = nes::line_scroll(C, line).x;
+            const int lx0 = C.bg.level_x + wrap(int(std::floor(pos[line].x)) - scroll, 512) - ext;
+            const int ly = ((((py >> 8) & 1) * 240 + (py & 255)) % 480 + 480) % 480, r8 = ly >> 3;
+            const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
+            const int base = (cl.ctrl & 0x10) ? 0x1000 : 0;
+            int cur = INT32_MIN;
+            for (int x = 0; x < row_w; ++x) {
+                const int lx = lx0 + x;
+                if (lx < 0 || lx >= C.bg.level_w) {
+                    row[x] = 0xFF000000u;  // past the level's ends
+                    continue;
+                }
+                if ((lx >> 3) != cur) {
+                    cur = lx >> 3;
+                    const int sx8 = cur * 8 - C.bg.level_x, k = cur - C.bg.col0;
+                    if (sx8 >= 8 && sx8 <= 240) {
+                        nes::bg_tile_row(C, line, ((scroll + sx8) >> 3) & 63, py, pix, &tpal);
+                    } else if (k >= 0 && k < C.bg.cols && r8 < nes::WideBg::kRows) {
+                        const size_t at = size_t(k * nes::WideBg::kRows + r8);
+                        const int a = base + C.bg.tile[at] * 16 + (ly & 7);
+                        tpal = C.bg.pal[at];
+                        for (int b = 0; b < 8; ++b)
+                            pix[b] = uint8_t(((chr[size_t(a)] >> (7 - b)) & 1) | (((chr[size_t(a + 8)] >> (7 - b)) & 1) << 1));
+                    } else {
+                        std::fill(std::begin(pix), std::end(pix), uint8_t(0));
+                    }
+                }
+                if (const uint8_t p = pix[lx & 7]) row[x] = rgba(cl, pal_entry(cl, tpal * 4 + p));
+            }
+            return;
+        }
         int x0 = 0, x1 = row_w;
         if (line < hud_top) x0 = ext, x1 = ext + 264;
         const bool edge = area_edge && line >= hud_top;
@@ -226,7 +274,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         if (y >= 239) continue;
         const uint8_t tile = C.oam[size_t(i * 4 + 1)], attr = C.oam[size_t(i * 4 + 2)];
         const int x = C.sprite_x(i, wide);
-        if (x <= -8 - ext || x >= 256 + ext) continue;
+        if (!level && (x <= -8 - ext || x >= 256 + ext)) continue;
         double bx = x, by = y;
         if (blend) {
             const int best = pair_[i];  // see nes::pair_sprites (computed once per game frame)
@@ -236,7 +284,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                 by = py + (y - py) * alpha;
             }
         }
-        bx += ext;  // into scene coordinates
+        bx += ext - shift;  // into scene coordinates
         // Its pixels: each row with the palette and CHR banks of the line it's drawn on, as the
         // PPU fetches them (SMB3 switches banks for its status bar, where a sprite's lower rows
         // then come out blank).
@@ -377,29 +425,50 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     // widescreen: the column is inside the picture there, and the level is drawn past it.
     for (int y = crop_y; y < crop_y + crop_h; ++y) {
         const auto& cl = C.lines[size_t(y)];
-        if (ext == 0 && (cl.mask & 0x18) && !(cl.mask & 0x02) && !pos[y].raw) {
+        const bool original = ext == 0 || C.bg.pillars || (level && y >= C.bg.hud_line);  // these lines keep the original width
+        if (original && (cl.mask & 0x18) && !(cl.mask & 0x02) && !pos[y].raw) {
             const int ya = int(std::lround(top + y * sy)), yb = int(std::lround(top + (y + 1) * sy));
-            SDL_FRect d{0, float(ya), float(8 * sx), float(yb - ya)};
+            SDL_FRect d{float(ext * sx), float(ya), float(8 * sx), float(yb - ya)};
+            if (ext > 0) back_px_[size_t(y)] = 0xFF000000u;  // beside black sides: black too
             SDL_SetRenderDrawColor(r, Uint8(back_px_[size_t(y)] & 0xFF), Uint8((back_px_[size_t(y)] >> 8) & 0xFF),
                                    Uint8((back_px_[size_t(y)] >> 16) & 0xFF), 255);
             SDL_RenderFillRect(r, &d);
         }
     }
     draw_bands(true);  // raw lines: exactly as the PPU drew them, over everything
+    // Black sides: beside the status bar, and where this game has no wide picture (map, vertical levels).
+    if (ext > 0 && (C.bg.pillars || level)) {
+        const int y0 = level ? C.bg.hud_line : 0;
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+        for (int x : {0, ext + 256}) {
+            const SDL_FRect side{float(x * kScale), float(y0 * kScale), float(ext * kScale), float((240 - y0) * kScale)};
+            if (y0 < 240) SDL_RenderFillRect(r, &side);
+        }
+        // The few lines where the game switches to its status bar are half playfield: black.
+        int y1 = y0;
+        while (level && y1 < 240 && y1 < y0 + 6 && pos[y1].raw) ++y1;
+        const SDL_FRect split{0, float(y0 * kScale), float(W * kScale), float((y1 - y0) * kScale)};
+        if (y1 > y0) SDL_RenderFillRect(r, &split);
+    }
     // Widescreen: past a hard left boundary (where Mario can't go), the picture fades darker
     // toward the outer edge: clear at the boundary, darkest at the picture's edge.
-    if (wide && C.wide.wall_left != nes::WideInfo::kNone && C.wide.wall_left > -ext) {
-        const float wx = float(std::min(W, ext + C.wide.wall_left) * kScale);
-        const float top_y = float(crop_y * kScale), bot_y = float((crop_y + crop_h) * kScale);
+    // (`from`: the picture's edge, `to`: the boundary, scene pixels.)
+    auto fade = [&](float from, float to) {
+        const float top_y = float(crop_y * kScale), bot_y = float((level ? std::min(crop_y + crop_h, C.bg.hud_line) : crop_y + crop_h) * kScale);
         const SDL_FColor dark{0, 0, 0, kFadeMax}, clear{0, 0, 0, 0};
-        const SDL_Vertex v[4] = {{{0, top_y}, dark, {0, 0}}, {{wx, top_y}, clear, {0, 0}},
-                                 {{wx, bot_y}, clear, {0, 0}}, {{0, bot_y}, dark, {0, 0}}};
+        const SDL_Vertex v[4] = {{{from, top_y}, dark, {0, 0}}, {{to, top_y}, clear, {0, 0}},
+                                 {{to, bot_y}, clear, {0, 0}}, {{from, bot_y}, dark, {0, 0}}};
         const int idx[6] = {0, 1, 2, 0, 2, 3};
         SDL_BlendMode old_blend;
         SDL_GetRenderDrawBlendMode(r, &old_blend);
         SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
         SDL_RenderGeometry(r, nullptr, v, 4, idx, 6);
         SDL_SetRenderDrawBlendMode(r, old_blend);
+    };
+    if (wide && !C.bg.pillars) {
+        const double l = ext + C.wide.wall_left - shift, rr = ext + C.wide.wall_right - shift;
+        if (C.wide.wall_left != nes::WideInfo::kNone && l > 0) fade(0, float(std::min<double>(W, l) * kScale));
+        if (C.wide.wall_right != nes::WideInfo::kNone && rr < W) fade(float(W * kScale), float(std::max(0.0, rr) * kScale));
     }
     SDL_SetRenderClipRect(r, nullptr);
 

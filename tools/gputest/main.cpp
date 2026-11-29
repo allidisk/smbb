@@ -522,11 +522,100 @@ int smb2_rooms(SDL_Renderer* r, const std::string& prefix, const std::string& mo
     return 0;
 }
 
+// --poses --png prefix: SMB1's ability backports drawn by the real renderer, small and big (poses, checkpoint flag).
+int smb1_poses(SDL_Renderer* r, const std::string& prefix) {
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    SDL_Texture* wt = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 398 * 2, 448);
+    const SDL_FRect all{0, 0, 398 * 2, 448};
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMB1, fs::temp_directory_path() / "SuperMarioBeginnings" / "poses", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    core->set_widescreen(true);
+    core->power();
+    size_t size = 0;
+    uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+    smbg::PoseSheet poses;
+    poses.load({fs::current_path() / "assets" / "backports" / "smb1"}, {0x16, 0x27, 0x18});
+    smbg::EnhancedNesView view;
+    view.options.wide = 71;
+    view.options.poses = &poses;
+    auto run = [&](uint16_t b) {
+        core->set_buttons(uint16_t(b | 0x3F << 9));
+        core->run_frame();
+        core->audio().clear();
+    };
+    auto shot = [&](const std::string& name) {
+        view.clear();
+        view.push(cap);
+        SDL_SetRenderTarget(r, wt);
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+        SDL_RenderClear(r);
+        view.draw(r, all, 1.0, 8, 224);
+        if (SDL_Surface* s = SDL_RenderReadPixels(r, nullptr)) {
+            SDL_SavePNG(s, (prefix + name + ".png").c_str());
+            SDL_DestroySurface(s);
+        }
+        SDL_SetRenderTarget(r, nullptr);
+    };
+    for (int f = 0; f < 46; ++f) run(f >= 40 ? 0x08 : 0);
+    auto level = [&](uint8_t page) {
+        ram[0x0750] = 0x25, ram[0x0760] = 0, ram[0x075C] = 0, ram[0x075F] = 0;
+        ram[0x0770] = 1, ram[0x0774] = 1, ram[0x0772] = 0, ram[0x0722] = 0, ram[0x073C] = 0, ram[0x075B] = page, ram[0x0751] = 0, ram[0x0752] = 0;
+        for (int f = 0; f < 300; ++f) run(0);
+        ram[0x075B] = 0;
+    };
+    level(0);
+    auto start = core->snapshot();
+    const auto& st = core->nes_machine()->ppu().ability;
+    for (int big = 0; big < 2; ++big) {
+        const std::string sz = big ? "_big" : "_small";
+        auto reset = [&]() {
+            core->restore(*start);
+            ram[0x0754] = big ? 0 : 1, ram[0x0756] = big ? 1 : 0;
+            for (int f = 0; f < 30; ++f) run(0x80);
+            for (int f = 0; f < 20; ++f) run(0);
+        };
+        reset();
+        for (int f = 0, n = 0; f < 40 && n < 4; ++f) {
+            run(0x100);
+            if (st.spin && f > 8 && f % 2 == 0) shot("_spin" + std::to_string(n++) + sz);
+        }
+        reset();
+        for (int f = 0; f < 34; ++f) run(f < 24 ? 0x01 : f < 26 ? 0x20 : 0);
+        shot("_pound" + sz);
+        reset();
+        const int col = (ram[0x6D] * 256 + ram[0x86] + 40) >> 4;
+        for (int row = 1; row < 11; ++row) ram[0x500 + ((col >> 4) & 1) * 0xD0 + row * 16 + (col & 15)] = 0x61;
+        for (int f = 0; f < 100 && !st.slide; ++f) run(uint16_t(0x80 | (f < 30 ? 0x01 : 0)));
+        for (int f = 0; f < 3; ++f) run(0x80);
+        shot("_slide" + sz);
+        reset();
+        ram[0x0F] = 1, ram[0x16] = 0, ram[0x1E] = 4, ram[0x6E] = ram[0x6D], ram[0x87] = uint8_t(ram[0x86] + 18), ram[0xB6] = 1, ram[0xCF] = 0xB8, ram[0x0796] = 0x10;
+        for (int f = 0; f < 10; ++f) run(0x82);
+        shot("_carry_walk" + sz);
+        for (int f = 0; f < 40; ++f) run(0x02);
+        shot("_carry" + sz);
+    }
+    level(4);
+    bool a = false, b = false;
+    for (int f = 0; f < 900 && !(a && b); ++f) {
+        ram[0x079E] = 8;
+        if (ram[0xCE] > 0xC8 || ram[0xB5] > 1 || f % 100 == 99) ram[0xCE] = 0x30, ram[0xB5] = 1, ram[0x9F] = 0;
+        run(uint16_t(0x82 | (f % 40 < 24 ? 0x01 : 0)));
+        if (!cap.extra_count || cap.extra[0].x > 250) continue;
+        if (cap.extra[0].dim && !a) a = true, shot("_flag_off");
+        if (!cap.extra[0].dim && !b) b = true, shot("_flag_on");
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     std::string movie_path, png_prefix, nes_game;
     std::vector<int> wide_at;
     int survey_first = 0, survey_last = -1;
-    bool survey_patch = true, smb3maps = false, smb2rooms = false;
+    bool survey_patch = true, smb3maps = false, smb2rooms = false, poses = false;
     int frames = 3000;
     bool m7_check = false;  // --m7: mode 7 smoothing, synthetically (after the run)
     for (int i = 1; i < argc; ++i) {
@@ -540,6 +629,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-patch") survey_patch = false;
         else if (a == "--smb3maps") smb3maps = true;
         else if (a == "--smb2rooms") smb2rooms = true;
+        else if (a == "--poses") poses = true;
         else if (a == "--survey" && next) std::sscanf(argv[++i], "%x-%x", &survey_first, &survey_last);
         else if (a == "--wide" && next) {
             std::stringstream list(argv[++i]);
@@ -569,6 +659,7 @@ int main(int argc, char** argv) {
         std::printf("smbg-gputest: no renderer: %s\n", SDL_GetError());
         return 77;
     }
+    if (poses) return smb1_poses(r, png_prefix);
     if (smb2rooms) return smb2_rooms(r, png_prefix, movie_path, survey_first, survey_last < 0 ? 19 : survey_last);
     if (smb3maps) return smb3_maps(r, png_prefix, survey_first, survey_last < 0 ? 7 : survey_last);
     if (!nes_game.empty()) {

@@ -10,6 +10,9 @@
 *.smc
 disksys.rom
 
+# Placeholder poses (smbg-tool pose-sheet makes them from the user's ROM)
+poses-placeholder*.png
+
 # Local settings and saves
 /saves/
 .claude/settings.local.json

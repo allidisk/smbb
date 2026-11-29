@@ -79,6 +79,11 @@ public:
     bool set_infinite_lives(bool on) { return core_ && core_->set_infinite_lives(on); }
     bool infinite_lives() const { return core_ && core_->infinite_lives(); }
     bool run_ahead() const { return run_ahead_; }
+    // Ability backports (M7b): the ones that are on (bits of Ability), as far as the game has them.
+    void set_abilities(uint8_t a) { abilities_ = core_ ? uint8_t(a & core_->abilities()) : 0; }
+    uint8_t abilities() const { return abilities_; }
+    // Where custom poses are (folders named after the games inside); before start().
+    void set_pose_dirs(std::vector<std::filesystem::path> d) { pose_dirs_ = std::move(d); }
     // Widescreen (M7): the game's patches, and the enhanced NES picture drawn past the original
     // edges to the window's shape (16:10 to 16:9, square pixels). False if this game can't (yet).
     bool set_widescreen(bool on) {
@@ -130,9 +135,12 @@ private:
     size_t playback_pos_ = 0;
     jukebox::Listener listener_;
     bool muted_ = false;
+    uint8_t abilities_ = 0;
+    std::vector<std::filesystem::path> pose_dirs_;
     bool enhanced_ = false, run_ahead_ = true, widescreen_ = false;
     nes::FrameCapture capture_;
     EnhancedNesView view_;
+    PoseSheet poses_;
     bool snes_enhanced_ = false;  // the Super NES renderer is the one in use
     snes::FrameCapture snes_capture_;
     EnhancedSnesView snes_view_;

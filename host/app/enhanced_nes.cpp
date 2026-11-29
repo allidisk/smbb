@@ -83,9 +83,9 @@ void EnhancedNesView::ensure_textures(SDL_Renderer* r) {
     back_ = make_texture(1, 240);
     scene_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, kMaxW * kScale, 240 * kScale);
     if (scene_) SDL_SetTextureScaleMode(scene_, SDL_SCALEMODE_PIXELART);  // sharp at any window scale
-    sprites_ = make_texture(kCellW, kCellH * 64);
+    sprites_ = make_texture(kCellW, kCellH * kCells);
     back_px_.assign(240, 0);
-    sp_px_.assign(size_t(kCellW * kCellH * 64), 0);
+    sp_px_.assign(size_t(kCellW * kCellH * kCells), 0);
     strip_px_.assign(size_t(kRowW * kStripH), 0);
 }
 
@@ -325,7 +325,19 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         // PPU fetches them (SMB3 switches banks for its status bar, where a sprite's lower rows
         // then come out blank).
         if (C.chr.empty() || !(C.lines[size_t(std::min(239, y + 1))].mask & 0x10)) continue;
-        for (int rr0 = 0; rr0 < h; ++rr0) {
+        // A custom pose: its part of the cell instead of the tile, in this sprite's palette.
+        const PoseSheet::Cell* pose = nullptr;
+        if (options.poses && C.pose.id && h == 8 && i >= C.pose.slot && i < C.pose.slot + 8) pose = options.poses->cell(C.pose.id, C.pose.big);
+        for (int rr0 = 0; pose && rr0 < 8; ++rr0) {
+            const auto& cl = C.lines[size_t(std::min(239, y + 1 + rr0))];
+            const int part = i - C.pose.slot;
+            for (int px = 0; px < 8; ++px) {
+                const int cx = (part & 1) * 8 + px, cy = (part >> 1) * 8 + rr0;
+                const int col = pose->px[size_t(cy * PoseSheet::kW + (C.pose.mirror ? 15 - cx : cx))];
+                if (col) sp_px_[size_t((i * kCellH + 1 + rr0) * kCellW + 1 + px)] = rgba(cl, pal_entry(cl, 16 + (attr & 3) * 4 + col));
+            }
+        }
+        for (int rr0 = 0; !pose && rr0 < h; ++rr0) {
             const auto& cl = C.lines[size_t(std::min(239, y + 1 + rr0))];
             const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
             const int rr = (attr & 0x80) ? h - 1 - rr0 : rr0;
@@ -356,6 +368,29 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         }
         spr = kept;
     }
+    // The patch layer's own sprites (checkpoint flags), behind the game's.
+    for (int k = 0; k < C.extra_count && !C.chr.empty(); ++k) {
+        const auto& e = C.extra[size_t(k)];
+        if (e.y < 0 || e.y > 231 || e.x <= -8 - ext - 16 || e.x >= 256 + ext + 16) continue;
+        double bx = e.x, by = e.y;
+        if (blend && k < P.extra_count && P.extra[size_t(k)].tile == e.tile && std::abs(P.extra[size_t(k)].x - e.x) <= 16) {
+            bx = P.extra[size_t(k)].x + (bx - P.extra[size_t(k)].x) * alpha;
+            by = P.extra[size_t(k)].y + (by - P.extra[size_t(k)].y) * alpha;
+        }
+        for (int rr = 0; rr < 8; ++rr) {
+            const auto& cl = C.lines[size_t(std::min(239, e.y + rr))];
+            const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
+            const int addr = (((cl.ctrl & (e.bg ? 0x10 : 0x08)) ? 0x1000 : 0) | (e.tile << 4)) + rr;
+            for (int px = 0; px < 8; ++px) {
+                const int col = ((chr[size_t(addr)] >> (7 - px)) & 1) | (((chr[size_t(addr + 8)] >> (7 - px)) & 1) << 1);
+                if (!col) continue;
+                uint32_t v = rgba(cl, pal_entry(cl, (e.bg ? 0 : 16) + e.palette * 4 + col));
+                if (e.dim) v = (v & 0xFF000000u) | ((v >> 1) & 0x007F7F7Fu);
+                sp_px_[size_t(((64 + k) * kCellH + 1 + rr) * kCellW + 1 + px)] = v;
+            }
+        }
+        spr.push_back(Spr{bx + ext - shift, by, 64 + k, false});
+    }
     SDL_UpdateTexture(back_, nullptr, back_px_.data(), 4);
     SDL_UpdateTexture(sprites_, nullptr, sp_px_.data(), kCellW * 4);
 
@@ -372,7 +407,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     const int cw = kCellW * kScale, ch = (h + 2) * kScale;  // a sprite cell in scene pixels
     auto cell_x = [&](const Spr& o) { return int(q((o.x - 1) * sx)); };
     auto cell_y = [&](const Spr& o) { return int(q(o.y * sy)); };
-    bool masked[64] = {};  // OAM slots drawn from a masked copy
+    bool masked[kCells] = {};  // OAM slots drawn from a masked copy
     for (size_t a = 0; a < spr.size(); ++a) {
         const Spr& f = spr[a];
         if (f.behind) continue;

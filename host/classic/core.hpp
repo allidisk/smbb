@@ -35,7 +35,8 @@ public:
     virtual void reset() = 0;
     virtual void run_frame() = 0;
 
-    // Controller bits. NES: A,B,Select,Start,Up,Down,Left,Right in bits 0-7.
+    // Controller bits. NES: A,B,Select,Start,Up,Down,Left,Right in bits 0-7 (recompiled games:
+    // bit 8 the spin button, bits 9-14 the ability backports that are on; classic/abilities.hpp).
     // SNES: libretro joypad ids as bits (B=0, Y=1, Select=2, Start=3, Up..Right=4-7,
     // A=8, X=9, L=10, R=11).
     virtual void set_buttons(uint16_t buttons) = 0;
@@ -71,6 +72,9 @@ public:
     // has none (yet).
     virtual bool set_widescreen(bool on) { (void)on; return false; }
     virtual bool widescreen() const { return false; }
+    // Ability backports (M7b; classic/abilities.hpp): the ones this game has (bits of Ability).
+    // Which are on, and the spin button, come with the controller bits (set_buttons).
+    virtual uint8_t abilities() const { return 0; }
     // (Tools) the NES inside, for the NES games.
     virtual nes::Nes* nes_machine() { return nullptr; }
     // Super NES frame capture (M6, the enhanced SMW renderer): every frame drawn is described

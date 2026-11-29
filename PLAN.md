@@ -697,6 +697,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - 🛑 **Test:** widescreen in each game. Look for pop-in, broken scroll stops, enemies acting differently.
 
 ### M7b — Ability backports (§5.1b)
+- **SMB1 and the Lost Levels (built, not played):** all six, in `host/classic/abilities.cpp`, with custom poses from `assets/backports/smb1/poses.png` and placeholders made from the ROM (`smbg-tool pose-sheet`). `docs/milestones/M7b.md`.
 - Spin jump, wall jump, ground pound, step-down damage, visible checkpoints and carrying shells, one game at a time (SMB1 → Lost Levels → SMB3 → SMW → SMB2), each with placeholder poses in `assets/backports/`.
 - SMB2 and SMB3 midway flags: proposed positions per level, approved by you before they are built.
 - 🛑 **Test:** each move in each game. Look for broken routes, softlocks and moves that feel wrong for that game's physics.

@@ -17,7 +17,9 @@ public:
     // Current NES controller state from the keyboard and every connected gamepad.
     //   Keyboard: arrows or WASD, X/K = A (jump), Z/J = B (run), Enter = Start, Right Shift/Tab = Select
     //   Gamepad:  D-pad or left stick, South/East = A, West/North = B, Start, Back = Select
-    uint8_t poll_nes_buttons() const;
+    // With `spin` (the ability backports' spin jump), a button of its own, bit 8: C or L, East or
+    // the right shoulder (East is then no longer A).
+    uint16_t poll_nes_buttons(bool spin = false) const;
     // Current SNES controller state as libretro joypad bits (B=0, Y=1, Select=2, Start=3,
     // Up/Down/Left/Right=4-7, A=8, X=9, L=10, R=11). Positional, like the real pad:
     //   Keyboard: arrows or WASD, X/K = B, Z/J = Y, C/L = A, V/I = X, Q/U = L, E/O = R

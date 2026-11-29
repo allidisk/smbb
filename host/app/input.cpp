@@ -100,12 +100,13 @@ void Input::handle_event(const SDL_Event& e, std::vector<MenuAction>& out) {
     }
 }
 
-uint8_t Input::poll_nes_buttons() const {
-    uint8_t b = 0;
+uint16_t Input::poll_nes_buttons(bool spin) const {
+    uint16_t b = 0;
     int n = 0;
     const bool* k = SDL_GetKeyboardState(&n);
     auto key = [&](SDL_Scancode s) { return int(s) < n && k[s]; };
     if (key(SDL_SCANCODE_X) || key(SDL_SCANCODE_K)) b |= 0x01;              // A
+    if (spin && (key(SDL_SCANCODE_C) || key(SDL_SCANCODE_L))) b |= 0x100;   // spin jump
     if (key(SDL_SCANCODE_Z) || key(SDL_SCANCODE_J)) b |= 0x02;              // B
     if (key(SDL_SCANCODE_RSHIFT) || key(SDL_SCANCODE_TAB)) b |= 0x04;       // Select
     if (key(SDL_SCANCODE_RETURN) || key(SDL_SCANCODE_KP_ENTER)) b |= 0x08;  // Start
@@ -117,7 +118,9 @@ uint8_t Input::poll_nes_buttons() const {
     for (const auto& p : pads_) {
         SDL_Gamepad* g = p.handle;
         auto btn = [&](SDL_GamepadButton x) { return SDL_GetGamepadButton(g, x); };
-        if (btn(SDL_GAMEPAD_BUTTON_SOUTH) || btn(SDL_GAMEPAD_BUTTON_EAST)) b |= 0x01;
+        if (btn(SDL_GAMEPAD_BUTTON_SOUTH)) b |= 0x01;
+        if (btn(SDL_GAMEPAD_BUTTON_EAST)) b |= spin ? 0x100 : 0x01;
+        if (spin && btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) b |= 0x100;
         if (btn(SDL_GAMEPAD_BUTTON_WEST) || btn(SDL_GAMEPAD_BUTTON_NORTH)) b |= 0x02;
         if (btn(SDL_GAMEPAD_BUTTON_BACK)) b |= 0x04;
         if (btn(SDL_GAMEPAD_BUTTON_START)) b |= 0x08;
@@ -130,8 +133,8 @@ uint8_t Input::poll_nes_buttons() const {
         if (btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > kDead) b |= 0x80;
     }
     // A real D-pad can't press opposite directions at once; some games glitch if it happens.
-    if ((b & 0x30) == 0x30) b &= uint8_t(~0x30);
-    if ((b & 0xC0) == 0xC0) b &= uint8_t(~0xC0);
+    if ((b & 0x30) == 0x30) b &= uint16_t(~0x30);
+    if ((b & 0xC0) == 0xC0) b &= uint16_t(~0xC0);
     return b;
 }
 

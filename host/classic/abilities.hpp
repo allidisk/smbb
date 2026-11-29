@@ -1,0 +1,34 @@
+#pragma once
+// Ability backports (M7b, PLAN §5.1b): later Mario games' staple moves and rules, as patches on
+// the recompiled games (Story and Freeplay; for now the RC entries). Each can be off.
+//
+// Which ones are on, and the spin jump button, come with every frame's controller bits (the
+// recordings keep them, so replays, rewind and run-ahead need nothing else): for the NES games
+// bit 8 is the spin button and bits 9-14 are the abilities. The moves' own state is part of the
+// machine (nes::Ppu::AbilityState).
+#include <cstdint>
+
+#include "nes/nes.hpp"
+#include "rom/rom_db.hpp"
+
+namespace smbg {
+
+enum Ability : uint8_t {
+    kSpinJump = 0x01,     // the spin button jumps; bounces off spiky enemies, breaks bricks below when big
+    kWallJump = 0x02,     // slides down walls; jump off them
+    kGroundPound = 0x04,  // Down in the air
+    kStepDown = 0x08,     // a hit takes one power-up step (Fire to Big)
+    kCheckpoints = 0x10,  // a flag shows the level's checkpoint
+    kCarryShells = 0x20,  // hold Run to carry a still shell
+};
+constexpr uint16_t kSpinButton = 0x0100;
+constexpr int kAbilityShift = 9;
+
+// The abilities a game has (bits of Ability); 0: none (yet).
+uint8_t nes_abilities(GameId game);
+// This frame's controller bits for a recompiled game: hooks it as needed.
+void nes_set_ability_input(GameId game, nes::Nes& nes, uint16_t buttons);
+// After a frame: the extra sprites to draw (checkpoint flags).
+void nes_ability_fill(GameId game, nes::Nes& nes, nes::FrameCapture& c);
+
+}  // namespace smbg

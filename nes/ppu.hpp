@@ -66,6 +66,14 @@ struct WideBg {
     int shift(int ext) const { return valid ? view_left(ext) - (level_x - ext) : 0; }
 };
 
+// A pose of the player's that isn't in the game (ability backports; app/poses.hpp): the renderer
+// draws it over the player's sprites. Travels with the OAM, like WideInfo.
+struct PoseInfo {
+    uint8_t id = 0;    // 0: none
+    uint8_t slot = 0;  // the first of his 8 sprites (2 across, 4 down)
+    bool big = false, mirror = false;
+};
+
 // What the PPU used to draw one frame, for re-rendering it outside the PPU (the enhanced
 // renderer: interpolation at high refresh rates, and later widescreen). Per scanline: the
 // scroll it started from and the registers and CHR banks in effect; per frame: OAM, palette
@@ -91,7 +99,18 @@ struct FrameCapture {
     std::vector<std::array<uint8_t, 0x2000>> chr;  // pattern tables as seen by each line
     std::vector<std::array<uint16_t, 256>> raw_pixels;  // the PPU's own pixels of raw lines
     uint64_t frame = 0;
+    PoseInfo pose;
     WideInfo wide;  // (widescreen) from the game's patch layer; invalid without one
+    // Sprites the patch layer adds to the picture (checkpoint flags): 8x8 tiles at a place on the
+    // original screen (x may be outside it), drawn behind the game's own.
+    struct Extra {
+        int16_t x = 0, y = 0;
+        uint8_t tile = 0, palette = 0;
+        bool bg = false, dim = false;  // a background tile and palette; drawn darker
+    };
+    static constexpr int kExtras = 16;
+    std::array<Extra, kExtras> extra{};
+    int extra_count = 0;
     WideBg bg;      // (widescreen) the level around the screen; invalid for games drawn from their nametables
 
     // A sprite's position, in the wide picture when the frame has a patch layer's WideInfo
@@ -154,6 +173,7 @@ public:
     // Widescreen: the patch layer's description of the sprites about to be copied into OAM
     // (see WideInfo); taken into the capture with the OAM.
     WideInfo wide;
+    PoseInfo pose;  // likewise
     // The patch layer's working state while the game builds its next sprite buffer (here so
     // save states, rewind and run-ahead carry it; classic/widescreen.cpp).
     struct WideScratch {
@@ -183,6 +203,23 @@ public:
         uint8_t spawn_moved = 0;            // (SMB1) the spawn test's edge is moved out right now
     };
     WideScratch wide_scratch;
+    // The ability backports' state (here for the same reason; classic/abilities.hpp).
+    struct AbilityState {
+        uint8_t mask = 0, spin_held = 0;  // this frame's input: the abilities that are on, the spin button
+        uint8_t prev = 0, spin_prev = 0;  // the last frame's buttons
+        uint8_t spin = 0;                 // spin jumping
+        uint8_t pound = 0, timer = 0;     // ground pound: 1 hanging, 2 falling, 3 landed
+        uint8_t slide = 0, wall = 0, coyote = 0;  // sliding down a wall (1 right, 2 left); the last one, and how long a jump still counts
+        uint8_t lock = 0, lock_dir = 0;   // after a wall jump: frames the direction is held
+        uint8_t broke = 0;                // landing just broke a brick
+        uint8_t bounced = 0, injury = 0;  // bounced off something spiky (2: the game's injury check is being skipped)
+        uint8_t step = 0;                 // a hit is taking one power-up step
+        uint8_t gfx = 0, face = 0, crouch = 0;  // put aside while the player is drawn in a pose
+        uint8_t area = 0;                 // the area that was loaded (SMB1: its pointer | $80)
+        uint8_t carry = 0;                // the carried shell's slot + 1
+        std::array<uint8_t, 9> grace{};   // frames a slot doesn't collide with the player
+    };
+    AbilityState ability;
 
 private:
     uint8_t bus_read(uint16_t addr);

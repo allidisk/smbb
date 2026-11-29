@@ -236,7 +236,7 @@ int App::run(const AppOptions& opts) {
         if (screen_ == Screen::Playing && !paused_) {
             // While the combo is held, don't also send Select+Start to the game.
             const uint16_t buttons = combo ? 0
-                                   : (classic_.uses_nes_layout() ? input_.poll_nes_buttons()
+                                   : (classic_.uses_nes_layout() ? input_.poll_nes_buttons((classic_.abilities() & 1) != 0)
                                                                  : input_.poll_snes_buttons());
             // Rewind (M6): held R or left trigger.
             const bool rw = input_.rewind_held();
@@ -328,6 +328,7 @@ bool App::init(const AppOptions& opts) {
     {
         std::error_code ec;
         jukebox::set_asset_dirs({exe_dir / "assets", exe_dir.parent_path() / "assets", fs::current_path(ec) / "assets"});
+        classic_.set_pose_dirs({exe_dir / "assets" / "backports", exe_dir.parent_path() / "assets" / "backports", fs::current_path(ec) / "assets" / "backports"});
     }
     movie_dir_ = exe_dir / "movies";  // input recordings of every Classic session
     rescan_roms();
@@ -460,6 +461,7 @@ void App::apply_settings() {
     classic_.set_independent_sound(settings_.separate_sound);
     classic_.set_no_slowdown(settings_.no_slowdown);
     classic_.set_infinite_lives(settings_.infinite_lives);
+    classic_.set_abilities(settings_.abilities());
     classic_.set_widescreen(settings_.smooth && settings_.widescreen);
 }
 
@@ -1025,13 +1027,21 @@ constexpr SettingRow kSettingRows[] = {
     {"RUN-AHEAD", &Settings::run_ahead,
      "Shows the game one frame ahead, so the smooth picture adds no delay. Only with Smooth Picture."},
     {"WIDESCREEN", &Settings::widescreen,
-     "Shows more of the level on 16:9 and 16:10 screens (SMB, SMB3 and SMW so far). Only with Smooth Picture."},
+     "Shows more of the level on 16:9 and 16:10 screens (all five games). Only with Smooth Picture."},
     {"SEPARATE SOUND", &Settings::separate_sound,
      "Music and sound effects play side by side: an effect never cuts out the music."},
     {"NO SLOWDOWN", &Settings::no_slowdown, "Crowded screens keep full speed instead of slowing down."},
     {"INFINITE LIVES", &Settings::infinite_lives, "No game overs. 1-Ups become coins and the like."},
+    {"SPIN JUMP", &Settings::spin_jump,
+     "C or L, or the right face button: a jump that bounces off spiky enemies and breaks bricks below when big. SMB1 and Lost Levels so far."},
+    {"WALL JUMP", &Settings::wall_jump, "Hold toward a wall while falling to slide down it, and jump off. SMB1 and Lost Levels so far."},
+    {"GROUND POUND", &Settings::ground_pound, "Down in the air. Breaks bricks below when big. SMB1 and Lost Levels so far."},
+    {"STEP-DOWN DAMAGE", &Settings::step_down, "A hit with the fire flower leaves you big. SMB1 and Lost Levels so far."},
+    {"CHECKPOINT FLAGS", &Settings::checkpoints,
+     "A flag shows each level's checkpoint. Needs Smooth Picture. SMB1 and Lost Levels so far."},
+    {"CARRY SHELLS", &Settings::carry_shells, "Hold Run to pick up a still shell, let go to kick it. SMB1 and Lost Levels so far."},
 };
-constexpr int kSettingCount = int(std::size(kSettingRows));
+constexpr int kSettingCount = int(std::size(kSettingRows)), kSettingRowsShown = 7;
 }  // namespace
 
 void App::settings_action(MenuAction a) {
@@ -1070,8 +1080,8 @@ void App::draw_settings() {
         tags.push_back(settings_.*r.field ? "ON" : "OFF");
         dim.push_back((r.field == &Settings::run_ahead || r.field == &Settings::widescreen) && !settings_.smooth);
     }
-    draw_list(rows, tags, dim, settings_index_, 72, kSettingCount);
-    y = 72 + 14.0f * kSettingCount + 8;
+    draw_list(rows, tags, dim, settings_index_, 72, kSettingRowsShown);
+    y = 72 + 14.0f * kSettingRowsShown + 16;
     for (auto& line : Font::wrap(kSettingRows[settings_index_].about, max_chars)) {
         font_.draw_centered(renderer_, cx, y, line, kGrey);
         y += 11;

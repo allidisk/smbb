@@ -13,6 +13,7 @@
 #include <memory>
 #include <vector>
 
+#include "app/poses.hpp"
 #include "app/sides.hpp"
 #include "nes/ppu.hpp"
 
@@ -28,6 +29,7 @@ public:
         // Widescreen (M7): extra pixels drawn on each side of the original 256 (0-72). The
         // picture is then 256 + 2 * wide pixels wide (draw's `dst` should have that shape).
         int wide = 0;
+        const PoseSheet* poses = nullptr;  // custom poses (ability backports)
     };
     Options options;
 
@@ -41,6 +43,7 @@ public:
     void draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, int crop_y, int crop_h);
 
 private:
+    static constexpr int kCells = 64 + nes::FrameCapture::kExtras;  // sprite cells: the OAM's, then the extras
     struct LinePos {
         bool snap = true;      // no blend: use the latest frame as is
         bool raw = false;
@@ -59,7 +62,7 @@ private:
     SDL_Texture* sprites_ = nullptr;    // 64 padded cells of 8x16
     SDL_Renderer* renderer_ = nullptr;
     std::vector<uint32_t> strip_px_, back_px_, sp_px_;
-    SDL_Texture* masked_tex_[64] = {};  // front sprites with pixels hidden by the PPU's sprite priority
+    SDL_Texture* masked_tex_[kCells] = {};  // front sprites with pixels hidden by the PPU's sprite priority
     std::vector<uint32_t> mask_px_;
     SDL_Texture* side_tex_ = nullptr;   // a world map's side pattern
     SideFill fill_;

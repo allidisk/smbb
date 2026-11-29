@@ -18,6 +18,12 @@ constexpr Entry kEntries[] = {
     {"separate_sound", &Settings::separate_sound},
     {"no_slowdown", &Settings::no_slowdown},
     {"infinite_lives", &Settings::infinite_lives},
+    {"spin_jump", &Settings::spin_jump},
+    {"wall_jump", &Settings::wall_jump},
+    {"ground_pound", &Settings::ground_pound},
+    {"step_down", &Settings::step_down},
+    {"checkpoints", &Settings::checkpoints},
+    {"carry_shells", &Settings::carry_shells},
 };
 
 }  // namespace

@@ -71,6 +71,8 @@ int cmd_wide_12(int argc, char** argv);
 int cmd_wide_survey(int argc, char** argv);
 int cmd_wide_survey2(int argc, char** argv);
 int cmd_wide_surveyj(int argc, char** argv);
+int cmd_moves(int argc, char** argv);
+int cmd_pose_sheet(int argc, char** argv);
 int cmd_wide_firew(int argc, char** argv);
 int cmd_wide_fire(int argc, char** argv);
 int cmd_wide_fire3(int argc, char** argv);
@@ -861,11 +863,13 @@ int cmd_rewind_test(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string game = argv[2];
     bool recompiled = false, split = false, wide = false;
+    bool moves = false;
     int every = 1;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--recompiled") recompiled = true;
         else if (a == "--split") split = true;
+        else if (a == "--moves") moves = true;  // ability backports on, and their buttons pressed
         else if (a == "--wide") wide = true;  // widescreen patches on (their state must rewind too)
         else if (a == "--every" && i + 1 < argc) every = std::atoi(argv[++i]);
         else return usage();
@@ -936,7 +940,7 @@ int cmd_rewind_test(int argc, char** argv) {
             return 1;
         }
         snap_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        core->set_buttons(input(f));
+        core->set_buttons(uint16_t(input(f) | (moves ? 0x3F << 9 | (f % 70 < 24 ? 0x100 : 0) | (f % 90 > 80 ? 0x20 : 0) : 0)));
         core->run_frame();
         hashes.push_back(frame_hash());
         ++f;
@@ -960,7 +964,7 @@ int cmd_rewind_test(int argc, char** argv) {
     }
     std::printf("  stepped back to frame %zu, %.3f ms a step\n", at, back_ms / double(steps));
     for (f = int(at); f < 1800; ++f) {
-        core->set_buttons(input(f));
+        core->set_buttons(uint16_t(input(f) | (moves ? 0x3F << 9 | (f % 70 < 24 ? 0x100 : 0) | (f % 90 > 80 ? 0x20 : 0) : 0)));
         core->run_frame();
         if (frame_hash() != hashes[size_t(f)]) {
             std::printf("rewind-test %s: MISMATCH at frame %d after rewinding to %zu\n", game.c_str(), f, at);
@@ -3026,6 +3030,8 @@ int main(int argc, char** argv) {
     if (cmd == "wide-survey") return cmd_wide_survey(argc, argv);
     if (cmd == "wide-survey2") return cmd_wide_survey2(argc, argv);
     if (cmd == "wide-surveyj") return cmd_wide_surveyj(argc, argv);
+    if (cmd == "moves") return cmd_moves(argc, argv);
+    if (cmd == "pose-sheet") return cmd_pose_sheet(argc, argv);
     if (cmd == "wide-12") return cmd_wide_12(argc, argv);
     if (cmd == "wide-shot") return cmd_wide_shot(argc, argv);
     return usage();

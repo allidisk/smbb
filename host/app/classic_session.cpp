@@ -1,5 +1,7 @@
 #include "app/classic_session.hpp"
 
+#include "classic/abilities.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -19,6 +21,15 @@ bool ClassicSession::start(SDL_Renderer* renderer, const RomSet& roms, GameId ga
     if (!start_core(renderer, std::move(core), info ? info->key : "game", movie_dir)) return false;
     game_ = game;
     recompiled_ = recompiled;
+    poses_.clear();
+    if (recompiled && (game == GameId::SMB1 || game == GameId::LostLevels)) {
+        std::vector<fs::path> dirs;  // (the Lost Levels' own, then SMB1's)
+        for (const char* name : {"smb2j", "smb1"})
+            for (const auto& d : pose_dirs_)
+                if (game == GameId::LostLevels || std::string(name) == "smb1") dirs.push_back(d / name);
+        poses_.load(dirs, {0x16, 0x27, 0x18});  // the player's red, skin and brown
+    }
+    view_.options.poses = &poses_;
     listener_.attach(info ? jukebox::catalog_for(info->key) : nullptr);  // Jukebox unlocks
     return true;
 }
@@ -82,6 +93,7 @@ void ClassicSession::stop() {
         core_->set_frame_capture(nullptr);
         core_->set_snes_capture(nullptr, true);
     }
+    abilities_ = 0;
     enhanced_ = snes_enhanced_ = widescreen_ = false;
     view_.clear();
     snes_view_.clear();
@@ -156,6 +168,8 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
         const MovieFrame& m = playback_[playback_pos_++];
         if (m.flags & MovieFrame::kReset) core_->reset();
         buttons = m.buttons;
+    } else {
+        buttons |= uint16_t(abilities_ << kAbilityShift);
     }
     core_->set_buttons(buttons);
     movie_.frames.push_back(MovieFrame{buttons, uint8_t((reset_pending_ ? MovieFrame::kReset : 0) | MovieFrame::kSettings |

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <filesystem>
 
 namespace smbg {
@@ -13,6 +14,12 @@ struct Settings {
     bool separate_sound = true;  // music and sound effects never cut each other out
     bool no_slowdown = true;     // crowded screens keep full speed
     bool infinite_lives = true;  // no game overs; 1-Ups become coins and the like
+
+    // Ability backports (M7b; classic/abilities.hpp).
+    bool spin_jump = true, wall_jump = true, ground_pound = true, step_down = true, checkpoints = true, carry_shells = true;
+    uint8_t abilities() const {  // as bits of Ability
+        return uint8_t((spin_jump ? 1 : 0) | (wall_jump ? 2 : 0) | (ground_pound ? 4 : 0) | (step_down ? 8 : 0) | (checkpoints ? 16 : 0) | (carry_shells ? 32 : 0));
+    }
 
     void load(const std::filesystem::path& file);
     bool save() const;

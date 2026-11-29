@@ -3,6 +3,7 @@
 #include <sstream>
 
 #include "classic/core.hpp"
+#include "classic/abilities.hpp"
 #include "classic/lives.hpp"
 #include "classic/widescreen.hpp"
 #include "classic/no_slowdown.hpp"
@@ -92,6 +93,7 @@ public:
     void run_frame() override {
         if (module_) runner_.run_frame();
         else nes_.run_frame();
+        if (module_ && nes_.ppu().capture) nes_ability_fill(game_, nes_, *nes_.ppu().capture);
         if (wide_ && nes_.ppu().capture) nes_wide_fill(game_, nes_, *nes_.ppu().capture);
         auto& s = nes_.apu().samples();
         // With the sound split heard, the game's own APU still runs, it just isn't heard.
@@ -103,7 +105,11 @@ public:
         s.clear();
         if (++frames_ % 60 == 0 && nes_.mapper()->save_dirty()) flush_save();
     }
-    void set_buttons(uint16_t b) override { nes_.set_buttons(0, uint8_t(b)); }
+    void set_buttons(uint16_t b) override {
+        nes_.set_buttons(0, uint8_t(b));
+        if (module_ && nes_abilities(game_)) nes_set_ability_input(game_, nes_, b);
+    }
+    uint8_t abilities() const override { return module_ ? nes_abilities(game_) : 0; }
     InputLayout input_layout() const override { return InputLayout::NES; }
 
     Video video() override {

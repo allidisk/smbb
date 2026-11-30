@@ -24,6 +24,7 @@ struct MovieFrame {
     static constexpr uint8_t kNoSlowdown = 0x02;     // (with kSettings)
     static constexpr uint8_t kInfiniteLives = 0x04;  // (with kSettings)
     static constexpr uint8_t kWidescreen = 0x08;     // (with kSettings; M7: its patches move spawning)
+    static constexpr uint8_t kNarrowView = 0x10;     // (with kSettings, kWidescreen: a 16:10 picture rather than 16:9)
     static constexpr uint8_t kSettings = 0x80;       // bits 1-2 are recorded
 };
 

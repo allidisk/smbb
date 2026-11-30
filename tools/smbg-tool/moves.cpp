@@ -15,6 +15,7 @@
 #include "classic/abilities.hpp"
 #include "classic/core.hpp"
 #include "classic/movie.hpp"
+#include "classic/music_player.hpp"
 #include "classic/nes_carts.hpp"
 #include "miniz.h"
 #include "nes/compositor.hpp"
@@ -48,9 +49,11 @@ int cmd_moves(int argc, char** argv) {
     size_t size = 0;
     uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
     uint8_t mask = 0x3F;
+    int heard = 0;  // the sounds from outside the game that started (from the state before they're taken)
     auto run = [&](uint16_t b) {
         core->set_buttons(uint16_t(b | mask << smbg::kAbilityShift));
         core->run_frame();
+        heard = core->nes_machine()->ppu().ability.sfx_done;
         core->audio().clear();
     };
     enum : uint16_t { A = 0x01, B = 0x02, Down = 0x20, Left = 0x40, Right = 0x80, Spin = smbg::kSpinButton };
@@ -217,10 +220,135 @@ int cmd_moves(int argc, char** argv) {
         check(big ? "ground pound: hangs, breaks both bricks when big, lands" : "... lands on them when small", hang >= 8 && landed && g7 == (big != 0) && g9 == (big != 0), d);
         check("... and the player can walk after it", st.pound == 0 && ram[0x1D] == 0, num("pound", st.pound) + num("state", ram[0x1D]));
     }
+    for (int waits = 0; waits < 2; ++waits) {  // 1-2's warp zone, opened but not loaded: no digging into it
+        reset(true, 0x7F);
+        ram[0x06D6] = waits ? 1 : 4;
+        const int col = (px() + 8) >> 4;
+        for (int c = col - 1; c <= col + 1; ++c) block(c, 7) = brick;
+        place(col * 16, 0x30);
+        for (int f = 0; f < 60; ++f) run(f >= 3 && f < 10 ? Down : 0);
+        check(waits ? "warp zone not loaded yet: its bricks hold" : "... once it is, they break", (block(col, 7) == 0) == !waits, num("brick", block(col, 7)));
+    }
+    if (!lost) {
+        for (int on = 0; on < 2; ++on) {  // its pipe: World 4, 3 or 2 by where it is (the minus world's table: -1, 5, -1)
+            reset(true, on ? 0x7F : 0);
+            const int col = (px() + 8) >> 4;
+            block(col, 10) = 0x10, block(col + 1, 10) = 0x11;
+            place(col * 16 + 8, 0x98);
+            for (int f = 0; f < 20; ++f) ram[0x06D6] = 1, run(0);
+            for (int f = 0; f < 90 && ram[0x075F] == 0; ++f) run(Down);
+            check(on ? "... a pipe in it leads to a world all the same" : "... (moves off: the minus table's, as ever)", ram[0x075F] == (on ? 2 : 4), num("world", ram[0x075F] + 1));
+        }
+    }
     reset(false, 0x3B);
     place(100, 0x30);
     for (int f = 0; f < 10; ++f) run(f >= 3 ? Down : 0);
     check("ground pound off: nothing", st.pound == 0);
+
+    for (const char* name : {"spinjump_enemy", "checkpointflag"}) {
+        const std::vector<float> snd = smbg::jukebox::sound_file({"smb1"}, name);
+        float peak = 0;
+        for (float v : snd) peak = std::max(peak, std::abs(v));
+        if (!snd.empty()) check((std::string("sound file ") + name).c_str(), snd.size() > 2000 && peak > 0.1f && peak <= 0.5f, num("samples", int(snd.size())) + num("peak %", int(peak * 100)));
+    }
+    // ---- spinning onto enemies, and its own sound
+    for (int kind = 0; kind < 4; ++kind) {
+        // A Koopa; its shell; a Goomba; and (off) a plain stomp, which leaves the shell.
+        reset(false, kind == 3 ? 0x3E : 0x3F);
+        enemy(0, kind == 2 ? 0x06 : 0x00, kind == 1 ? 4 : 0, px() + 30, 0xB8);
+        place(ram[0x6E] * 256 + ram[0x87], 0x60);
+        if (kind != 3) st.spin = 1;
+        bool puff = false, bounce = false, spinning = false;
+        int sounds = 0;
+        for (int f = 0; f < 50 && !bounce; ++f) {
+            if (f < 3 && kind != 3) st.spin = 1;
+            ram[0x6E] = ram[0x6D], ram[0x87] = ram[0x86], ram[0x58] = 0;
+            run(0);
+            puff |= st.clouds[0].age != 0;
+            sounds |= heard;
+            bounce = ram[0x9F] >= 0x80, spinning = st.spin;
+        }
+        const std::string d = num("flag", ram[0x0F]) + num("state", ram[0x1E]) + num("puff", puff) + num("bounce", bounce) + num("status", ram[0x0E]);
+        static const char* const what[] = {"spin jump: a Koopa is gone, shell and all", "... its shell too", "... and a Goomba", "a plain stomp leaves the shell"};
+        check(what[kind], kind == 3 ? ram[0x0F] == 1 && ram[0x1E] == 4 && bounce : ram[0x0F] == 0 && puff && bounce && spinning && ram[0x0E] == 8 && (sounds & 2 || !(st.own_sfx & 2)), d + num("sounds", sounds));
+    }
+
+    // ---- bouncing higher with the button held
+    for (int spin = 0; spin < 2; ++spin) {
+        int up[3] = {};
+        for (int k = 0; k < 3; ++k) {  // let go; held; held with the ability off
+            reset(false, k == 2 ? 0x3F : 0x7F);
+            place(px(), 0x50);
+            enemy(0, 0x06, 0, px(), 0xB8);
+            if (spin) st.spin = 1;
+            int from = 0, top = 255;
+            for (int f = 0; f < 110; ++f) {
+                if (spin && f < 3) st.spin = 1;
+                if (!from) ram[0x6E] = ram[0x6D], ram[0x87] = ram[0x86], ram[0x58] = 0;
+                run(uint16_t(f >= 4 && k ? (spin ? Spin : A) : 0));
+                if (!from && f > 4 && ram[0x9F] >= 0x80) from = ram[0xCE];
+                if (from) top = std::min<int>(top, ram[0xCE]);
+            }
+            up[k] = from ? from - top : -1;
+        }
+        const std::string d = num("let go", up[0]) + num("held", up[1]) + num("off", up[2]);
+        if (spin) check("high bounce: a spin jump's, with the button held", up[1] >= 55 && up[0] >= 0 && up[0] < 12 && up[2] == up[0], d);
+        else if (lost) check("... the Lost Levels' own stomps as they were", up[0] == up[1] && up[1] == up[2], d);
+        else check("high bounce: a stomp's, with jump held", up[1] >= 55 && up[0] >= 14 && up[0] <= 18 && up[2] == up[0], d);
+    }
+
+    // ---- ground pound: blocks that hold something
+    {
+        const int list = lost ? 0x89C9 : 0xBDF8;
+        const int table = nes->mapper()->cpu_read(uint16_t(list + 1), 0) | nes->mapper()->cpu_read(uint16_t(list + 2), 0) << 8;
+        const uint8_t power = nes->mapper()->cpu_read(uint16_t(table), 0), coin = nes->mapper()->cpu_read(uint16_t(table + (lost ? 2 : 1)), 0), multi = lost ? 0x56 : 0x58;
+        for (int big = 0; big < 2; ++big) {
+            reset(big, 0x3F);
+            const int col = (px() + 8) >> 4;
+            block(col, 6) = coin;
+            place(col * 16, 0x20);
+            const int before = ram[0x075E];
+            bool below = false;
+            for (int f = 0; f < 70; ++f) {
+                run(f >= 3 && f < 10 ? Down : 0);
+                for (int i = 6; i < 9; ++i) below |= ram[0x2A + i] == 1 && ram[0xDB + i] > 6 * 16 + 48;
+            }
+            check(big ? "ground pound: a coin block's coin comes out below" : "... when small too", ram[0x075E] == before + 1 && below && block(col, 6) >= 0xC3 && ram[0xCE] <= 0x68,
+                  num("coins", ram[0x075E] - before) + num("below", below) + num("block", block(col, 6)) + num("y", ram[0xCE]));
+        }
+        for (int hold = 0; hold < 2; ++hold) {
+            reset(true, 0x3F);
+            const int col = (px() + 8) >> 4;
+            block(col, 6) = multi;
+            place(col * 16, 0x20);
+            const int before = ram[0x075E];
+            for (int f = 0; f < 420; ++f) run(f >= 3 && f < (hold ? 420 : 10) ? Down : 0);
+            const int got = (ram[0x075E] - before + 100) % 100;
+            check(hold ? "... a many-coin brick: held, coin after coin, till it's empty" : "... let go: one coin", hold ? got >= 5 && block(col, 6) >= 0xC3 : got == 1, num("coins", got) + num("block", block(col, 6)));
+            check("... and the player can walk after it", st.pound == 0, num("pound", st.pound));
+        }
+        for (int fire = 0; fire < 2; ++fire) {
+            reset(fire, 0x3F);
+            const int col = (px() + 8) >> 4;
+            block(col, 5) = power;
+            place(col * 16, 0x10);
+            int top = 255, last = 0;
+            bool out = false;
+            for (int f = 0; f < 130; ++f) {
+                run(f >= 3 && f < 10 ? Down : 0);
+                if (verbose && f > 20 && f < 60) std::printf("   f %d y %d pound %d bump %d flag %d id %02X state %02X y %d x %d below %d block %02X\n", f, ram[0xCE], st.pound, st.bump, ram[0x14], ram[0x1B], ram[0x23], ram[0xD4], ram[0x8C], st.below, block(col, 5));
+                if (ram[0x14] && ram[0x1B] == 0x2E) out = true, top = std::min<int>(top, ram[0xD4]), last = ram[0xD4];
+            }
+            check(fire ? "... and a flower falls to the ground" : "... a mushroom comes out below", out && top >= 5 * 16 + 40 && last >= 0xB7 && last <= 0xB8, num("out", out) + num("top", top) + num("last", last) + num("type", ram[0x39]));
+        }
+    }
+
+    {
+        const std::vector<float> snd = smbg::jukebox::smb3_sound(roms, 0x04F2, 0xB0);
+        float peak = 0;
+        for (float v : snd) peak = std::max(peak, std::abs(v));
+        if (roms.get(smbg::GameId::SMB3)) check("the spin jump's sound (SMB3's)", snd.size() > 4000 && snd.size() < 48000 && peak > 0.02f, num("samples", int(snd.size())) + num("peak %", int(peak * 100)));
+    }
 
     // ---- step-down damage
     for (int on = 0; on < 2; ++on) {
@@ -258,6 +386,21 @@ int cmd_moves(int argc, char** argv) {
         const int d = ram[0x6E] * 256 + ram[0x87] - px();
         check("... and kicks it when Run is let go", !dead && st.carry == 0 && (ram[0x1E] & 0x80) && d > 30, num("dx", d) + num("state", ram[0x1E]) + num("dead", dead));
     }
+    {  // carrying: which of the game's frames he's in (for the drawings)
+        reset(false, 0x3F);
+        enemy(0, 0x00, 4, px() + 30, 0xB8);
+        auto alone = [&]() {
+            for (int i = 1; i < 5; ++i) ram[0x0F + i] = 0;
+        };
+        int frames = 0;
+        for (int f = 0; f < 60; ++f) {
+            alone(), run(Right | B);
+            if (nes->ppu().pose.id == 5) frames |= 1 << nes->ppu().pose.frame;
+        }
+        for (int f = 0; f < 60; ++f) alone(), run(B);
+        check("carrying: the three walking frames, and standing", (frames & 0x0E) == 0x0E && nes->ppu().pose.id == 5 && nes->ppu().pose.frame == 0,
+              num("frames", frames) + num("stood", nes->ppu().pose.frame) + num("pose", nes->ppu().pose.id));
+    }
     {  // a still shell touched without Run is kicked, as always
         reset(false, 0x3F);
         enemy(0, 0x00, 4, px() + 30, 0xB8);
@@ -277,17 +420,244 @@ int cmd_moves(int argc, char** argv) {
     const int page = lost ? 6 : 5;
     at_page(uint8_t(page - 1));
     ram[0x075B] = 0;
-    bool unlit = false, lit = false;
+    bool unlit = false, lit = false, sound = false;
+    uint8_t last_fe = 0;
     for (int f = 0; f < 600; ++f) {
         ram[0x079E] = 8;
         if (ram[0xCE] > 0xC8 || ram[0xB5] > 1 || f % 100 == 99) ram[0xCE] = 0x30, ram[0xB5] = 1, ram[0x9F] = 0;
         run(uint16_t(Right | B | (f % 40 < 24 ? A : 0)));
         if (verbose && f % 100 == 0) std::printf("    f %d: screen %d:%d player %d,%d routine %d area %02X level %d extras %d halfway %d\n", f, ram[0x071A], ram[0x071C], px(), ram[0xCE], ram[0x0E], ram[0x0750], ram[0x075C], cap.extra_count, ram[0x075B]);
+        const bool was_lit = lit;
         if (cap.extra_count) (cap.extra[0].dim ? unlit : lit) = true;
+        if (lit && !was_lit) sound = (heard & 4) || ram[0xF2] == 0x20 || ram[0xFE] == 0x20 || last_fe == 0x20;  // (Square2SoundBuffer or the request)
+        last_fe = ram[0xFE];
+        sound |= lit && f < 600 && (heard & 4);
     }
+    check("... with a sound", sound);
     check("checkpoint flag: shown, and lights up when passed", unlit && lit, num("unlit", unlit) + num("lit", lit) + num("screen", ram[0x071A]));
 
     std::printf("moves %s: %s\n", game.c_str(), failed ? (std::to_string(failed) + " FAILED").c_str() : "all ok");
+    return failed ? 1 : 0;
+}
+
+// smbg-tool moves3 [--png prefix] [--verbose]
+//     SMB3's moves in 1-1, on a floor of our own in the level's tiles.
+int cmd_moves3(int argc, char** argv) {
+    bool verbose = false;
+    std::string prefix;
+    for (int i = 2; i < argc; ++i) {
+        verbose |= std::string(argv[i]) == "--verbose";
+        if (std::string(argv[i]) == "--png" && i + 1 < argc) prefix = argv[++i];
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMB3, fs::temp_directory_path() / "SuperMarioBeginnings" / "moves3", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    core->power();
+    size_t size = 0;
+    uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+    auto* nes = core->nes_machine();
+    auto& st = nes->ppu().ability;
+    uint8_t mask = 0x7F;
+    auto run = [&](uint16_t b) {
+        core->set_buttons(uint16_t(b | mask << smbg::kAbilityShift));
+        core->run_frame();
+        core->audio().clear();
+    };
+    enum : uint16_t { A = 0x01, B = 0x02, Down = 0x20, Left = 0x40, Right = 0x80, Spin = smbg::kSpinButton };
+    for (int f = 0; f < 900; ++f) run(f > 60 && f % 60 < 4 && f < 500 ? 0x08 : 0);
+    ram[0x75] = 0x20, ram[0x77] = 0, ram[0x79] = 0x40;  // 1-1's space
+    run(0);
+    for (int f = 0; f < 4; ++f) run(0x01);
+    for (int f = 0; f < 330; ++f) run(0);
+    if (ram[0x070A] == 0 || ram[0xD8]) {
+        std::printf("moves3: not in 1-1 (tileset %d air %d)\n", ram[0x070A], ram[0xD8]);
+        return 1;
+    }
+    auto m = [&]() { return nes->mapper(); };  // (a restore replaces it)
+    auto tile = [&](int col, int row) { return m()->cpu_read(uint16_t(0x6000 + (col >> 4) * 0x1B0 + row * 16 + (col & 15)), 0); };
+    auto put = [&](int col, int row, uint8_t t) { m()->cpu_write(uint16_t(0x6000 + (col >> 4) * 0x1B0 + row * 16 + (col & 15)), t); };
+    auto py = [&]() { return int8_t(ram[0x87]) * 256 + ram[0xA2]; };
+    auto px = [&]() { return ram[0x75] * 256 + ram[0x90]; };
+    const int floor_row = (py() + 32) >> 4;
+    const uint8_t blank = tile(3, floor_row - 6), ground = tile(px() >> 4, floor_row);
+    const uint8_t stone = 0x79;
+    if (verbose) std::printf("  Mario at %d,%d; floor row %d, ground tile %02X, blank %02X\n", px(), py(), floor_row, ground, blank);
+    auto start = core->snapshot();
+    auto place = [&](int x, int y) { ram[0x75] = uint8_t(x >> 8), ram[0x90] = uint8_t(x), ram[0x87] = uint8_t(y >> 8), ram[0xA2] = uint8_t(y), ram[0xD8] = 1, ram[0xCF] = 0, ram[0xBD] = 0; };
+    const int ground_y = floor_row * 16 - 32;
+    auto alone = [&]() {
+        for (int i = 0; i < 5; ++i) ram[0x0661 + i] = 0;
+    };
+    auto reset = [&](int suit, uint8_t on) {
+        core->restore(*start);
+        mask = on;
+        for (int c = 0; c < 32; ++c)
+            for (int r = 4; r < floor_row; ++r) put(c, r, blank);
+        ram[0xED] = uint8_t(suit);
+        place(100, ground_y - 8);
+        for (int f = 0; f < 12; ++f) alone(), run(0);
+    };
+    auto goomba = [&](uint8_t id, int x) {
+        ram[0x0661] = 2, ram[0x0671] = id, ram[0x76] = uint8_t(x >> 8), ram[0x91] = uint8_t(x), ram[0x88] = uint8_t((ground_y + 16) >> 8), ram[0xA3] = uint8_t(ground_y + 16);
+        ram[0xBE] = 0, ram[0xD0] = 0, ram[0x0520] = 0, ram[0x0651] = 0, ram[0x0659] = 0;
+    };
+    if (!prefix.empty()) {  // pictures of the poses, each suit (no checks)
+        auto shot = [&](const std::string& name) {
+            const auto v = core->video();
+            size_t len = 0;
+            void* png = tdefl_write_image_to_png_file_in_memory_ex(v.pixels, 256, 240, 4, &len, 6, MZ_FALSE);
+            if (FILE* o = png ? std::fopen((prefix + name + ".png").c_str(), "wb") : nullptr) std::fwrite(png, 1, len, o), std::fclose(o);
+            mz_free(png);
+        };
+        for (int suit : {0, 1, 2, 3, 5, 6}) {
+            const std::string sz = "_" + std::to_string(suit);
+            reset(suit, 0x7F);
+            for (int f = 0, n = 0; f < 40 && n < 4; ++f) {
+                alone(), run(f < 30 ? Spin : 0);
+                if (st.spin && f > 8 && (f & 1) == 0) shot("_spin" + std::to_string(n++) + sz);
+            }
+            reset(suit, 0x7F);
+            place(100, ground_y - 90);
+            for (int f = 0; f < 24; ++f) alone(), run(f >= 3 ? Down : 0);
+            shot("_pound" + sz);
+            reset(suit, 0x7F);
+            for (int r = 4; r < floor_row; ++r) put(10, r, stone);
+            place(142, ground_y - 140);
+            for (int f = 0; f < 30; ++f) alone(), run(Right);
+            shot("_slide" + sz);
+        }
+        return 0;
+    }
+    int failed = 0;
+    auto check = [&](const std::string& what, bool ok, const std::string& detail = {}) {
+        std::printf("  %-58s %s  %s\n", what.c_str(), ok ? "ok" : "FAILED", ok && !verbose ? "" : detail.c_str());
+        failed += !ok;
+    };
+    auto num = [](const char* n, int v) { return std::string(n) + " " + std::to_string(v) + "  "; };
+
+    int top[2] = {9999, 9999};
+    for (int spin = 0; spin < 2; ++spin) {
+        reset(1, 0x7F);
+        bool spun = false;
+        for (int f = 0; f < 90; ++f) alone(), run(f >= 2 && f < 30 ? (spin ? Spin : A) : 0), top[spin] = std::min(top[spin], py()), spun |= st.spin != 0;
+        check(spin ? "spin jump: spins, lands and stops" : "a plain jump doesn't spin", spin ? spun && !st.spin && ram[0xD8] == 0 : !spun, num("spun", spun) + num("air", ram[0xD8]));
+    }
+    check("spin jump: as high as a jump", top[0] == top[1] && top[0] < ground_y - 40, num("jump", top[0]) + num("spin", top[1]) + num("ground", ground_y));
+    reset(1, 0);
+    int t = 9999;
+    for (int f = 0; f < 40; ++f) alone(), run(f >= 2 && f < 30 ? Spin : 0), t = std::min(t, py());
+    check("spin button with the ability off: nothing", t >= ground_y - 1, num("top", t) + num("ground", ground_y));
+    for (int kind = 0; kind < 4; ++kind) {  // Goomba, green Koopa, Spiny; a plain stomp on a Koopa
+        static const uint8_t ids[] = {0x72, 0x6C, 0x71, 0x6C};
+        reset(1, kind == 3 ? 0 : 0x7F);
+        place(100, ground_y - 60);
+        goomba(ids[kind], 100);
+        bool bounce = false, cloud = false, hurt = false;
+        int sounds = 0, state = 0;
+        for (int f = 0; f < 60 && !bounce && !hurt; ++f) {
+            if (kind != 3) st.spin = 1;
+            for (int i = 1; i < 5; ++i) ram[0x0661 + i] = 0;
+            if (ram[0x0661] == 2) ram[0x76] = ram[0x75], ram[0x91] = ram[0x90], ram[0xBE] = 0;
+            run(0);
+            bounce = f > 4 && ram[0xCF] >= 0x80, cloud |= st.clouds[0].age != 0, sounds |= st.sfx_done;
+            hurt = ram[0xED] == 0 || ram[0xF1];
+            state = ram[0x0661];
+        }
+        const std::string d = num("bounce", bounce) + num("cloud", cloud) + num("state", state) + num("hurt", hurt) + num("sounds", sounds);
+        static const char* const what[] = {"spin jump: a Goomba is gone", "... a Koopa, shell and all", "... bounces off a Spiny, which stays", "a plain stomp leaves the shell"};
+        check(what[kind], bounce && !hurt && (kind < 2 ? state == 0 && cloud : kind == 2 ? state == 2 && !cloud : state == 3 && !cloud), d);
+    }
+    reset(1, 0);  // off: a Spiny hurts
+    place(100, ground_y - 60);
+    goomba(0x71, 100);
+    bool hurt = false;
+    for (int f = 0; f < 60 && !hurt; ++f) ram[0x76] = ram[0x75], ram[0x91] = ram[0x90], run(0), hurt = ram[0xED] == 0;
+    check("ability off: a Spiny hurts", hurt);
+    for (int pound = 0; pound < 2; ++pound)
+        for (int suit = 0; suit < 2; ++suit) {
+            reset(suit, 0x7F);
+            for (int c = 4; c < 10; ++c) put(c, floor_row - 5, 0x67);
+            place(100, ground_y - 5 * 16 - 60);
+            const int bricks = [&] { int k = 0; for (int c = 4; c < 10; ++c) k += tile(c, floor_row - 5) == 0x67; return k; }();
+            for (int f = 0; f < 100; ++f) {
+                alone();
+                if (!pound && f < 30) st.spin = 1;
+                run(uint16_t(pound ? (f >= 3 && f < 40 ? Down : 0) : Spin));
+            }
+            int left = 0;
+            for (int c = 4; c < 10; ++c) left += tile(c, floor_row - 5) == 0x67;
+            const bool broke = left < bricks;
+            check(std::string(pound ? "ground pound" : "spin jump") + (suit ? ": breaks bricks below when big, goes through" : ": ... not when small"), broke == (suit == 1) && (suit ? py() >= ground_y - 8 : py() < ground_y - 60),
+                  num("bricks", left) + num("y", py()) + num("ground", ground_y));
+            if (pound) check("... and the player can walk after it", st.pound == 0, num("pound", st.pound));
+        }
+    reset(1, 0x7F & ~smbg::kGroundPound);
+    place(100, ground_y - 80);
+    for (int f = 0; f < 12; ++f) alone(), run(f >= 3 ? Down : 0);
+    check("ground pound off: nothing", st.pound == 0);
+    for (int hold = 0; hold < 2; ++hold) {  // a coin block from above
+        reset(1, 0x7F);
+        for (int c = 5; c < 9; ++c) put(c, floor_row - 5, 0x63);
+        place(100, ground_y - 5 * 16 - 60);
+        const int coins = m()->cpu_read(0x7DA2, 0);
+        for (int f = 0; f < 100; ++f) alone(), run(f >= 3 && f < (hold ? 90 : 8) ? Down : 0);
+        int left = 0;
+        for (int c = 5; c < 9; ++c) left += tile(c, floor_row - 5) == 0x63;
+        check(hold ? "... held" : "ground pound: a ? block is hit from above", left < 4, num("left", left) + num("coins", m()->cpu_read(0x7DA2, 0) - coins) + num("pound", st.pound));
+    }
+    for (int hold = 0; hold < 2; ++hold) {  // a many-coin brick
+        reset(1, 0x7F);
+        for (int c = 5; c < 9; ++c) put(c, floor_row - 5, 0x6D);
+        place(100, ground_y - 5 * 16 - 60);
+        const int coins = m()->cpu_read(0x7DA2, 0);
+        for (int f = 0; f < 420; ++f) alone(), run(f >= 3 && f < (hold ? 400 : 8) ? Down : 0);
+        const int got = m()->cpu_read(0x7DA2, 0) - coins;
+        check(hold ? "... held: coin after coin" : "ground pound: a many-coin brick gives one", hold ? got >= 5 && st.pound == 0 : got == 1, num("coins", got) + num("pound", st.pound) + num("tile", tile(6, floor_row - 5)));
+    }
+    for (int leaf = 0; leaf < 2; ++leaf) {  // a power-up comes out below
+        reset(leaf, 0x7F);
+        for (int c = 5; c < 9; ++c) put(c, floor_row - 5, 0x60);
+        place(100, ground_y - 5 * 16 - 60);
+        int out = 0, low = 0, high = 9999;
+        for (int f = 0; f < 110; ++f) {
+            run(f >= 3 && f < 8 ? Down : 0);
+            for (int i = 0; i < 8; ++i)
+                if (ram[0x0661 + i] && (ram[0x0671 + i] == 0x0D || ram[0x0671 + i] == 0x19 || ram[0x0671 + i] == 0x0B)) {
+                    const int y = int8_t(ram[0x88 + i]) * 256 + ram[0xA3 + i];
+                    ++out, low = std::max(low, y), high = std::min(high, y);
+                }
+        }
+        check(leaf ? "... big: a flower comes out" : "... small: a mushroom comes out below", out > 0 && (leaf || low > (floor_row - 5) * 16 + 8), num("frames", out) + num("highest", high) + num("lowest", low) + num("block", (floor_row - 5) * 16));
+    }
+    for (int on = 0; on < 2; ++on)
+        for (int dir = 0; dir < 2; ++dir) {
+            reset(1, on ? 0x7F : 0x7F & ~smbg::kWallJump);
+            const int wall_col = dir ? 4 : 10;
+            for (int r = 4; r < floor_row; ++r) put(wall_col, r, stone);
+            place(dir ? wall_col * 16 + 18 : wall_col * 16 - 18, ground_y - 140);
+            const uint16_t toward = dir ? Left : Right;
+            int fell = 0, slid = 0, at = 0;
+            for (int f = 0; f < 40; ++f) {
+                const int y = py();
+                alone(), run(toward);
+                if (f >= 25 && f < 35) fell += py() - y, slid += st.slide != 0;
+                at = px();
+            }
+            if (!on) {
+                check(std::string("ability off: no slide") + (dir ? " (left)" : " (right)"), slid == 0 && fell > 15, num("fell", fell) + num("x", at));
+                continue;
+            }
+            const int x = px(), y = py();
+            run(uint16_t(toward | A));
+            int high = 9999, far = 0;
+            for (int f = 0; f < 30; ++f) alone(), run(uint16_t(f < 8 ? A : 0)), high = std::min(high, py()), far = std::max(far, std::abs(px() - x));
+            check(std::string("wall slide and jump") + (dir ? " (left wall)" : " (right wall)"), slid == 10 && fell >= 8 && fell <= 14 && y - high >= 20 && far >= 24 && (dir ? px() > x : px() < x),
+                  num("slid", slid) + num("fell", fell) + num("x", at) + num("up", y - high) + num("away", far));
+        }
+    std::printf("moves3: %s\n", failed ? (std::to_string(failed) + " FAILED").c_str() : "all ok");
     return failed ? 1 : 0;
 }
 
@@ -393,6 +763,11 @@ int cmd_pose_sheet(int argc, char** argv) {
     std::vector<std::vector<Cell>> own(2);
     for (int size = 0; size < 2; ++size)
         for (int k : {2, 4, 0, 3, 6, 5, 7}) own[size_t(size)].push_back(frame(ofs[size * 8 + k]));
+    // Standing and the three walking frames, in the order the game plays them.
+    const std::vector<std::vector<Cell>> walk{{big_stand, frame(ofs[4]), frame(ofs[4] + 8), frame(ofs[4] + 16)},
+                                              {small_stand, frame(ofs[12]), frame(ofs[12] + 8), frame(ofs[12] + 16)}};
+    write(out / "poses-placeholder-walk.png", sheet(walk, 1, false), 64, 64);
+    write(out / "poses-placeholder-walk-large.png", sheet(walk, scale, true), 64 * scale, 64 * scale);
     bool ok = write(out / "poses-placeholder.png", sheet(poses, 1, false), 80, 64);
     ok &= write(out / "poses-placeholder-large.png", sheet(poses, scale, true), 80 * scale, 64 * scale);
     ok &= write(out / "poses-placeholder-reference.png", sheet(own, scale, true), int(own[0].size()) * 16 * scale, 64 * scale);

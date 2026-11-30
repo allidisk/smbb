@@ -585,6 +585,15 @@ int smb1_poses(SDL_Renderer* r, const std::string& prefix) {
         reset();
         for (int f = 0; f < 34; ++f) run(f < 24 ? 0x01 : f < 26 ? 0x20 : 0);
         shot("_pound" + sz);
+        reset();  // spinning onto a Goomba
+        ram[0x0F] = 1, ram[0x16] = 6, ram[0x1E] = 0, ram[0x6E] = ram[0x6D], ram[0x87] = ram[0x86], ram[0xB6] = 1, ram[0xCF] = 0xB8, ram[0x58] = 0, ram[0x049A] = 9, ram[0x0491] = 0;
+        ram[0xCE] = 0x70, ram[0x1D] = 2, ram[0x9F] = 1;
+        for (int f = 0, n = 0; f < 60 && n < 4; ++f) {
+            const_cast<uint8_t&>(st.spin) = 1;
+            if (!st.clouds[0].age) ram[0x6E] = ram[0x6D], ram[0x87] = ram[0x86];
+            run(0);
+            if (st.clouds[0].age >= 2 && (st.clouds[0].age - 2) % 4 == 0) shot("_cloud" + std::to_string(n++) + sz);
+        }
         reset();
         const int col = (ram[0x6D] * 256 + ram[0x86] + 40) >> 4;
         for (int row = 1; row < 11; ++row) ram[0x500 + ((col >> 4) & 1) * 0xD0 + row * 16 + (col & 15)] = 0x61;
@@ -595,6 +604,10 @@ int smb1_poses(SDL_Renderer* r, const std::string& prefix) {
         ram[0x0F] = 1, ram[0x16] = 0, ram[0x1E] = 4, ram[0x6E] = ram[0x6D], ram[0x87] = uint8_t(ram[0x86] + 18), ram[0xB6] = 1, ram[0xCF] = 0xB8, ram[0x0796] = 0x10;
         for (int f = 0; f < 10; ++f) run(0x82);
         shot("_carry_walk" + sz);
+        for (int f = 0, seen = 0; f < 40; ++f) {
+            run(0x82);
+            if (cap.pose.id == 5 && !(seen >> cap.pose.frame & 1)) seen |= 1 << cap.pose.frame, shot("_carry_frame" + std::to_string(cap.pose.frame) + sz);
+        }
         for (int f = 0; f < 40; ++f) run(0x02);
         shot("_carry" + sz);
     }

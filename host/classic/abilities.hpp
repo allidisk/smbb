@@ -4,7 +4,7 @@
 //
 // Which ones are on, and the spin jump button, come with every frame's controller bits (the
 // recordings keep them, so replays, rewind and run-ahead need nothing else): for the NES games
-// bit 8 is the spin button and bits 9-14 are the abilities. The moves' own state is part of the
+// bit 8 is the spin button and bits 9-15 are the abilities. The moves' own state is part of the
 // machine (nes::Ppu::AbilityState).
 #include <cstdint>
 
@@ -20,6 +20,7 @@ enum Ability : uint8_t {
     kStepDown = 0x08,     // a hit takes one power-up step (Fire to Big)
     kCheckpoints = 0x10,  // a flag shows the level's checkpoint
     kCarryShells = 0x20,  // hold Run to carry a still shell
+    kHighBounce = 0x40,   // holding jump (or spin) as an enemy is stomped bounces as high as a jump
 };
 constexpr uint16_t kSpinButton = 0x0100;
 constexpr int kAbilityShift = 9;

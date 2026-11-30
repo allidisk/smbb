@@ -44,7 +44,8 @@ private:
     void shutdown();
     void rescan_roms();
     void on_action(MenuAction a);
-    void toggle_fullscreen();
+    bool is_fullscreen() const;
+    void toggle_fullscreen();  // and remembers it in the settings
     void update_view_size();
 
     // `apply_settings`: the RC entries take the Settings menu's enhancements (not for test runs).

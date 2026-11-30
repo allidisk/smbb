@@ -1,10 +1,13 @@
 // ClassicCore for the NES / FDS games (our own emulator in nes/).
+#include <algorithm>
+#include <array>
 #include <fstream>
 #include <sstream>
 
 #include "classic/core.hpp"
 #include "classic/abilities.hpp"
 #include "classic/lives.hpp"
+#include "classic/music_player.hpp"
 #include "classic/widescreen.hpp"
 #include "classic/no_slowdown.hpp"
 #include "classic/sound_split.hpp"
@@ -51,6 +54,13 @@ public:
         game_ = game;
         nes::CartInfo cart;
         if (!make_nes_cart(roms, game, cart, error)) return false;
+        if (module && (nes_abilities(game) & kSpinJump)) {
+            static const std::vector<float> spin = jukebox::smb3_sound(roms, 0x04F2, 0xB0);  // (worked out once: it takes a moment)
+            const std::vector<std::string> dirs = game == GameId::SMB3 ? std::vector<std::string>{"smb3", "smb1"} : game == GameId::LostLevels ? std::vector<std::string>{"smb2j", "smb1"} : std::vector<std::string>{"smb1"};
+            if (game != GameId::SMB3) sfx_[0].pcm = spin;  // (SMB3 plays it itself)
+            sfx_[1].pcm = jukebox::sound_file(dirs, "spinjump_enemy");
+            sfx_[2].pcm = jukebox::sound_file(dirs, "checkpointflag");
+        }
         const KnownRom* info = find_known_by_id(game);
         return init_cart(std::move(cart), info ? info->key : "game", save_dir, error);
     }
@@ -96,6 +106,7 @@ public:
         if (module_ && nes_.ppu().capture) nes_ability_fill(game_, nes_, *nes_.ppu().capture);
         if (wide_ && nes_.ppu().capture) nes_wide_fill(game_, nes_, *nes_.ppu().capture);
         auto& s = nes_.apu().samples();
+        const size_t audio_from = audio_.size();
         // With the sound split heard, the game's own APU still runs, it just isn't heard.
         split_audio_.clear();
         const bool voices = split_ && !ahead_ && split_->run_frame(split_audio_, *nes_.mapper());
@@ -103,10 +114,26 @@ public:
         else
             for (float v : s) audio_.push_back(v * 1.6f);  // the NES mix peaks well below full scale
         s.clear();
+        // Sounds that aren't the game's own: the spin jump's (SMB3's tail swing), and files.
+        uint8_t have = 0;
+        for (size_t k = 0; k < sfx_.size(); ++k) {
+            Sfx& f = sfx_[k];
+            have |= uint8_t(f.pcm.empty() ? 0 : 1 << k);
+            if (ahead_) continue;
+            if (nes_.ppu().ability.sfx >> k & 1) f.at = 0;
+            if (f.at >= f.pcm.size()) continue;
+            const size_t count = std::min(audio_.size() - audio_from, f.pcm.size() - f.at);
+            for (size_t i = 0; i < count; ++i) audio_[audio_from + i] += f.pcm[f.at + i];
+            f.at += count;
+        }
+        nes_.ppu().ability.sfx_done = nes_.ppu().ability.sfx;
+        nes_.ppu().ability.sfx = 0;
+        nes_.ppu().ability.own_sfx = have;
         if (++frames_ % 60 == 0 && nes_.mapper()->save_dirty()) flush_save();
     }
     void set_buttons(uint16_t b) override {
         nes_.set_buttons(0, uint8_t(b));
+        nes_.ppu().wide_scratch.view_ext = narrow_ ? 51 : 71;
         if (module_ && nes_abilities(game_)) nes_set_ability_input(game_, nes_, b);
     }
     uint8_t abilities() const override { return module_ ? nes_abilities(game_) : 0; }
@@ -242,6 +269,7 @@ public:
         return true;
     }
     bool widescreen() const override { return wide_; }
+    void set_narrow_view(bool on) override { narrow_ = on; }
     std::vector<uint8_t> save_ram() override { return nes_.mapper()->save_data(); }
     bool load_save_ram(const std::vector<uint8_t>& d) override { return nes_.mapper()->load_save_data(d); }
 
@@ -302,7 +330,7 @@ private:
     std::unique_ptr<NesSoundSplit> split_;
     std::unique_ptr<NesSoundSplit::State> split_slot_;
     std::vector<float> split_audio_;
-    bool split_on_ = false, ahead_ = false, lives_ = false, wide_ = false;
+    bool split_on_ = false, ahead_ = false, lives_ = false, wide_ = false, narrow_ = false;
     std::vector<std::pair<size_t, uint8_t>> lives_original_;  // bytes the lives data patches replaced
     nes::Nes nes_;
     const rt::Module* module_ = nullptr;
@@ -315,6 +343,11 @@ private:
     std::vector<float> audio_;
     fs::path save_path_;
     uint64_t frames_ = 0;
+    struct Sfx {
+        std::vector<float> pcm;
+        size_t at = size_t(-1);
+    };
+    std::array<Sfx, 3> sfx_;  // (bits of AbilityState::sfx)
 };
 
 }  // namespace

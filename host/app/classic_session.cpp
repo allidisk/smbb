@@ -152,6 +152,7 @@ bool ClassicSession::rewind_frame() {
     size_t at = 0;
     if (!rewind_.step_back(*core_, &at)) return false;
     const uint16_t b = at < movie_.frames.size() ? movie_.frames[at].buttons : 0;
+    core_->set_narrow_view(at < movie_.frames.size() && (movie_.frames[at].flags & MovieFrame::kNarrowView));
     if (movie_.frames.size() > at + 1) movie_.frames.resize(at + 1);
     reset_pending_ = false;
     core_->set_buttons(b);
@@ -168,14 +169,17 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
         const MovieFrame& m = playback_[playback_pos_++];
         if (m.flags & MovieFrame::kReset) core_->reset();
         buttons = m.buttons;
+        narrow_ = (m.flags & MovieFrame::kNarrowView) != 0;
     } else {
         buttons |= uint16_t(abilities_ << kAbilityShift);
+        narrow_ = core_->widescreen() && !snes_enhanced_ && view_.options.wide > 0 && view_.options.wide < 71;
     }
+    core_->set_narrow_view(narrow_);
     core_->set_buttons(buttons);
     movie_.frames.push_back(MovieFrame{buttons, uint8_t((reset_pending_ ? MovieFrame::kReset : 0) | MovieFrame::kSettings |
                                                         (core_->no_slowdown() ? MovieFrame::kNoSlowdown : 0) |
                                                         (core_->infinite_lives() ? MovieFrame::kInfiniteLives : 0) |
-                                                        (core_->widescreen() ? MovieFrame::kWidescreen : 0))});
+                                                        (core_->widescreen() ? MovieFrame::kWidescreen : 0) | (narrow_ ? MovieFrame::kNarrowView : 0))});
     reset_pending_ = false;
 
     // Play audio at the game's actual speed (speed_, see update), and keep ~3 frames queued

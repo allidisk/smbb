@@ -72,6 +72,8 @@ struct PoseInfo {
     uint8_t id = 0;    // 0: none
     uint8_t slot = 0;  // the first of his 8 sprites (2 across, 4 down)
     bool big = false, mirror = false;
+    uint8_t frame = 0;    // (carrying) which of the game's own frames he's in: 0 standing, 1-3 walking, 4 another (a jump, ...)
+    bool moving = false;  // (carrying) his legs are moving: only a pose that leaves them out fits
 };
 
 // What the PPU used to draw one frame, for re-rendering it outside the PPU (the enhanced
@@ -101,14 +103,15 @@ struct FrameCapture {
     uint64_t frame = 0;
     PoseInfo pose;
     WideInfo wide;  // (widescreen) from the game's patch layer; invalid without one
-    // Sprites the patch layer adds to the picture (checkpoint flags): 8x8 tiles at a place on the
+    // Sprites the patch layer adds to the picture (checkpoint flags, scenery left of a place's start): 8x8 tiles at a place on the
     // original screen (x may be outside it), drawn behind the game's own.
     struct Extra {
         int16_t x = 0, y = 0;
         uint8_t tile = 0, palette = 0;
         bool bg = false, dim = false;  // a background tile and palette; drawn darker
+        uint8_t cloud = 0;  // not a tile: an 8x8 part (0-3) of a cloud's frame (0-3), 1 + frame * 4 + part
     };
-    static constexpr int kExtras = 16;
+    static constexpr int kExtras = 96;
     std::array<Extra, kExtras> extra{};
     int extra_count = 0;
     WideBg bg;      // (widescreen) the level around the screen; invalid for games drawn from their nametables
@@ -195,12 +198,36 @@ public:
         std::array<int16_t, 8> proj_x{};
         std::array<uint8_t, 8> proj_id{};
         int8_t proj_slot = -1;              // (-2: one of Mario's, bursting at an edge)
-        uint8_t burst_left = 0;             // bit per Mario projectile: bursting at the left edge
+        std::array<int32_t, 2> ball_x{};    // (SMB3) Mario's two projectiles: level x (the game keeps 8 bits), and which are known
+        uint8_t ball_on = 0;
         int16_t fire_x = -1;
         uint8_t vis_kept = 0, vis_slot = 0xFF;  // an object's SprHVis put aside while it decides to fire
         uint64_t hud = 0;                   // (SMB2) the life meter's sprites; the next x written is one (Lost Levels: is a leaf's)
         uint8_t hud_next = 0;
-        uint8_t spawn_moved = 0;            // (SMB1) the spawn test's edge is moved out right now
+        uint8_t spawn_moved = 0;            // (SMB1) how far the spawn test's edge is moved out right now
+        // (SMB1) the simulation over the whole wide picture:
+        uint8_t view_ext = 71;              // the picture's extension: how far past the original screen the player may go
+        int32_t area_left = -1;             // level x where the area was entered (nothing is loaded left of it; -1: not known)
+        uint8_t shifted = 0;                // the area's first screen was moved right (see smb1::hook): 1 loading, 2 done
+        uint8_t edges = 0;                  // the game's screen edges are swapped for wider ones: 1 for an object, 2 for the player
+        std::array<uint8_t, 4> edge_save{};
+        std::array<int32_t, 24> box_l{}, box_r{};  // objects' hit boxes, in level x
+        uint32_t box_ok = 0;
+        uint8_t core_on = 0, core_x = 0, core_y = 0;  // a collision test is running with boxes moved side by side
+        std::array<uint8_t, 4> core_save{};
+        uint8_t frozen = 0;                 // a bit per enemy slot: waits for the level under it to be loaded
+        std::array<int16_t, 8> float_x{};   // each score popping up: its place on the screen, in full
+        int32_t climb_x = 0;                // the player's level x as he took hold of a vine
+        uint8_t skip_on = 0;                // the test for passed-by enemies has the first screen's edge
+        std::array<uint8_t, 2> skip_save{};
+        uint8_t group = 0;                  // the size of the enemy group being made
+        // Enemies of a group that found no free slot yet: they come as soon as one is free, if
+        // where they stand is still out of sight (x 0: none).
+        struct Waiting {
+            int32_t x = 0;
+            uint8_t id = 0, y = 0;
+        };
+        std::array<Waiting, 4> waiting{};
     };
     WideScratch wide_scratch;
     // The ability backports' state (here for the same reason; classic/abilities.hpp).
@@ -213,6 +240,21 @@ public:
         uint8_t lock = 0, lock_dir = 0;   // after a wall jump: frames the direction is held
         uint8_t broke = 0;                // landing just broke a brick
         uint8_t bounced = 0, injury = 0;  // bounced off something spiky (2: the game's injury check is being skipped)
+        uint8_t sfx = 0;                  // sounds from outside the game to start this frame (bit 0: spin jump, 1: spin kill, 2: checkpoint)
+        uint8_t sfx_done = 0;             // ... (testing) the last frame's
+        uint8_t own_sfx = 0;              // which of them there are (else the game's own stand in)
+        struct Cloud {                    // where an enemy just vanished
+            int32_t x = 0;                // level x
+            int16_t y = 0;                // (SMB3: level y; SMB1: on the screen)
+            uint8_t age = 0;              // (0: none)
+        };
+        std::array<Cloud, 4> clouds{};
+        uint8_t spin_new = 0;             // the spin jump starts this frame
+        uint8_t kill = 0;                 // the object being spun onto, + 1 (SMB3)
+        uint8_t lit = 0;                  // the checkpoint: 0 not known, 1 ahead, 2 passed
+        uint8_t bump = 0, bump_row = 0, bump_col = 0;  // pounding a block that holds something: 1 wanted, 2 happening now
+        uint8_t below = 0;                // ... the power-up from it is falling
+        uint8_t mirror = 0;               // a bit per bouncing block: it bounces down
         uint8_t step = 0;                 // a hit is taking one power-up step
         uint8_t gfx = 0, face = 0, crouch = 0;  // put aside while the player is drawn in a pose
         uint8_t area = 0;                 // the area that was loaded (SMB1: its pointer | $80)

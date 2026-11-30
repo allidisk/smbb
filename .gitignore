@@ -25,3 +25,5 @@ poses-placeholder*.png
 
 # Extras supplied by the user (game manuals from vimm.net): not for the repo
 /EXTRAS/
+assets/backports/*/poses.png
+assets/backports/*/poses-carrying-walk.png

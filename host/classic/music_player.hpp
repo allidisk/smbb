@@ -38,6 +38,15 @@ public:
 // The player for a catalog's game (null and `error` set if its ROM is missing).
 std::unique_ptr<MusicPlayer> make_player(const Catalog& c, const RomSet& roms, std::string* error);
 
+// One of SMB3's sound effects (a request byte and value: $4F2, $B0 is the tail swing), played by its
+// own sound code from the user's ROM: 48 kHz mono samples up to where it goes silent. Empty
+// without the ROM.
+std::vector<float> smb3_sound(const RomSet& roms, uint16_t request, uint8_t value);
+
+// A sound effect from assets/sfx/<one of the games>/<name>.ogg, the first there is: 48 kHz mono, at a
+// level that fits the games' own effects. Empty if there's none.
+std::vector<float> sound_file(const std::vector<std::string>& games, const std::string& name);
+
 // Song-level playback on top of a player: songs play their intro and loop twice, then fade
 // out over 8 seconds (or loop forever); jingles stop once the audio goes silent. The loop
 // points come from tracks.cfg (measured ahead of time with find_loop).

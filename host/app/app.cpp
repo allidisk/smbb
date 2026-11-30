@@ -81,7 +81,7 @@ constexpr MenuItem kMainItems[] = {
     {"REMIX MODE", "Crossover power-ups, missions and remixed levels."},
     {"FREEPLAY", "Play any level you have reached, from any game."},
     {"EXTRAS", "The Vault of more Mario games, and the original instruction manuals."},
-    {"SETTINGS", "Smooth picture, no slowdown, infinite lives and more."},
+    {"SETTINGS", "Fullscreen, smooth picture, infinite lives and more."},
     {"ROM CHECK", "See which game files were found, and what is missing."},
     {"QUIT", "Close the collection."},
 };
@@ -280,6 +280,13 @@ bool App::init(const AppOptions& opts) {
     }
     SDL_SetAppMetadata("Super Mario Beginnings", "0.0.1", "local.supermariobeginnings");
 
+    const char* base = SDL_GetBasePath();
+    // (SDL's base path ends in a separator; without it, parent_path is the folder above)
+    fs::path exe_dir = base ? fs::path(base) : fs::current_path();
+    if (!exe_dir.has_filename()) exe_dir = exe_dir.parent_path();
+    save_dir_ = exe_dir / "saves";    // portable: saves live next to the exe
+    settings_.load(save_dir_ / "settings.cfg");
+
     window_ = SDL_CreateWindow("Super Mario Beginnings", opts.window_w, opts.window_h,
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window_) {
@@ -292,7 +299,10 @@ bool App::init(const AppOptions& opts) {
         return false;
     }
     SDL_SetRenderVSync(renderer_, 1);
-    if (opts.fullscreen) SDL_SetWindowFullscreen(window_, true);
+    // Test runs (screenshots, recordings) keep the window size they ask for.
+    const bool test_run = !opts.screenshot_path.empty() || !opts.movie_path.empty();
+    if ((opts.fullscreen || (settings_.fullscreen && !test_run)) && !SDL_SetWindowFullscreen(window_, true))
+        SDL_Log("Fullscreen failed: %s", SDL_GetError());
     {
         int vs = 0;
         SDL_GetRenderVSync(renderer_, &vs);
@@ -315,16 +325,12 @@ bool App::init(const AppOptions& opts) {
     update_view_size();
     update_display_hz();
 
-    const char* base = SDL_GetBasePath();
-    const fs::path exe_dir = base ? fs::path(base) : fs::current_path();
     if (opts.rom_dirs.empty()) {
         rom_dirs_ = default_search_dirs(exe_dir, fs::current_path());
     } else {
         rom_dirs_ = opts.rom_dirs;
     }
-    save_dir_ = exe_dir / "saves";    // portable: saves live next to the exe
     unlocks_.load(save_dir_ / "jukebox.cfg");
-    settings_.load(save_dir_ / "settings.cfg");
     {
         std::error_code ec;
         jukebox::set_asset_dirs({exe_dir / "assets", exe_dir.parent_path() / "assets", fs::current_path(ec) / "assets"});
@@ -419,9 +425,16 @@ void App::rescan_roms() {
     SDL_Log("ROM check: %d/%d required ROMs found", roms_.required_found(), roms_.required_total());
 }
 
+bool App::is_fullscreen() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0; }
+
 void App::toggle_fullscreen() {
-    const bool fs_now = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
-    SDL_SetWindowFullscreen(window_, !fs_now);
+    const bool on = !is_fullscreen();
+    if (!SDL_SetWindowFullscreen(window_, on)) {
+        SDL_Log("Fullscreen failed: %s", SDL_GetError());
+        return;
+    }
+    settings_.fullscreen = on;
+    settings_.save();
 }
 
 void App::update_view_size() {
@@ -1022,6 +1035,7 @@ struct SettingRow {
     const char* about;
 };
 constexpr SettingRow kSettingRows[] = {
+    {"FULLSCREEN", &Settings::fullscreen, "Fills the screen. F11 and Alt+Enter change it at any time."},
     {"SMOOTH PICTURE", &Settings::smooth,
      "In-between frames at your display's refresh rate, and no sprite flicker."},
     {"RUN-AHEAD", &Settings::run_ahead,
@@ -1033,13 +1047,14 @@ constexpr SettingRow kSettingRows[] = {
     {"NO SLOWDOWN", &Settings::no_slowdown, "Crowded screens keep full speed instead of slowing down."},
     {"INFINITE LIVES", &Settings::infinite_lives, "No game overs. 1-Ups become coins and the like."},
     {"SPIN JUMP", &Settings::spin_jump,
-     "C or L, or the right face button: a jump that bounces off spiky enemies and breaks bricks below when big. SMB1 and Lost Levels so far."},
-    {"WALL JUMP", &Settings::wall_jump, "Hold toward a wall while falling to slide down it, and jump off. SMB1 and Lost Levels so far."},
-    {"GROUND POUND", &Settings::ground_pound, "Down in the air. Breaks bricks below when big. SMB1 and Lost Levels so far."},
+     "C or L, or the right face button: a jump that bounces off spiky enemies and breaks bricks below when big. SMB1, Lost Levels and SMB3 so far."},
+    {"WALL JUMP", &Settings::wall_jump, "Hold toward a wall while falling to slide down it, and jump off. SMB1, Lost Levels and SMB3 so far."},
+    {"GROUND POUND", &Settings::ground_pound, "Down in the air. Breaks bricks below when big. SMB1, Lost Levels and SMB3 so far."},
     {"STEP-DOWN DAMAGE", &Settings::step_down, "A hit with the fire flower leaves you big. SMB1 and Lost Levels so far."},
     {"CHECKPOINT FLAGS", &Settings::checkpoints,
      "A flag shows each level's checkpoint. Needs Smooth Picture. SMB1 and Lost Levels so far."},
     {"CARRY SHELLS", &Settings::carry_shells, "Hold Run to pick up a still shell, let go to kick it. SMB1 and Lost Levels so far."},
+    {"HIGH BOUNCE", &Settings::high_bounce, "Hold jump as you land on an enemy to bounce as high as a jump. SMB1 (and spin jumps in the Lost Levels) so far."},
 };
 constexpr int kSettingCount = int(std::size(kSettingRows)), kSettingRowsShown = 7;
 }  // namespace
@@ -1049,9 +1064,13 @@ void App::settings_action(MenuAction a) {
         settings_index_ = (settings_index_ + (a == MenuAction::Up ? -1 : 1) + kSettingCount) % kSettingCount;
         audio_.ui_move();
     } else if (a == MenuAction::Confirm || a == MenuAction::Left || a == MenuAction::Right) {
-        bool& v = settings_.*kSettingRows[settings_index_].field;
-        v = !v;
         audio_.ui_confirm();
+        const auto field = kSettingRows[settings_index_].field;
+        if (field == &Settings::fullscreen) {
+            toggle_fullscreen();
+            return;
+        }
+        settings_.*field = !(settings_.*field);
         settings_.save();
         if (settings_back_ == Screen::Playing) apply_settings();  // the paused game takes it now
     } else if (a == MenuAction::Back || a == MenuAction::Pause) {
@@ -1064,7 +1083,9 @@ void App::draw_settings() {
     const float cx = view_w_ * 0.5f;
     logo_.draw_centered(cx, 6, "SETTINGS", 24, LogoStyle::Gold);
     const bool in_game = settings_back_ == Screen::Playing;
-    const char* note = in_game && !classic_.recompiled()
+    const bool whole_app = kSettingRows[settings_index_].field == &Settings::fullscreen;
+    const char* note = whole_app ? "FOR THE WHOLE APP."
+                       : in_game && !classic_.recompiled()
                            ? "THIS GAME PLAYS AS THE ORIGINAL. THESE ARE FOR THE RC GAMES."
                            : "STORY MODE ENHANCEMENTS. FOR NOW, THE RC GAMES IN CLASSIC MODE USE THEM.";
     const size_t max_chars = size_t((view_w_ - 24) / Font::kCell);
@@ -1077,7 +1098,8 @@ void App::draw_settings() {
     std::vector<bool> dim;
     for (const SettingRow& r : kSettingRows) {
         rows.push_back(r.label);
-        tags.push_back(settings_.*r.field ? "ON" : "OFF");
+        const bool on = r.field == &Settings::fullscreen ? is_fullscreen() : settings_.*r.field;
+        tags.push_back(on ? "ON" : "OFF");
         dim.push_back((r.field == &Settings::run_ahead || r.field == &Settings::widescreen) && !settings_.smooth);
     }
     draw_list(rows, tags, dim, settings_index_, 72, kSettingRowsShown);

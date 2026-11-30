@@ -191,6 +191,10 @@ add_test(NAME wide_smb1_warp_zone_ground COMMAND smbg-tool wide-12 --ground WORK
 set_tests_properties(wide_smb1_warp_zone wide_smb1_warp_zone_ground PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 # Mario's fireballs burst at the original edges (their range) instead of disappearing.
 add_test(NAME wide_smb1_fireballs COMMAND smbg-tool wide-fire WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME wide_smb3_effects COMMAND smbg-tool wide-effects3 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(wide_smb3_effects PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
+add_test(NAME wide_smb3_sweep COMMAND smbg-tool wide-survey --world 1 --sweep --frames 1400 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(wide_smb3_sweep PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 add_test(NAME wide_smb3_fireballs COMMAND smbg-tool wide-fire3 --at 300 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME wide_smb3_fireball_hit COMMAND smbg-tool wide-fire3 --at 150 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(wide_smb1_fireballs wide_smb3_fireballs wide_smb3_fireball_hit PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
@@ -230,13 +234,20 @@ endforeach()
 add_test(NAME rewind_smb2j_wide COMMAND smbg-tool rewind-test smb2j --recompiled --split --wide)
 set_tests_properties(wide_smb2j_1up_block PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 set_tests_properties(rewind_smb2j_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)
+# SMB1's whole wide picture is in play; every area's enemies appear outside it (and none on the wrong side).
+add_test(NAME wide_smb1_play COMMAND smbg-tool wide-play WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME wide_smb1_starts COMMAND smbg-tool wide-start WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME wide_smb1_areas COMMAND smbg-tool wide-survey1 --world 0-2 --quiet WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(wide_smb1_play wide_smb1_starts wide_smb1_areas PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 # Ability backports (M7b): every move, on and off.
 add_test(NAME moves_smb1 COMMAND smbg-tool moves smb1 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME moves_smb3 COMMAND smbg-tool moves3 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME rewind_smb3_moves COMMAND smbg-tool rewind-test smb3 --recompiled --split --wide --moves)
 add_test(NAME moves_smb2j COMMAND smbg-tool moves smb2j --movie ${CMAKE_SOURCE_DIR}/tests/movies/smb2j_bot_run.smbgmov
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME rewind_smb1_moves COMMAND smbg-tool rewind-test smb1 --recompiled --split --wide --moves)
 set_tests_properties(rewind_smb1_moves PROPERTIES LABELS "moves;savestate" SKIP_RETURN_CODE 77)
-set_tests_properties(moves_smb1 moves_smb2j PROPERTIES LABELS moves SKIP_RETURN_CODE 77)
+set_tests_properties(moves_smb1 moves_smb3 rewind_smb3_moves moves_smb2j PROPERTIES LABELS moves SKIP_RETURN_CODE 77)
 # SMB1: its working state rewinds with the machine (rewind, quick saves, run-ahead).
 add_test(NAME rewind_smb1_wide COMMAND smbg-tool rewind-test smb1 --recompiled --split --wide)
 set_tests_properties(rewind_smb1_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)

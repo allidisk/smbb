@@ -174,6 +174,8 @@ private:
     WriteHook write_fn_ = nullptr;
     void* write_ctx_ = nullptr;
     std::vector<uint16_t> wait_loop_;
+    std::vector<uint8_t> pc_bits_ = std::vector<uint8_t>(0x10000, 0);  // per address: a bit per hook set, 0x80 the wait loop
+    void mark_pcs();
     Hold hold_;
     uint64_t held_cycles_ = 0, lag_frames_ = 0;
     uint16_t last_pc_ = 0;  // (debugging) the last instruction address noted

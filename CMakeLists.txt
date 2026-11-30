@@ -173,6 +173,7 @@ add_library(smbg_classic STATIC
   host/classic/no_slowdown.cpp
   host/classic/lives.cpp
   host/classic/abilities.cpp
+  host/classic/abilities_smb3.cpp
   host/classic/widescreen.cpp
   host/classic/widescreen_smw.cpp
   host/classic/nes_core.cpp

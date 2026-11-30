@@ -25,6 +25,10 @@ namespace snes { struct FrameCapture; }
 // pixels is 398 px, 71 more on each side).
 constexpr int kWideMargin = 72;
 
+// In the recorded controller bits (NES): the picture is narrower than 16:9 (down to 16:10). Where
+// the player is stopped at its edges depends on it (SMB1, the Lost Levels).
+constexpr uint16_t kNarrowView = 0x8000;
+
 // Installs (or removes, `on` false) a recompiled NES game's widescreen patches. False if it
 // has none (yet).
 bool nes_set_widescreen(GameId game, nes::Nes& nes, bool on);

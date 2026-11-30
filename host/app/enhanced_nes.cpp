@@ -328,7 +328,13 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         // A custom pose: its part of the cell instead of the tile, in this sprite's palette.
         const PoseSheet::Cell* pose = nullptr;
         if (options.poses && C.pose.id && h == 8 && i >= C.pose.slot && i < C.pose.slot + 8) pose = options.poses->cell(C.pose.id, C.pose.big);
-        for (int rr0 = 0; pose && rr0 < 8; ++rr0) {
+        const PoseSheet::Cell* own = pose && C.pose.id == 5 ? options.poses->carry(C.pose.frame, C.pose.big) : nullptr;
+        if (own) pose = own;  // (a drawing for this very frame)
+        // Carrying: a pose that stops above his feet goes on with the game's own legs (which walk).
+        const bool legs = pose && C.pose.id == 5 && pose->end < PoseSheet::kH;
+        if (pose && !own && C.pose.moving && !legs) pose = nullptr;
+        const int pose_rows = !pose ? 0 : legs ? std::clamp(pose->end - ((i - C.pose.slot) >> 1) * 8, 0, 8) : 8;
+        for (int rr0 = 0; rr0 < pose_rows; ++rr0) {
             const auto& cl = C.lines[size_t(std::min(239, y + 1 + rr0))];
             const int part = i - C.pose.slot;
             for (int px = 0; px < 8; ++px) {
@@ -337,7 +343,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                 if (col) sp_px_[size_t((i * kCellH + 1 + rr0) * kCellW + 1 + px)] = rgba(cl, pal_entry(cl, 16 + (attr & 3) * 4 + col));
             }
         }
-        for (int rr0 = 0; !pose && rr0 < h; ++rr0) {
+        for (int rr0 = pose_rows; rr0 < h; ++rr0) {
             const auto& cl = C.lines[size_t(std::min(239, y + 1 + rr0))];
             const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
             const int rr = (attr & 0x80) ? h - 1 - rr0 : rr0;
@@ -345,9 +351,23 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
             if (h == 16) addr = ((tile & 1) ? 0x1000 : 0) | ((tile & 0xFE) << 4) | ((rr & 8) << 1) | (rr & 7);
             else addr = ((cl.ctrl & 0x08) ? 0x1000 : 0) | (tile << 4) | (rr & 7);
             const uint8_t lo = chr[size_t(addr)], hi = chr[size_t(addr + 8)];
+            uint8_t cols[8];
             for (int px = 0; px < 8; ++px) {
                 const int bit = (attr & 0x40) ? px : 7 - px;
-                const uint8_t col = uint8_t(((lo >> bit) & 1) | (((hi >> bit) & 1) << 1));
+                cols[px] = uint8_t(((lo >> bit) & 1) | (((hi >> bit) & 1) << 1));
+            }
+            if (legs && i >= C.pose.slot && i < C.pose.slot + 8) {
+                // The game's own hands (skin) below the pose: gone, or trousers where they're in front of them.
+                const bool right = (i - C.pose.slot) & 1;
+                bool inside = false;
+                for (int k = 0; k < 8; ++k) {
+                    uint8_t& v = cols[right ? 7 - k : k];
+                    if (v == 2) v = inside ? 1 : 0;
+                    else inside |= v != 0;
+                }
+            }
+            for (int px = 0; px < 8; ++px) {
+                const uint8_t col = cols[px];
                 if (col)
                     sp_px_[size_t((i * kCellH + 1 + rr0) * kCellW + 1 + px)] = rgba(cl, pal_entry(cl, 16 + (attr & 3) * 4 + col));
             }
@@ -373,11 +393,15 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         const auto& e = C.extra[size_t(k)];
         if (e.y < 0 || e.y > 231 || e.x <= -8 - ext - 16 || e.x >= 256 + ext + 16) continue;
         double bx = e.x, by = e.y;
-        if (blend && k < P.extra_count && P.extra[size_t(k)].tile == e.tile && std::abs(P.extra[size_t(k)].x - e.x) <= 16) {
+        if (blend && k < P.extra_count && P.extra[size_t(k)].tile == e.tile && !P.extra[size_t(k)].cloud == !e.cloud && std::abs(P.extra[size_t(k)].x - e.x) <= 16) {
             bx = P.extra[size_t(k)].x + (bx - P.extra[size_t(k)].x) * alpha;
             by = P.extra[size_t(k)].y + (by - P.extra[size_t(k)].y) * alpha;
         }
-        for (int rr = 0; rr < 8; ++rr) {
+        for (int rr = 0; e.cloud && options.poses && rr < 8; ++rr)
+            for (int px = 0; px < 8; ++px)
+                if (const uint32_t v = options.poses->cloud((e.cloud - 1) >> 2, ((e.cloud - 1) & 1) * 8 + px, (((e.cloud - 1) >> 1) & 1) * 8 + rr))
+                    sp_px_[size_t(((64 + k) * kCellH + 1 + rr) * kCellW + 1 + px)] = v;
+        for (int rr = 0; !e.cloud && rr < 8; ++rr) {
             const auto& cl = C.lines[size_t(std::min(239, e.y + rr))];
             const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
             const int addr = (((cl.ctrl & (e.bg ? 0x10 : 0x08)) ? 0x1000 : 0) | (e.tile << 4)) + rr;
@@ -579,8 +603,25 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
     if (ext > 0 && C.bg.pillars && C.bg.side_end == 0 && C.bg.rows_end == 0) {
         // No design for this one: the picture on a blurred copy of itself.
         const float s1 = out.w / float(W);
-        const SDL_FRect mid{float(ext * kScale), float(crop_y * kScale), float(256 * kScale), float(crop_h * kScale)};
-        const SDL_FRect at{out.x + ext * s1, out.y, 256 * s1, out.h};
+        // Without the black edges some screens have: the hidden left column, and lines at the bottom
+        // with nothing on them under a picture (not under a status bar, which is on black anyway).
+        int hidden = 0, y1 = crop_y + crop_h;
+        for (int y = crop_y; y < y1; ++y) hidden += (C.lines[size_t(y)].mask & 0x18) && !(C.lines[size_t(y)].mask & 0x02);
+        const int x0 = hidden > crop_h * 3 / 4 ? 8 : 0;
+        auto lit = [&](int y) {  // how much of the line isn't black
+            fill_row(&strip_px_[0], y, 0);
+            int k = 0;
+            for (int x = x0; x < 256; ++x) {
+                const uint32_t p = strip_px_[size_t(ext + x)];
+                k += ((p ? p : back_px_[size_t(y)]) & 0xFFFFFFu) != 0;
+            }
+            return k;
+        };
+        while (x0 && y1 > crop_y + crop_h - 12 && lit(y1 - 1) == 0) --y1;
+        if (lit(y1 - 3) < 60) y1 = crop_y + crop_h;
+        const SDL_FRect mid{float((ext + x0) * kScale), float(crop_y * kScale), float((256 - x0) * kScale), float((y1 - crop_y) * kScale)};
+        const float s2 = s1 * float(crop_h) / float(y1 - crop_y), mid_w = (256 - x0) * s2;
+        const SDL_FRect at{out.x + (out.w - mid_w) / 2, out.y, mid_w, out.h};
         SDL_Rect whole{int(std::floor(out.x)), int(std::floor(out.y)), int(std::ceil(out.w)), int(std::ceil(out.h))};
         SDL_SetRenderClipRect(r, &whole);
         fill_.blurred(r, scene_, mid, out);

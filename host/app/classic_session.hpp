@@ -136,6 +136,7 @@ private:
     jukebox::Listener listener_;
     bool muted_ = false;
     uint8_t abilities_ = 0;
+    bool narrow_ = false;  // the wide picture is narrower than 16:9
     std::vector<std::filesystem::path> pose_dirs_;
     bool enhanced_ = false, run_ahead_ = true, widescreen_ = false;
     nes::FrameCapture capture_;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include <filesystem>
 
@@ -299,6 +300,68 @@ private:
 };
 
 }  // namespace
+
+std::vector<float> sound_file(const std::vector<std::string>& games, const std::string& name) {
+    for (const std::string& game : games)
+        for (const auto& d : asset_dirs()) {
+            const auto p = d / "sfx" / game / (name + ".ogg");
+            std::error_code ec;
+            if (!fs::exists(p, ec)) continue;
+            int channels = 0, rate = 0;
+            short* pcm = nullptr;
+            const int n = stb_vorbis_decode_filename(p.string().c_str(), &channels, &rate, &pcm);
+            if (n <= 0 || channels < 1 || rate < 1) {
+                std::free(pcm);
+                continue;
+            }
+            std::vector<float> mono(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i) {
+                float v = 0;
+                for (int c = 0; c < channels; ++c) v += float(pcm[i * channels + c]) / 32768.0f;
+                mono[size_t(i)] = v / float(channels);
+            }
+            std::free(pcm);
+            std::vector<float> out(size_t(double(n) * 48000.0 / rate));
+            for (size_t i = 0; i < out.size(); ++i) {
+                const double at = double(i) * rate / 48000.0;
+                const size_t k = std::min(size_t(at), mono.size() - 1), k1 = std::min(k + 1, mono.size() - 1);
+                const float f = float(at - double(k));
+                out[i] = mono[k] * (1 - f) + mono[k1] * f;
+            }
+            // About -20 dB on average, no peak over half.
+            double sum = 0;
+            float peak = 0;
+            for (float v : out) sum += double(v) * v, peak = std::max(peak, std::fabs(v));
+            if (peak > 0) {
+                const float gain = std::min(0.1f / float(std::sqrt(sum / double(out.size()))), 0.5f / peak);
+                for (float& v : out) v *= gain;
+            }
+            return out;
+        }
+    return {};
+}
+
+std::vector<float> smb3_sound(const RomSet& roms, uint16_t request, uint8_t value) {
+    const Catalog* smb3 = catalog_for("smb3");
+    if (!smb3) return {};
+    Catalog c = *smb3;
+    c.requests["sfx"] = request;
+    std::string err;
+    auto p = make_player(c, roms, &err);
+    Track t;
+    t.group = "sfx", t.value = value;
+    if (!p || !p->start(t, &err)) return {};
+    for (int f = 0; f < 90; ++f) p->run_frame();
+    std::vector<float> out = std::move(p->audio());
+    // Around its own silence (the last of it), and only as long as it sounds.
+    if (out.empty()) return out;
+    const float rest = out.back();
+    size_t end = out.size();
+    for (float& v : out) v -= rest;
+    while (end > 0 && std::fabs(out[end - 1]) < 0.004f) --end;
+    out.resize(end);
+    return out;
+}
 
 std::unique_ptr<MusicPlayer> make_player(const Catalog& c, const RomSet& roms, std::string* error) {
     if (c.driver == "nes") {

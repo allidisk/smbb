@@ -114,6 +114,7 @@ void Nes::set_no_slowdown(bool on, const std::vector<uint16_t>& wait_loop) {
         wait_loop_ = wait_loop;
         lag_frames_ = held_cycles_ = 0;
     }
+    mark_pcs();
     hold_ = {};
 }
 
@@ -125,18 +126,23 @@ void Nes::set_pc_hooks(int set, std::vector<uint16_t> pcs, PcHook fn, void* ctx)
     bool any = false;
     for (const Hooks& k : hooks_) any |= !k.pcs.empty();
     watch_pc_ = watch_lag_ || any;
+    mark_pcs();
+}
+
+void Nes::mark_pcs() {
+    std::fill(pc_bits_.begin(), pc_bits_.end(), uint8_t(0));
+    for (int set = 0; set < kHookSets; ++set)
+        for (uint16_t a : hooks_[set].pcs) pc_bits_[a] |= uint8_t(1 << set);
+    for (uint16_t a : wait_loop_) pc_bits_[a] |= 0x80;
 }
 
 void Nes::note_pc(uint16_t pc) {
-    for (const Hooks& h : hooks_)
-        for (uint16_t a : h.pcs)
-            if (a == pc) {
-                h.fn(h.ctx, *this, pc);
-                break;
-            }
+    const uint8_t bits = pc_bits_[pc];
+    if (bits & 0x7F)
+        for (int set = 0; set < kHookSets; ++set)
+            if (bits >> set & 1) hooks_[set].fn(hooks_[set].ctx, *this, pc);
     if (!watch_lag_) return;
-    bool idle = false;
-    for (uint16_t a : wait_loop_) idle |= a == pc;
+    const bool idle = (bits & 0x80) != 0;
     hold_.idle = idle;
     last_pc_ = pc;
     if (idle) hold_.frames_since_idle = 0;

@@ -12,6 +12,7 @@ struct Entry {
     bool Settings::*field;
 };
 constexpr Entry kEntries[] = {
+    {"fullscreen", &Settings::fullscreen},
     {"smooth", &Settings::smooth},
     {"run_ahead", &Settings::run_ahead},
     {"widescreen", &Settings::widescreen},
@@ -24,6 +25,7 @@ constexpr Entry kEntries[] = {
     {"step_down", &Settings::step_down},
     {"checkpoints", &Settings::checkpoints},
     {"carry_shells", &Settings::carry_shells},
+    {"high_bounce", &Settings::high_bounce},
 };
 
 }  // namespace

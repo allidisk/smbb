@@ -72,6 +72,9 @@ public:
     // has none (yet).
     virtual bool set_widescreen(bool on) { (void)on; return false; }
     virtual bool widescreen() const { return false; }
+    // The wide picture is narrower than 16:9 (down to 16:10): where the player is stopped at its
+    // edges depends on it (SMB1, the Lost Levels). Recorded with every frame (MovieFrame).
+    virtual void set_narrow_view(bool on) { (void)on; }
     // Ability backports (M7b; classic/abilities.hpp): the ones this game has (bits of Ability).
     // Which are on, and the spin button, come with the controller bits (set_buttons).
     virtual uint8_t abilities() const { return 0; }

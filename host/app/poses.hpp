@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "app/flag_art.hpp"
 #include "nes/nes.hpp"
 
 namespace smbg {
@@ -55,6 +56,7 @@ public:
     // A pixel (RGBA) of the cloud an enemy vanishes in: four 16x16 frames, from clouds.png (64 x 16)
     // or drawn here.
     uint32_t cloud(int frame, int x, int y) const { return clouds_[size_t((frame & 3) * 256 + y * 16 + x)]; }
+    const FlagArt& flags() const { return flags_; }
     // Pose 1-5; null: none drawn.
     const Cell* cell(int pose, bool big) const {
         if (pose < 1 || pose > kPoses) return nullptr;
@@ -106,6 +108,7 @@ private:
         SDL_DestroySurface(s);
     }
     std::array<uint32_t, 4 * 256> clouds_{};
+    FlagArt flags_;
     // `cells`: up to `most` columns (the file needs `least`) of two rows.
     void add(const std::filesystem::path& file, const std::array<uint8_t, 3>& nes_colours, Cell* cells, int most, int least) {
         std::error_code ec;

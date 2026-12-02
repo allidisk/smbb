@@ -27,3 +27,11 @@ poses-placeholder*.png
 /EXTRAS/
 assets/backports/*/poses.png
 assets/backports/*/poses-carrying-walk.png
+
+# Not ours to share (the repo is public): the user adds them (installer, or by hand)
+#   world-theme music and tiles (Super Mario Maker 2), sound effects, logo and splash fonts
+/assets/mus/
+/assets/tilesets/
+/assets/sfx/
+/assets/fonts/SuperMario256.ttf
+/assets/fonts/Pretendo.ttf

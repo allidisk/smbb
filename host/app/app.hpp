@@ -100,6 +100,7 @@ private:
     Font font_;        // Press Start 2P: all regular text
     LogoFont logo_;    // Super Mario 256: logo and screen titles
     LogoFont splash_;  // Pretendo: the "Nintendo EPD" splash card
+    std::vector<unsigned char> logo_ttf_, splash_ttf_;  // (their files; Press Start 2P if missing)
     Audio audio_;
     Input input_;
 

@@ -104,6 +104,7 @@ public:
         if (module_) runner_.run_frame();
         else nes_.run_frame();
         if (module_ && nes_.ppu().capture) nes_ability_fill(game_, nes_, *nes_.ppu().capture);
+        if (module_ && nes_.ppu().capture) nes_iris_fill(game_, nes_, *nes_.ppu().capture);
         if (wide_ && nes_.ppu().capture) nes_wide_fill(game_, nes_, *nes_.ppu().capture);
         auto& s = nes_.apu().samples();
         const size_t audio_from = audio_.size();

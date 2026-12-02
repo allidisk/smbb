@@ -59,14 +59,15 @@ struct Sites {
     uint16_t item_y, item_st;   // PwrUpJmp: STA Enemy_Y_Position+5; STA Enemy_State+5
     uint16_t block_draw;        // DrawBlock: LDA Block_Rel_YPos
     uint16_t warp;              // HandlePipeEntry: LDA WarpZoneControl (0: not the Lost Levels, numbered otherwise)
+    uint16_t start;             // Entrance_GameTimerSetup: STY HalfwayPage (0), the player about to start
     uint16_t stomp[2];          // EnemyStomped: STA Player_Y_Speed, both (0: the Lost Levels' stomps bounce high already)
 };
 constexpr Sites kSmb1{0xB0E9, 0xAEFE, 0xAF16, 0xDD44, 0xD881, 0xD85D, 0xD92C, 0xD955, 0xD936, 0xD948,
                       {0xE9, 0xEE}, {0x24, 0xB6}, 0x51, 0x52, 0xC2, 0x60, {0x24, 0x6D, 0x8A, 0xC6}, 0x91BD, 0x9CB4, 0x9CBC, 0x9C22,
-                      0xDCC4, 0xDCF6, 0xBDF6, 0xBD6A, 0xBB4B, 0xBB6E, 0xBC5E, 0xBC62, 0xEBD1, 0xDF0C, {0xD9F3, 0xD9B0}};
+                      0xDCC4, 0xDCF6, 0xBDF6, 0xBD6A, 0xBB4B, 0xBB6E, 0xBC5E, 0xBC62, 0xEBD1, 0xDF0C, 0x914A, {0xD9F3, 0xD9B0}};
 constexpr Sites kSmb2j{0x7C41, 0x7A52, 0x7A6A, 0xA9B2, 0xA4D9, 0xA4B5, 0xA587, 0xA5B3, 0xA594, 0xA5A6,
                        {0xC4, 0xBB}, {0x90, 0x81}, 0x4F, 0x50, 0xC3, 0x61, {0x21, 0x6F, 0x8D, 0xC7}, 0x6FFD, 0xC357, 0xC360, 0xC2C3,
-                      0xA932, 0xA964, 0x89C7, 0x892B, 0x8716, 0x8739, 0x8817, 0x881B, 0xB8AC, 0, {0, 0}};
+                      0xA932, 0xA964, 0x89C7, 0x892B, 0x8716, 0x8739, 0x8817, 0x881B, 0xB8AC, 0, 0x6F8A, {0, 0}};
 
 int player_x(const uint8_t* ram) { return ram[0x6D] * 256 + ram[0x86]; }
 int enemy_x(const uint8_t* ram, int i) { return ram[0x6E + i] * 256 + ram[0x87 + i]; }
@@ -375,7 +376,10 @@ void checkpoint_sound(Nes& n) {
         return;
     }
     const uint8_t now = ram[0x071A] >= page ? 2 : 1;
+    if (st.rise && st.rise < 16) ++st.rise;
+    if (now == 1) st.rise = 0;
     if (st.lit == 1 && now == 2) {
+        st.rise = 1;
         if (st.own_sfx & 4) st.sfx |= 4;
         else ram[0xFE] = 0x20;
     }
@@ -427,6 +431,9 @@ void hook(void*, Nes& n, uint16_t pc) {
         }
         st.broke = 0;
         carry_shells(n);
+    } else if (pc == S.start && code_is(n, pc, {0x8C, 0x5B, 0x07})) {
+        // Starting at the checkpoint (not out of a pipe or up a vine): can't be hurt, as after a hit.
+        if ((st.mask & kCheckpoints) && ram[0x075B] != 0 && ram[0x0752] == 0) ram[0x079E] = 8;
     } else if (pc == S.land && code_is(n, pc, {0x20})) {
         // Pounding a block that holds something: hit, next frame, as if from below.
         if (st.pound == 2) {
@@ -550,7 +557,7 @@ void hook(void*, Nes& n, uint16_t pc) {
     }
 }
 std::vector<uint16_t> pcs(const Sites& s) {
-    return {s.warp, s.stomp[0], s.stomp[1], s.bump, s.bump_end, s.block_y, s.coin_y, s.coin_v, s.item_y, s.item_st, s.block_draw, s.load_area, s.ctrl, s.engine, s.gfx, uint16_t(s.gfx + 3), s.land, s.hit, s.offs, s.injure, s.injured, s.status,
+    return {s.warp, s.start, s.stomp[0], s.stomp[1], s.bump, s.bump_end, s.block_y, s.coin_y, s.coin_v, s.item_y, s.item_st, s.block_draw, s.load_area, s.ctrl, s.engine, s.gfx, uint16_t(s.gfx + 3), s.land, s.hit, s.offs, s.injure, s.injured, s.status,
             s.set_routine, uint16_t(s.set_routine + 6), uint16_t(s.set_routine + 10)};
 }
 
@@ -579,17 +586,9 @@ void fill(Nes& n, nes::FrameCapture& c) {
     if (row < 4) return;
     const bool lit = ram[0x071A] >= page || ram[0x075B] != 0;
     const int x = at - left, top = row * 16 + 32;
-    auto add = [&](int dx, int y, uint8_t tile, uint8_t pal, bool bg) {
-        if (c.extra_count >= nes::FrameCapture::kExtras) return;
-        auto& e = c.extra[size_t(c.extra_count++)];
-        e = {};
-        e.x = int16_t(x + dx), e.y = int16_t(y), e.tile = tile, e.palette = pal, e.bg = bg, e.dim = !lit;
-    };
-    // The goal's own pole and flag (background tiles $2F/$3D ball, $A2 shaft; sprite tiles $7E/$7F).
-    for (int k = 1; k <= 5; ++k) add(0, top - k * 8, 0xA2, 0, true), add(8, top - k * 8, 0xA3, 0, true);
-    add(-9, top - 40, 0x7E, 1, false);
-    add(-1, top - 40, 0x7F, 1, false);
-    add(-1, top - 32, 0x7E, 1, false);
+    // (What's drawn: app/flag_art.hpp.)
+    const uint8_t rise = n.ppu().ability.rise;
+    add_flag(c, x - 1, top, ram[0x0753] ? 2 : 1, !lit ? 0 : rise < 16 && rise ? 1 + rise / 4 : 5 + ((ram[0x09] >> 3) & 3));
 }
 }  // namespace smb
 
@@ -597,8 +596,17 @@ void fill(Nes& n, nes::FrameCapture& c) {
 
 uint8_t nes_abilities(GameId game) {
     if (game == GameId::SMB1 || game == GameId::LostLevels) return kSpinJump | kWallJump | kGroundPound | kStepDown | kCheckpoints | kCarryShells | kHighBounce;
-    if (game == GameId::SMB3) return kSpinJump | kWallJump | kGroundPound;
+    if (game == GameId::SMB3) return kSpinJump | kWallJump | kGroundPound | kCheckpoints;
     return 0;
+}
+
+void add_flag(nes::FrameCapture& c, int x, int ground, int design, int frame) {
+    for (int part = 0; part < 15 && c.extra_count < nes::FrameCapture::kExtras; ++part) {
+        auto& e = c.extra[size_t(c.extra_count++)];
+        e = {};
+        e.x = int16_t(x + part % 3 * 8), e.y = int16_t(ground - 40 + part / 3 * 8);
+        e.flag = uint8_t(1 + part), e.tile = uint8_t(frame), e.palette = uint8_t(design), e.dim = frame == 0;
+    }
 }
 
 void nes_set_ability_input(GameId game, Nes& nes, uint16_t buttons) {

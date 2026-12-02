@@ -1,5 +1,5 @@
 // Ability backports for Super Mario Bros. 3 (M7b; abilities.hpp): spin jump, wall jump, ground
-// pound. SMB3 already has shell carrying, step-down damage and higher bounces with jump held.
+// pound, and midway flags in its longer levels. SMB3 already has shell carrying, step-down damage and higher bounces with jump held.
 //
 // RAM (Southbird's names): Pad_Holding $17 and Pad_Input $18 (A $80, B $40, Up $08, Down $04, Left
 // $02, Right $01), Player_X/XHi $90/$75, Player_Y/YHi $A2/$87, Player_XVel $BD, Player_YVel $CF (1/16
@@ -10,6 +10,7 @@
 #include "classic/abilities.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "nes/compositor.hpp"
 
@@ -32,8 +33,13 @@ constexpr uint16_t kStomp = 0xD2B4;     // PRG000: stomped: LDA #8
 constexpr uint16_t kStompSound = 0xD2C2;  // ... STA Sound_QPlayer
 constexpr uint16_t kDone1 = 0xD322, kDone2 = 0xD330;  // ... its ends: RTS
 constexpr uint16_t kDraw = 0xCE9F;      // PRG029, drawing the player: LDX Player_Frame
+// Checkpoints. PRG030, entering a level from the map (its pointers are at $61/$62, $65/$66, its tileset
+// in $070A): LDA World_Num; an area (a level, or through a pipe or door) about to be laid out: JSR;
+// ... laid out: JSR.
+// PRG030: out of the level: LDX Player_Current (Map_ReturnStatus $0713: 0: cleared).
+constexpr uint16_t kEnter = 0x892A, kLayOut = 0x899D, kLaidOut = 0x89A0, kLeave = 0x8F8E;
 extern const std::vector<uint16_t> kPcs;
-const std::vector<uint16_t> kPcs{kCtrl, kJumpSound, kTileUp, kTileMask, kTileHit, kBounce, kSpiky, kAfter, kShell, kStomp, kStompSound, kDone1, kDone2, kDraw};
+const std::vector<uint16_t> kPcs{kCtrl, kJumpSound, kTileUp, kTileMask, kTileHit, kBounce, kSpiky, kAfter, kShell, kStomp, kStompSound, kDone1, kDone2, kDraw, kEnter, kLayOut, kLaidOut, kLeave};
 
 constexpr uint8_t kBrick = 0x67;
 
@@ -55,12 +61,77 @@ bool wall(Nes& n, int x, int y) {
     return t >= n.mapper()->cpu_read(uint16_t(0x7E98 + (t >> 6)), 0);
 }
 
+// The midway flags (places approved by the user): the world, the level's own layout and tileset;
+// the area it's in (its layout, objects and tileset); the column, and the row of the ground.
+struct Spot {
+    uint8_t world;
+    uint16_t entry;
+    uint8_t entry_tileset;
+    uint16_t layout, objects;
+    uint8_t tileset, col, row;
+};
+constexpr Spot kSpots[] = {
+    {2, 0xB45F, 9, 0xB45F, 0xD189, 9, 108, 26},    // 2-1
+    {2, 0xBABA, 9, 0xBABA, 0xD222, 9, 82, 11},     // the fortress, up the pipe
+    {2, 0xB60D, 3, 0xB60D, 0xC843, 3, 100, 26},    // the quicksand
+    {2, 0xAF26, 9, 0xA577, 0xC5BC, 3, 4, 25},      // the pyramid, inside the door
+    {3, 0xB719, 14, 0xB719, 0xC9B3, 14, 93, 25},   // 3-4
+    {4, 0xB00F, 11, 0xB6D5, 0xC863, 3, 90, 21},    // 4-3, underground
+    {4, 0xAADF, 1, 0xAADF, 0xC257, 1, 100, 26},    // 4-6
+    {4, 0xAADF, 1, 0xA875, 0xC1DA, 1, 100, 26},    // ... through its doors
+    {5, 0xA577, 14, 0xA577, 0xC8BE, 14, 145, 21},  // 5-2, in the cave
+    {6, 0xB625, 12, 0xB625, 0xCC6B, 12, 91, 24},   // 6-4
+    {6, 0xB931, 12, 0xACDC, 0xC64B, 3, 151, 12},   // 6-6, after the water
+    {6, 0xB8B4, 14, 0xB8B4, 0xC9E5, 14, 79, 25},   // 6-8
+    {6, 0xB993, 12, 0xB993, 0xCCE8, 12, 67, 26},   // 6-10
+    {6, 0xB032, 2, 0xB032, 0xD470, 2, 79, 25},     // the last fortress
+    {7, 0xAF6F, 1, 0xAF6F, 0xC32D, 1, 99, 26},     // 7-8
+    {8, 0xB787, 1, 0xB787, 0xC424, 1, 98, 26},     // 8-1
+    {8, 0xA7FB, 14, 0xA7FB, 0xC8FF, 14, 103, 25},  // 8-2
+    {8, 0xBC2D, 2, 0xBC2D, 0xD5CD, 2, 70, 25},     // Bowser's castle, past the pit
+};
+constexpr int kSpotCount = int(sizeof kSpots / sizeof kSpots[0]);
+
 void reset(State& st) { st.spin = st.pound = st.slide = st.coyote = st.lock = st.broke = st.spin_new = st.bump = 0; }
+
+// The checkpoint in the area he's in (its number from 1), or 0.
+int spot_here(const State& st, const uint8_t* ram) {
+    for (int i = 0; i < kSpotCount; ++i) {
+        const Spot& s = kSpots[i];
+        if (s.world == ram[0x0727] + 1 && s.layout == st.layout && s.tileset == ram[0x070A] && !ram[0x03EF]) return i + 1;
+    }
+    return 0;
+}
+
+// Starting from a checkpoint: where he is and what's shown, as the game does it after a pipe.
+void start_there(uint8_t* ram, const Spot& s) {
+    const int x = s.col * 16, y = s.row * 16 - 32, scroll = std::clamp(x - 0x80, 0, ram[0x22] * 256);
+    ram[0x75] = uint8_t(x >> 8), ram[0x90] = ram[0xEB] = uint8_t(x);
+    ram[0x87] = uint8_t(y >> 8), ram[0xA2] = uint8_t(y);
+    ram[0x12] = uint8_t(scroll >> 8), ram[0xFD] = uint8_t(scroll);
+    ram[0xFC] = uint8_t(std::clamp(y - 0x40, 0, 0xEF)), ram[0x13] = 0;
+}
+
+void reach(Nes& n) {
+    uint8_t* ram = n.ram();
+    State& st = n.ppu().ability;
+    if (st.rise && st.rise < 16) ++st.rise;
+    const int here = (st.mask & kCheckpoints) ? spot_here(st, ram) : 0;
+    if (here == 0 || ram[0xF1]) return;
+    const Spot& s = kSpots[here - 1];
+    uint8_t& reached = st.reached[ram[0x0726] & 1];
+    const int ground = s.row * 16;
+    if (reached == here || std::abs(px(ram) - s.col * 16) > 14 || py(ram) + 32 > ground + 16 || py(ram) + 32 < ground - 112) return;
+    reached = uint8_t(here), st.rise = 1;
+    if (st.own_sfx & 4) st.sfx |= 4;
+    else ram[0x04F2] |= 0x01;  // (a coin's)
+}
 
 // Before the player's own code: the pad it will see, and the moves.
 void control(Nes& n) {
     uint8_t* ram = n.ram();
     State& st = n.ppu().ability;
+    reach(n);
     if (st.gfx) ram[0xEE] = st.crouch, ram[0xEF] = st.face;  // (put aside while he was drawn)
     st.gfx = 0;
     for (auto& c : st.clouds)
@@ -228,6 +299,38 @@ void hook(void*, Nes& n, uint16_t pc) {
             if (c->age && (o.age == 0 || o.age > c->age)) c = &o;
         c->x = ram[0x76 + i] * 256 + ram[0x91 + i], c->age = 1;
         c->y = int16_t(int8_t(ram[0x88 + i]) * 256 + ram[0xA3 + i]);
+    } else if (pc == kEnter && code_is(n, pc, {0xAD, 0x27, 0x07, 0xC9, 0x08})) {
+        uint8_t& reached = st.reached[ram[0x0726] & 1];
+        st.start_at = st.rise = 0;
+        if (!(st.mask & kCheckpoints) || reached == 0 || reached > kSpotCount) return;
+        const Spot& s = kSpots[reached - 1];
+        if (s.world != ram[0x0727] + 1) {  // another world, or another game
+            reached = 0;
+        } else if (s.entry == (ram[0x61] | ram[0x62] << 8) && s.entry_tileset == ram[0x070A]) {
+            st.start_at = reached;
+            ram[0x61] = uint8_t(s.layout), ram[0x62] = uint8_t(s.layout >> 8);
+            ram[0x65] = uint8_t(s.objects), ram[0x66] = uint8_t(s.objects >> 8);
+            ram[0x070A] = s.tileset;
+        }
+    } else if (pc == kLayOut && code_is(n, pc, {0x20, 0x1D, 0x9A})) {
+        st.layout = uint16_t(ram[0x61] | ram[0x62] << 8);
+        if (st.start_at && st.layout != kSpots[st.start_at - 1].layout) st.start_at = 0;
+    } else if (pc == kLaidOut && code_is(n, pc, {0x20, 0x84, 0xFD})) {
+        if (st.start_at) {
+            start_there(ram, kSpots[st.start_at - 1]);
+            const int scroll = ram[0x12] * 256 + ram[0xFD];
+            // The columns at the screen's edges, and where drawing it starts (either way).
+            const uint8_t col = uint8_t(scroll >> 4);
+            ram[0xE9] = ram[0x24] = col, ram[0x23] = uint8_t(col + 16);
+            if (ram[0x5B] == 0) ram[0x23] = col;
+            else ram[0x24] = uint8_t(col + 16);
+            ram[0x0545] = 0;  // (standing)
+            ram[0x0552] = 168;  // can't be hurt for a while, flashing (Player_FlashInv; about what SMB1 gives)
+            st.start_at = 0;    // (the player's own code leaves his place alone: $EB isn't 0)
+        }
+    } else if (pc == kLeave && code_is(n, pc, {0xAE, 0x26, 0x07, 0xA9, 0x01})) {
+        const int p = ram[0x0726] & 1;
+        if (ram[0x0713] == 0 || ram[0x0736 + p] == 0) st.reached[size_t(p)] = 0;  // cleared, or that was his last life
     } else if (pc == kDraw && code_is(n, pc, {0xA6, 0xEE, 0xBD})) {
         // Poses, from the game's own frames: coming out of a pipe (front), climbing (back), sliding down a slope, turning.
         if (st.gfx || ram[0x0571] || ram[0xF1]) return;
@@ -253,11 +356,23 @@ void hook(void*, Nes& n, uint16_t pc) {
     }
 }
 
-// The clouds where enemies vanished.
+// The clouds where enemies vanished, and the midway flag.
 void fill(Nes& n, nes::FrameCapture& c) {
     const uint8_t* ram = n.ram();
     if (ram[0x070A] == 0) return;
     const int left = ram[0x12] * 256 + ram[0xFD], top = int8_t(ram[0x0542]) * 256 + ram[0x0543];
+    const State& st = n.ppu().ability;
+    if (const int here = (st.mask & kCheckpoints) ? spot_here(st, ram) : 0) {
+        const Spot& s = kSpots[here - 1];
+        const nes::LineScroll ls = nes::line_scroll(c, 100);
+        if (ls.rendering) {  // (what the picture shows: RAM may be a frame ahead)
+            const int cy = (ls.y >> 3) & 31, row = ((ls.y >> 8) & 1) * 240 + cy * 8 + (ls.y & 7) - 100;
+            const int l = left + int8_t(uint8_t(ls.x - left)), t = std::abs(row - top) < 40 ? row : top;
+            const int x = s.col * 16 - l, ground = s.row * 16 - t;
+            const bool up = st.reached[ram[0x0726] & 1] == here;
+            if (x > -110 && x < 366 && ground > 0 && ground < 232) add_flag(c, x, ground, 0, !up ? 0 : st.rise && st.rise < 16 ? 1 + st.rise / 4 : 5 + ((ram[0x15] >> 3) & 3));
+        }
+    }
     for (const auto& o : n.ppu().ability.clouds) {
         if (!o.age) continue;
         for (int part = 0; part < 4 && c.extra_count < nes::FrameCapture::kExtras; ++part) {

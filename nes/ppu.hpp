@@ -45,8 +45,13 @@ struct WideBg {
     // to the first empty tile.
     int rows_end = 0;
     std::array<std::array<uint8_t, 27>, 2> row_repeat{};
+    // ... or, instead of that mirroring: which 8-px columns from the edge (a bit each) are mirrored,
+    // for each 8-px row of the level: scenery is, whole.
+    bool mirror_on = false;
+    std::array<std::array<uint32_t, 54>, 2> mirror{};
     std::array<uint8_t, 4> side_tile{};
     uint8_t side_pal = 0;
+    int chr = -1;          // which of the frame's pattern tables the level around the screen uses (-1: each line's)
     int side_line = 100;  // the line whose palette and tiles it uses
     int level_x = 0;       // level x at the screen's left edge
     int level_w = 0;       // the level's width: the view stays inside it
@@ -110,10 +115,19 @@ struct FrameCapture {
         uint8_t tile = 0, palette = 0;
         bool bg = false, dim = false;  // a background tile and palette; drawn darker
         uint8_t cloud = 0;  // not a tile: an 8x8 part (0-3) of a cloud's frame (0-3), 1 + frame * 4 + part
+        uint8_t flag = 0;   // not a tile: an 8x8 part (0-14, 3 a row) of a checkpoint flag, 1 + part; `tile`: its frame, `palette`: which flag
     };
     static constexpr int kExtras = 96;
     std::array<Extra, kExtras> extra{};
     int extra_count = 0;
+    // A smooth circle instead of the game's own effect as a level is entered (SMB3's closing box): it
+    // closes over the last picture before it (`closing`), or the picture is black, or it opens.
+    struct Iris {
+        uint8_t phase = 0;   // 0 none, 1 closing, 2 black, 3 opening
+        float t = 0;         // 0 (all of the picture) to 1 (none)
+        int16_t x = 128, y = 112;  // its centre, on the original screen
+    };
+    Iris iris;
     WideBg bg;      // (widescreen) the level around the screen; invalid for games drawn from their nametables
 
     // A sprite's position, in the wide picture when the frame has a patch layer's WideInfo
@@ -230,6 +244,12 @@ public:
         std::array<Waiting, 4> waiting{};
     };
     WideScratch wide_scratch;
+    // The circle's progress (classic/widescreen.cpp, nes_iris_fill): its phase, frames in it, centre.
+    struct IrisState {
+        uint8_t phase = 0, count = 0, lit = 0;
+        int16_t x = 128, y = 112;
+    };
+    IrisState iris_state;
     // The ability backports' state (here for the same reason; classic/abilities.hpp).
     struct AbilityState {
         uint8_t mask = 0, spin_held = 0;  // this frame's input: the abilities that are on, the spin button
@@ -260,6 +280,12 @@ public:
         uint8_t area = 0;                 // the area that was loaded (SMB1: its pointer | $80)
         uint8_t carry = 0;                // the carried shell's slot + 1
         std::array<uint8_t, 9> grace{};   // frames a slot doesn't collide with the player
+        uint8_t rise = 0;                 // the checkpoint's flag goes up: frames so far
+        // (SMB3) the checkpoint each player reached (its number, 0: none); the one the level being
+        // loaded starts from; the area that was loaded (its layout's address).
+        std::array<uint8_t, 2> reached{};
+        uint8_t start_at = 0;
+        uint16_t layout = 0;
     };
     AbilityState ability;
 

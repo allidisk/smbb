@@ -85,6 +85,7 @@ int nes_test(SDL_Renderer* r, const std::string& game, const std::string& movie_
     core->power();
     smbg::EnhancedNesView view;
     view.options.no_flicker = true;
+    view.options.iris = false;  // (compared with the game's own picture)
     std::vector<uint16_t> ref(256 * 240);
     const auto& npal = smbg::nes::palette_rgba();
     SDL_Texture* target = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 1024, 896);
@@ -295,6 +296,56 @@ int smw_survey(SDL_Renderer* r, smbg::EnhancedSnesView& view, smbg::ClassicCore&
         std::fflush(stdout);
     }
     std::printf("survey: %d levels\n", levels);
+    return 0;
+}
+
+// --nes game --movie m --wide F[,F...] --png prefix: wide pictures of a recording's frames, as played.
+// SMBG_ALPHA: in between that frame and the one before.
+int nes_wide(SDL_Renderer* r, const std::string& game, const std::string& movie_path, const std::vector<int>& at, const std::string& prefix) {
+    smbg::GameId id{};
+    for (const auto& k : smbg::known_roms())
+        if (game == k.key) id = k.id;
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    smbg::Movie mv;
+    if (!mv.load(movie_path, &err)) return 2;
+    auto core = smbg::make_classic_core(roms, id, fs::temp_directory_path() / "SuperMarioBeginnings" / "nes-wide", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    core->set_widescreen(true);
+    core->power();
+    smbg::EnhancedNesView view;
+    view.options.wide = 71;
+    SDL_Texture* wt = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 398 * 2, 448);
+    const SDL_FRect all{0, 0, 398 * 2, 448};
+    const double alpha = std::getenv("SMBG_ALPHA") ? std::atof(std::getenv("SMBG_ALPHA")) : 1.0;
+    const int last = *std::max_element(at.begin(), at.end());
+    for (int f = 0; f <= last && f < int(mv.frames.size()); ++f) {
+        const uint8_t fl = mv.frames[size_t(f)].flags;
+        if (fl & smbg::MovieFrame::kReset) core->reset();
+        if (fl & smbg::MovieFrame::kSettings) {
+            if (core->infinite_lives() != ((fl & smbg::MovieFrame::kInfiniteLives) != 0)) core->set_infinite_lives(fl & smbg::MovieFrame::kInfiniteLives);
+            if (core->no_slowdown() != ((fl & smbg::MovieFrame::kNoSlowdown) != 0)) core->set_no_slowdown(fl & smbg::MovieFrame::kNoSlowdown);
+            core->set_narrow_view(fl & smbg::MovieFrame::kNarrowView);
+        }
+        core->set_buttons(mv.frames[size_t(f)].buttons);
+        core->run_frame();
+        core->audio().clear();
+        bool want = false;
+        for (int a : at) want |= f == a;
+        view.push(cap);
+        if (!want) continue;
+        SDL_SetRenderTarget(r, wt);
+        SDL_SetRenderDrawColor(r, 255, 0, 255, 255);
+        SDL_RenderClear(r);
+        view.draw(r, all, alpha, 8, 224);
+        if (SDL_Surface* sf = SDL_RenderReadPixels(r, nullptr)) {
+            SDL_SavePNG(sf, (prefix + "_" + std::to_string(f) + ".png").c_str());
+            SDL_DestroySurface(sf);
+        }
+        SDL_SetRenderTarget(r, nullptr);
+    }
     return 0;
 }
 
@@ -621,6 +672,34 @@ int smb1_poses(SDL_Renderer* r, const std::string& prefix) {
         if (cap.extra[0].dim && !a) a = true, shot("_flag_off");
         if (!cap.extra[0].dim && !b) b = true, shot("_flag_on");
     }
+    for (int f = 0; f < 60; ++f) {
+        ram[0x079E] = 8;
+        run(0);
+        if (b && f % 10 == 4) shot("_flag_wave" + std::to_string(f / 10));
+    }
+    // SMB3's, in 2-1: ahead, going up, waving.
+    std::string err3;
+    core = smbg::make_classic_core(roms, smbg::GameId::SMB3, fs::temp_directory_path() / "SuperMarioBeginnings" / "gputest-flags", true, &err3);
+    if (!core) return 0;
+    core->set_frame_capture(&cap);
+    core->set_widescreen(true);
+    core->power();
+    ram = const_cast<uint8_t*>(core->system_ram(&size));
+    for (int f = 0; f < 900; ++f) run(f > 60 && f % 60 < 4 && f < 500 ? 0x08 : 0), ram[0x0727] = 1;
+    ram[0x75] = 0x60, ram[0x77] = 0, ram[0x79] = 0x40;
+    run(0);
+    for (int f = 0; f < 4; ++f) run(0x01);
+    for (int f = 0; f < 420; ++f) run(0);
+    auto put = [&](int x) { ram[0x75] = uint8_t(x >> 8), ram[0x90] = uint8_t(x), ram[0x87] = 1, ram[0xA2] = 0x50, ram[0xCF] = 0, ram[0xD8] = 1, ram[0x0552] = 0x20; };
+    for (int f = 0; f < 500; ++f) put(std::min(108 * 16 - 60, 40 + f * 6)), run(0x80);
+    for (int f = 0; f < 60; ++f) ram[0x0552] = 0x20, run(0);
+    shot("_flag3_off");
+    for (int f = 0, n = 0; f < 120; ++f) {
+        ram[0x0552] = 0x20;
+        run(f < 60 ? 0x80 : 0);
+        const uint8_t rise = core->nes_machine()->ppu().ability.rise;
+        if (rise && (rise < 16 ? rise % 5 == 2 : f % 8 == 0) && n < 9) shot("_flag3_" + std::to_string(n++));
+    }
     return 0;
 }
 
@@ -675,6 +754,7 @@ int main(int argc, char** argv) {
     if (poses) return smb1_poses(r, png_prefix);
     if (smb2rooms) return smb2_rooms(r, png_prefix, movie_path, survey_first, survey_last < 0 ? 19 : survey_last);
     if (smb3maps) return smb3_maps(r, png_prefix, survey_first, survey_last < 0 ? 7 : survey_last);
+    if (!nes_game.empty() && !wide_at.empty()) return nes_wide(r, nes_game, movie_path, wide_at, png_prefix);
     if (!nes_game.empty()) {
         const int rc = nes_test(r, nes_game, movie_path, frames, png_prefix);
         SDL_DestroyRenderer(r);

@@ -106,6 +106,7 @@ namespace smb3 {
 constexpr uint16_t kBlockContents = 0xB716;  // PRG008: LDA LATP_PowerUps,Y (Y: the hit tile's index)
 constexpr uint16_t kScoreCap = 0xAA98;       // PRG007: CMP #$0D (A: a score popup's value; $0D is "1UP")
 constexpr uint16_t kCardsSound = 0xBD83;     // PRG002 end-level cards: STA Sound_QLevel1 (the 1-up sound)
+constexpr uint16_t kCardsXUp = 0xBDA6;       // ... STA Sprite_RAM,Y (the "xUP" sprites' Y)
 constexpr uint16_t kCardsLife = 0xBD89;      // ... INC Player_Lives,X (one of the 1/2/3/5 lives)
 constexpr uint16_t kRouletteWin = 0xD1E9;    // PRG022 Spade roulette: STA Roulette_Lives (Y: the shape)
 constexpr uint16_t kRouletteToGive = 0xD2CA; // ... STA Roulette_LivesToGive
@@ -161,6 +162,9 @@ void hook(void*, Nes& n, uint16_t pc) {
                 ram[0x03EC] = uint8_t(ram[0x03EC] + 10);
             }
             break;
+        case kCardsXUp:  // no "xUP" (the coins are its worth)
+            if (code_is(n, pc, {0x99, 0x00, 0x02, 0xBD, 0x3F, 0xBD})) cpu.a = 0xF8;
+            break;
         case kRouletteWin:  // the matched power-up into the inventory (mushroom, flower, mushroom, star)
             if (code_is(n, pc, {0x8D, 0xF7, 0x7F})) {
                 static constexpr uint8_t kItem[4] = {0x01, 0x02, 0x01, 0x09};
@@ -202,7 +206,7 @@ void hook(void*, Nes& n, uint16_t pc) {
     }
 }
 
-const std::vector<uint16_t> kPcs{kBlockContents, kScoreCap,     kCardsSound, kCardsLife,     kRouletteWin, kRouletteToGive, kRouletteXUp,
+const std::vector<uint16_t> kPcs{kBlockContents, kScoreCap,     kCardsSound, kCardsXUp, kCardsLife,     kRouletteWin, kRouletteToGive, kRouletteXUp,
                                  kCard1UpLife,   kCard1UpSound, kCoinLife,   kCoinLifeSound, kLoseLife,    kLivesTiles};
 }  // namespace smb3
 

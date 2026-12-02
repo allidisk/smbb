@@ -9,12 +9,28 @@
 namespace fs = std::filesystem;
 
 extern "C" {
-extern const unsigned char smbg_font_super_mario_256[];
-extern const unsigned char smbg_font_pretendo[];
+extern const unsigned char smbg_font_press_start_2p[];
 }
 
 namespace smbg {
 namespace {
+
+// A font that isn't in the repo (assets/fonts/<name>), the first found; empty if none.
+std::vector<unsigned char> optional_font(const std::vector<fs::path>& dirs, const char* name) {
+    for (const auto& d : dirs) {
+        SDL_IOStream* io = SDL_IOFromFile((d / "fonts" / name).string().c_str(), "rb");
+        if (!io) continue;
+        std::vector<unsigned char> out;
+        const Sint64 n = SDL_GetIOSize(io);
+        if (n > 0) {
+            out.resize(size_t(n));
+            if (SDL_ReadIO(io, out.data(), out.size()) != out.size()) out.clear();
+        }
+        SDL_CloseIO(io);
+        if (!out.empty()) return out;
+    }
+    return {};
+}
 
 // Palette for the shell UI (our own colors; no game assets).
 constexpr Color kWhite{248, 248, 248};
@@ -319,8 +335,15 @@ bool App::init(const AppOptions& opts) {
     SDL_SetTextureScaleMode(target_, SDL_SCALEMODE_PIXELART);
 
     if (!font_.init(renderer_)) return false;
-    if (!logo_.init(renderer_, smbg_font_super_mario_256)) return false;
-    if (!splash_.init(renderer_, smbg_font_pretendo)) return false;
+    {
+        // Not in the repo: if they're missing, Press Start 2P stands in.
+        std::error_code ec;
+        const std::vector<fs::path> dirs{exe_dir / "assets", exe_dir.parent_path() / "assets", fs::current_path(ec) / "assets"};
+        logo_ttf_ = optional_font(dirs, "SuperMario256.ttf");
+        splash_ttf_ = optional_font(dirs, "Pretendo.ttf");
+    }
+    if (!logo_.init(renderer_, logo_ttf_.empty() ? smbg_font_press_start_2p : logo_ttf_.data())) return false;
+    if (!splash_.init(renderer_, splash_ttf_.empty() ? smbg_font_press_start_2p : splash_ttf_.data())) return false;
     audio_.init();  // optional
     update_view_size();
     update_display_hz();
@@ -1052,7 +1075,7 @@ constexpr SettingRow kSettingRows[] = {
     {"GROUND POUND", &Settings::ground_pound, "Down in the air. Breaks bricks below when big. SMB1, Lost Levels and SMB3 so far."},
     {"STEP-DOWN DAMAGE", &Settings::step_down, "A hit with the fire flower leaves you big. SMB1 and Lost Levels so far."},
     {"CHECKPOINT FLAGS", &Settings::checkpoints,
-     "A flag shows each level's checkpoint. Needs Smooth Picture. SMB1 and Lost Levels so far."},
+     "A flag shows each level's checkpoint (drawn with Smooth Picture on). SMB3 gets new ones in its longer levels. SMB1, Lost Levels and SMB3 so far."},
     {"CARRY SHELLS", &Settings::carry_shells, "Hold Run to pick up a still shell, let go to kick it. SMB1 and Lost Levels so far."},
     {"HIGH BOUNCE", &Settings::high_bounce, "Hold jump as you land on an enemy to bounce as high as a jump. SMB1 (and spin jumps in the Lost Levels) so far."},
 };

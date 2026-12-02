@@ -29,13 +29,14 @@ public:
         // Widescreen (M7): extra pixels drawn on each side of the original 256 (0-72). The
         // picture is then 256 + 2 * wide pixels wide (draw's `dst` should have that shape).
         int wide = 0;
+        bool iris = true;  // the frames' circle (FrameCapture::iris) instead of the game's own effect
         const PoseSheet* poses = nullptr;  // custom poses (ability backports)
     };
     Options options;
 
     // A finished game frame.
     void push(const nes::FrameCapture& c);
-    void clear() { have_ = 0; }
+    void clear() { have_ = 0, frozen_ok_ = false; }
     bool ready() const { return have_ > 0; }
 
     // Draws the picture between the previous frame (alpha 0) and the latest one (alpha 1),
@@ -50,10 +51,13 @@ private:
         double x = 0, y = 0;   // blended plane position of the line's first pixel (x: 0-511, y: linear rows, -1 none)
         int ppu_y = 0;         // the latest frame's y in the PPU layout (attribute-row starts)
     };
+    void draw_iris(SDL_Renderer* r, const SDL_FRect& out, double alpha, double shift, int ext, int crop_y, int crop_h);
     void ensure_textures(SDL_Renderer* r);
     SDL_Texture* make_texture(int w, int h);
 
     nes::FrameCapture prev_, cur_;
+    nes::FrameCapture frozen_;  // the picture a circle closes over: the last before it started
+    bool frozen_ok_ = false;
     int have_ = 0;  // frames received (0, 1, 2+)
     int pair_[64] = {};  // cur_ sprite -> prev_ sprite it moved from, or -1
     std::vector<SDL_Texture*> strips_;  // one per band of lines (padded, see draw)

@@ -71,10 +71,8 @@ endfunction()
 
 # UI text (SIL OFL)
 smbg_embed(assets/fonts/PressStart2P-Regular.ttf smbg_font_press_start_2p)
-# Logo / titles (private use only; see PLAN.md)
-smbg_embed(assets/fonts/SuperMario256.ttf smbg_font_super_mario_256)
-# Nintendo-logo style font, embedded but not used yet
-smbg_embed(assets/fonts/Pretendo.ttf smbg_font_pretendo)
+# The logo and splash fonts (Super Mario 256, Pretendo) aren't in the repo: the app loads them
+# from assets/fonts/ if they're there, and uses Press Start 2P otherwise.
 
 # ---------------------------------------------------------------------------
 # smbg_rom: ROM import & verification (no SDL dependency)

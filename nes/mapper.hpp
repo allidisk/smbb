@@ -66,6 +66,11 @@ public:
         return nullptr;
     }
 
+    virtual const uint8_t* chr_rom(size_t* size) const {
+        *size = 0;
+        return nullptr;
+    }
+
     // Battery / disk saves. Empty = nothing to save.
     virtual std::vector<uint8_t> save_data() const { return {}; }
     virtual bool load_save_data(const std::vector<uint8_t>& d) { (void)d; return false; }

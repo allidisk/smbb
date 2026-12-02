@@ -521,6 +521,8 @@ void write(void*, Nes& n, uint16_t addr, uint8_t v) {
 namespace smb3 {
 constexpr uint32_t kBankTable = 30 * 0x2000 + 0x1AA7;  // PRG030 $9AA7: the bank for each Level_Tileset
 constexpr int kTilesets = 19;
+constexpr uint8_t kCardTiles = 0x5E, kPSwitchTiles = 0x3E;  // banks of background tiles
+constexpr uint32_t kLevelTiles = 30 * 0x2000 + 0x03FC;      // PRG030 $83FC: a level's (the first of 4 steps of their animation)
 
 // Objects (Southbird's names): Objects_State $0661,X; Objects_X/XHi $91/$76,X; SpriteX $AC,X;
 // SprHVis $0651,X (a bit per 8-px column off the original screen). 5 ordinary slots (0-4).
@@ -688,6 +690,10 @@ constexpr uint16_t kProj = 0xAF24;       // PRG007: LDA SpecialObj_ID,X, each sl
 constexpr uint16_t kProjDone = 0xAF23;   // PRG007: RTS, after the last
 constexpr uint16_t kProjEdge = 0xAF5D;   // CMP #$F8 (A: x - scroll)
 constexpr uint16_t kProjHit = 0xB801;    // CMP #$10 (A: x - Mario's, 8 bits)
+constexpr uint16_t kBallHitsMario = 0xB40B;  // CMP #$14: a cannonball's own test (he can stomp those)
+// Objects that test Mario against one of their sprites, in 8 bits (X: the object): PRG003, CMP #$10;
+// PRG005 (the turning platforms), CMP #$09.
+constexpr uint16_t kSpriteHit3 = 0xBD49, kSpriteHit5 = 0xB2BC;
 constexpr uint16_t kProjWall = 0xAE77;   // ADC #$00 (A: the scroll's high byte; carry from the low)
 // Mario's fireballs and hammers aren't among those slots (PlayerProj_ID $7CE1,X, XLo $7CE5,X, 2 of
 // them): the same for them.
@@ -712,13 +718,20 @@ bool may_fire_outside(const uint8_t* ram, int level_x) {  // never when Mario se
     return in_level(ram) && int8_t(ram[0x05FC]) <= 0 && level_x > left - 8 && level_x < left + kView - 8 && std::abs(level_x - mario) < 200;
 }
 
+// STA SpecialObj_XLo,Y as something fires: X: the object, or (PRG007) $CD: the cannon.
+constexpr uint8_t kPlacedProj = 0xFE;  // (proj_id) fired just now
+constexpr uint16_t kCannonFires[] = {0xBC06, 0xBE77};
+constexpr uint16_t kObjectFires[] = {0xB049, 0xB11D, 0xA3F1, 0xADFA, 0xAE5E, 0xB63A, 0xA35B, 0xA537, 0xAEFB, 0xB0F6, 0xB1B9, 0xB883, 0xBC8A, 0xA351, 0xA5F8, 0xA625, 0xA9D3, 0xB097, 0xA891, 0xAB05};
+
 // Brings a slot's level x up to date with the game's 8 bits; returns it minus the scroll.
 int projectile(Nes& n, int slot) {
     auto& s = n.ppu().wide_scratch;
     const uint8_t* ram = n.ram();
     const uint8_t lo = ram[0x05C9 + slot], id = n.mapper()->cpu_read(uint16_t(0x7FC6 + slot), 0);
     const int scroll = scroll_x(ram);
-    if (id != s.proj_id[size_t(slot)] && !(s.proj_id[size_t(slot)] && std::abs(s8(lo - s.proj_x[size_t(slot)])) <= 8)) {
+    if (s.proj_id[size_t(slot)] == kPlacedProj) {  // (proj_x was set as it was fired)
+        s.proj_x[size_t(slot)] = int16_t(s.proj_x[size_t(slot)] + s8(lo - s.proj_x[size_t(slot)]));
+    } else if (id != s.proj_id[size_t(slot)] && !(s.proj_id[size_t(slot)] && std::abs(s8(lo - s.proj_x[size_t(slot)])) <= 8)) {
         // New: next to whoever fired it (a cannon outside the screen, Mario or an object), else
         // on the original screen.
         int best_d = 41, best = scroll + uint8_t(lo - scroll);
@@ -744,6 +757,20 @@ bool projectile_hook(Nes& n, uint16_t pc) {
     uint8_t* ram = n.ram();
     auto& s = n.ppu().wide_scratch;
     const int x = cpu.x;
+    if (cpu.y < 8 && code_is(n, pc, {0x99, 0xC9, 0x05})) {
+        const int own = ram[0xCD];
+        int at = -1;
+        for (uint16_t p : kCannonFires)
+            if (pc == p && own < 8 && n.mapper()->prg_offset(0xA000) == 7 * 0x2000)
+                at = n.mapper()->cpu_read(uint16_t(0x7A2D + own), 0) * 256 + n.mapper()->cpu_read(uint16_t(0x7A35 + own), 0);
+        for (uint16_t p : kObjectFires)
+            if (pc == p && own < 8 && n.mapper()->prg_offset(0xA000) != 7 * 0x2000 && ram[0x0661 + own]) at = ram[0x76 + own] * 256 + ram[0x91 + own];
+        if (at >= 0) {
+            s.proj_x[cpu.y] = int16_t(at + s8(cpu.a - at));
+            s.proj_id[cpu.y] = kPlacedProj;
+            return true;
+        }
+    }
     if (pc == kProj && x < 8 && code_is(n, pc, {0xBD, 0xC6, 0x7F, 0xF0})) {
         s.proj_slot = int8_t(x);
         if (n.mapper()->cpu_read(uint16_t(0x7FC6 + x), 0)) projectile(n, x);
@@ -761,7 +788,11 @@ bool projectile_hook(Nes& n, uint16_t pc) {
         if (rel < 0 || rel >= 0xF8) cpu.a = at > left - 16 && at < left + kView + 8 ? 0x80 : 0xFF;
         return true;
     }
-    if (pc == kProjHit && x < 8 && code_is(n, pc, {0xC9, 0x10, 0xB0, 0x3E})) {
+    if ((pc == kSpriteHit3 && x < 8 && code_is(n, pc, {0xC9, 0x10, 0xB0, 0x13, 0xAD, 0x53})) || (pc == kSpriteHit5 && x < 8 && code_is(n, pc, {0xC9, 0x09, 0x90, 0x06, 0xA4}))) {
+        if (in_level(ram) && std::abs(int16_t(ram[0x76 + x] * 256 + ram[0x91 + x] - (ram[0x75] * 256 + ram[0x90]))) > 128) cpu.a = 0xFF;
+        return true;
+    }
+    if (x < 8 && ((pc == kProjHit && code_is(n, pc, {0xC9, 0x10, 0xB0, 0x3E})) || (pc == kBallHitsMario && code_is(n, pc, {0xC9, 0x14, 0xB0, 0x36})))) {
         const int rel = projectile(n, x);
         if (in_level(ram) && (rel < 0 || rel >= 256)) cpu.a = 0xFF;
         return true;
@@ -1044,8 +1075,9 @@ void hook(void*, Nes& n, uint16_t pc) {
     }
 }
 const std::vector<uint16_t> kPcs{kRel1, kRel2, kDrawVis, kSpawnCol, kSpawnFlag, kBoundLo, kBoundHi, 0xF4ED, 0xF5A3, 0xF61A, 0xF68C, 0xF703,
-                                 kProj, kProjDone, kProjEdge, kProjHit, kProjWall, kBallEdge, kBall, kBurstX, kBallX, kBallAt, kBallWall, kBallHit, kAnyOff, kSpit, kSpitNo, kVis, kBoxA, kBoxB, kBoxTest,
-                                 0xBC2B, 0xBE03, 0xBF4A, 0xBC35, 0xBE10, 0xBF61,
+                                 kProj, kProjDone, kProjEdge, kProjHit, kBallHitsMario, kSpriteHit3, kSpriteHit5, kProjWall, kBallEdge, kBall, kBurstX, kBallX, kBallAt, kBallWall, kBallHit, kAnyOff, kSpit, kSpitNo, kVis, kBoxA, kBoxB, kBoxTest,
+                                 0xBC2B, 0xBE03, 0xBF4A, 0xBC35, 0xBE10, 0xBF61, 0xBC06, 0xBE77,
+                                 0xB049, 0xB11D, 0xA3F1, 0xADFA, 0xAE5E, 0xB63A, 0xA35B, 0xA537, 0xAEFB, 0xB0F6, 0xB1B9, 0xB883, 0xBC8A, 0xA351, 0xA5F8, 0xA625, 0xA9D3, 0xB097, 0xA891, 0xAB05,
                                  0xC483, 0xAE47, 0xB472, 0xC4C4, 0xBC90, 0xAEBE, 0xA5D1, 0xB874, 0xCDB9, 0xBEC7, 0xB02E, 0xBF35, 0xCD93, 0xDB80, 0xC8E7, 0xB9B6,
                                  0xAB24, 0xAC61, 0xAD51, 0xAB29, 0xADEB, 0xAD56, 0xA9BF, kFlashDraw, kPieceDraw1, kPieceDraw2, kPieceEdge1, kPieceEdge2,
                                  0xA2AE, 0xAAAD, 0xAD20, 0xADA7, 0xAE27, 0xAA4C};
@@ -1055,18 +1087,23 @@ void write(void*, Nes& n, uint16_t addr, uint8_t v) {
     // hammers, scores) belong to the object last measured.
     auto& s = n.ppu().wide_scratch;
     const uint8_t* ram = n.ram();
-    if (ram[0x0376]) {  // paused: the letters, at plain positions
-        s.rel_set = 0;
+    if (ram[0x0376] || ram[0x070A] == 7) {  // paused: the letters, at plain positions. A Toad house: everything (the item's
+        s.rel_set = 0;                       // high bytes aren't set: they're the last object's in that slot)
     } else if (n.mapper()->prg_offset(0xC000) != 0 || n.mapper()->prg_offset(0xA000) == 7 * 0x2000) {
         if (s.proj_slot != -2) s.rel_set = 0;
         if (s.proj_slot >= 0 && n.mapper()->prg_offset(0xA000) == 7 * 0x2000 && s.proj_id[size_t(s.proj_slot)] && in_level(ram))
             note_relative(n, s.proj_slot, s.proj_x[size_t(s.proj_slot)] - scroll_x(ram), uint8_t(ram[0x05C9 + s.proj_slot] - ram[0xFD]));
     } else if ((addr & 3) == 3) {
-        // Not near the object last measured (a chain chomp's links are drawn before it, from
-        // their own positions): the live object nearest to it.
+        // Not near the object last measured (a platform's far end; a chain chomp's links, drawn
+        // before it, from their own positions): the object being run (SlotIndexBackup $CD), or
+        // else the live object nearest to it.
         const bool fits = s.rel_set && std::abs(s8(v - s.rel8[s.rel_last]) - 4) <= 28;
         if (!fits) {
             int best = -1, best_d = 49;
+            if (const int own = ram[0xCD]; own < 8 && ram[0x0661 + own] >= 2) {
+                const int d = std::abs(s8(v - (ram[0x91 + own] - ram[0xFD])) - 4);
+                if (d <= 64) best = own, best_d = 0;
+            }
             for (int i = 0; i < 8; ++i) {
                 if (ram[0x0661 + i] < 2) continue;
                 const int r = int16_t(ram[0x76 + i] * 256 + ram[0x91 + i] - scroll_x(ram)), d = std::abs(s8(v - r) - 4);
@@ -1133,11 +1170,62 @@ void map_sides(nes::FrameCapture& c) {
         }
 }
 
+// A one-screen room under the open sky (a Hammer Bros. arena): hills, trees and the like that
+// touch its edges go on, mirrored whole, with everything of theirs inside (bg.mirror). Only
+// scenery: what Mario can stand on or bump into goes by the rows' own rules.
+void room_scenery(Nes& n, nes::FrameCapture& c, int y0) {
+    nes::WideBg& bg = c.bg;
+    const auto& L = c.lines[100];
+    if (c.chr.empty()) return;
+    const auto& chr = c.chr[std::min<size_t>(L.chr, c.chr.size() - 1)];
+    const int base = (L.ctrl & 0x10) ? 0x1000 : 0;
+    constexpr int R = nes::WideBg::kRows;
+    std::array<std::array<uint8_t, 32>, R> kind{};  // 0 empty, 1 scenery, 2 something solid
+    auto rd = [&](int a) { return n.mapper()->cpu_read(uint16_t(a), 0); };
+    int sky = 0, seen = 0;
+    for (int r = 0; r < R; ++r)
+        for (int x = 0; x < 32; ++x) {
+            const uint8_t tile = bg.tile[size_t((x - bg.col0) * R + r)];
+            bool empty = true;
+            for (int k = 0; k < 16 && empty; ++k) empty = chr[size_t(base + tile * 16 + k)] == 0;
+            const uint8_t t = rd(0x6000 + (r >> 1) * 16 + (x >> 1));
+            // Tile_AttrTable ($7E94): from where in each 64 a tile can be stood on; $7E98: is solid.
+            const bool solid = t >= rd(0x7E94 + (t >> 6)) || t >= rd(0x7E98 + (t >> 6));
+            kind[size_t(r)][size_t(x)] = empty ? 0 : solid ? 2 : 1;
+            if (r * 8 >= y0 && r * 8 < y0 + 192) ++seen, sky += empty;
+        }
+    if (sky * 4 < seen) return;  // walls all round
+    bg.mirror_on = true;
+    for (int side = 0; side < 2; ++side) {
+        auto at = [&](int r, int t) { return kind[size_t(r)][size_t(side ? 31 - t : t)]; };
+        auto& out = bg.mirror[size_t(side)];
+        out.fill(0);
+        std::vector<std::pair<int, int>> todo;
+        for (int r = 0; r < R; ++r) {
+            if (at(r, 0) == 2) {
+                for (int t = 0; t < 32 && at(r, t); ++t) out[size_t(r)] |= 1u << t;
+                continue;
+            }
+            bg.row_repeat[size_t(side)][size_t(r >> 1)] = 0;
+            if (at(r, 0) == 1) todo.push_back({r, 0});
+        }
+        while (!todo.empty()) {
+            const auto [r, t] = todo.back();
+            todo.pop_back();
+            if (r < 0 || r >= R || t < 0 || t >= 32 || at(r, t) != 1 || out[size_t(r)] >> t & 1) continue;
+            out[size_t(r)] |= 1u << t;
+            todo.insert(todo.end(), {{r - 1, t}, {r + 1, t}, {r, t - 1}, {r, t + 1}});
+        }
+    }
+}
+
 void fill(Nes& n, nes::FrameCapture& c) {
     nes::WideBg& bg = c.bg;
     bg.valid = false;
     bg.pillars = true;
     bg.side_end = bg.side_top = bg.rows_end = 0;
+    bg.chr = -1;
+    bg.mirror_on = false;
     const uint8_t* ram = n.ram();
     const int tileset = ram[0x070A];
     if (tileset == 0) map_sides(c);
@@ -1236,11 +1324,26 @@ void fill(Nes& n, nes::FrameCapture& c) {
                     for (int other = 0; other < 27 && !rep[size_t(row)]; ++other)
                         if (plain[size_t(other)] == 16 && block(side, 0, other) == block(side, 0, row)) rep[size_t(row)] = 16;
             }
+            if (tileset != 2 && tileset != 14) room_scenery(n, c, y0);
         }
         return;
     }
     bg.valid = true;
     bg.pillars = false;
+    // The goal card taken: the second half of the background's tiles ($071A) is the lettering, for
+    // "COURSE CLEAR". Around the screen they stay the level's.
+    size_t chr_size = 0;
+    const uint8_t* chr_rom = n.mapper()->chr_rom(&chr_size);
+    if (chr_rom && tileset < 16 && ram[0x071A] == kCardTiles && !c.chr.empty()) {
+        const auto& L = c.lines[size_t(bg.line_end / 2)];
+        const size_t from = size_t(ram[0x0567] ? kPSwitchTiles : prg[kLevelTiles]) * 0x400, at = (L.ctrl & 0x10) ? 0x1800 : 0x0800;
+        if (from + 0x800 <= chr_size) {
+            auto chr = c.chr[std::min<size_t>(L.chr, c.chr.size() - 1)];
+            std::copy_n(chr_rom + from, 0x800, chr.begin() + long(at));
+            bg.chr = int(c.chr.size());
+            c.chr.push_back(chr);
+        }
+    }
 }
 }  // namespace smb3
 
@@ -1475,6 +1578,40 @@ void fill(Nes& n, nes::FrameCapture& c) {
 }  // namespace smb2
 
 }  // namespace
+
+// SMB3, a level entered from the map: the game closes a box over the map in steps of 8 px ($0450:
+// $30 down to 0, in PRG030), loads, then brings the palette up in 4 steps. Instead: a circle closes
+// on Mario, and opens on him once he's there.
+void nes_iris_fill(GameId game, Nes& nes, nes::FrameCapture& c) {
+    c.iris = {};
+    if (game != GameId::SMB3) return;
+    const uint8_t* ram = nes.ram();
+    auto& s = nes.ppu().iris_state;
+    constexpr int kSteps = 0x30, kOpen = 30;
+    const bool map = ram[0x070A] == 0;
+    const int box = ram[0x0450];
+    if (map && box >= 1 && box <= kSteps) {
+        if (s.phase != 1) s = {1, 0, 0, int16_t(uint8_t(ram[0x79] - ram[0xFD]) + 8), int16_t(ram[0x75] + 9)};
+        s.count = uint8_t(kSteps + 1 - box);
+    } else if (s.phase == 1) {
+        s.phase = 2, s.count = 0, s.lit = 0;
+    } else if (s.phase == 2) {
+        bool lit = false;
+        for (const auto& L : {c.lines[60], c.lines[100], c.lines[180]})
+            if (L.mask & 0x18)
+                for (uint8_t p : L.palette) lit |= (p & 0x3F) != 0x0F;
+        if (!map && lit && s.lit < 255) ++s.lit;
+        if (++s.count > 200) s.phase = 0;  // (never mind)
+        else if (s.lit > 12 && (ram[0xAB] || s.lit > 40)) {  // the palette's up, and Mario's placed
+            s.phase = 3, s.count = 0;
+            s.x = ram[0xAB] ? int16_t(ram[0xAB] + 8) : 128, s.y = ram[0xAB] ? int16_t(std::clamp(ram[0xB4] + 16, 16, 180)) : 112;
+        }
+    } else if (s.phase == 3 && ++s.count >= kOpen) {
+        s = {};
+    }
+    c.iris.phase = s.phase, c.iris.x = s.x, c.iris.y = s.y;
+    c.iris.t = s.phase == 1 ? float(s.count) / kSteps : s.phase == 2 ? 1.0f : s.phase == 3 ? 1.0f - float(s.count + 1) / kOpen : 0.0f;
+}
 
 void nes_wide_fill(GameId game, Nes& nes, nes::FrameCapture& c) {
     if (game == GameId::SMB3) smb3::fill(nes, c);

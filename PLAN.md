@@ -12,7 +12,7 @@
 - **Five game modules**, each a static recompilation of the 6502 (NES) or 65816 (SNES) machine code into C, linked against a small hardware runtime (PPU/APU/mapper for NES; PPU/DMA/SPC700 for SNES).
 - **Classic Mode** runs a real cycle-accurate emulator core, not the recomp. This is the only way to keep *every* glitch: arbitrary code execution, wrong warps, credits warps, and so on (reasons in §4.3).
 - **Story Mode** runs the recomps with enhancements layered on top: widescreen, high refresh rate, QoL. The four main games (SMB1 → SMB2 → SMB3 → SMW) are joined by sprite-based, dialogue-free cutscenes. **The Lost Levels** is a bonus adventure, unlocked by finishing SMB1 in Story Mode.
-- **No ROM data ships in the executable.** On first launch the app asks for the user's ROMs, checks their hashes, and pulls all code and graphics from them at runtime.
+- **No ROM data ships in the executable.** The installer asks for the user's ROMs one at a time and checks their hashes; the app pulls all code and graphics from them at runtime. ROMs can still be added or replaced after installing (M11).
 - **11 milestones**, each ending at a **🛑 STOP** for you to test.
 
 ---
@@ -237,7 +237,7 @@ Optional bonus content:
 | **120 / 144 / 240 Hz+** | Game logic stays at a **fixed 60.0988 Hz (NES) / 60.0988 Hz (SNES)** tick, so physics and timing stay identical. Rendering is **interpolated**: each tick we record every sprite's and scroll layer's position, and at render time we draw the in-between state. The hard part is telling "moved" from "teleported/respawned/changed animation". We pair OAM entries frame to frame by object slot (from each game's object tables, not raw OAM), and snap when the delta exceeds a threshold. Sub-pixel positions come from the games' own sub-pixel RAM where they exist. Unlimited FPS with VRR support. |
 | **No sprite flicker / no 8-sprites-per-line limit** | Runtime PPU option. |
 | **No slowdown (on by default in Story, Freeplay and Remix)** | **Decided (decision row 26).** The original games slow down when the screen is crowded: the CPU can't finish a frame of game logic in time, so the game skips every other frame (measured in SMB2 with `smbg-tool frame-times`, from a recording with a crowd of Shyguys, a Tweeter and cherries). In the recompiled games the CPU gets extra time each frame wherever a frame would lag, while the picture and the sound keep their normal speed. Same for SMW. It can be turned off in settings to get the original slowdown back. Classic stays original. |
-| **Rewind, quick save/load** | The module's save state, plus a ring buffer. |
+| **No rewind or quick save/load** | **Decided (decision row 27):** Story Mode has neither; progress is kept by Story's own saves. Rewind and save states stay in Classic and Freeplay. (Run-ahead still uses save states internally; the player never sees them.) |
 | **Rebinding + modern controller layout** | Run button, plus "hold to run" toggle. |
 | **Audio** | Original sound through the emulated APU/SPC, with optional stereo panning for NES (Origins-style) and an optional higher-quality resampler. Separate music and sound-effect volume sliders. |
 | **Music and sound effects play independently (on by default)** | On the real hardware, a sound effect *takes over* one of the music's channels: Mario's jump in SMB1 cuts out a music voice, and SMW's sound effects steal music voices. The fix runs music and effects on **separate virtual sound chips** and mixes them, so neither can interrupt the other. **NES (all four):** each game's sound engine runs **twice per frame** with two separate copies of its sound RAM, one fed only music requests and one fed only sound-effect requests. Each copy writes to its own emulated APU (plus the FDS sound channel for the Lost Levels). The music copy gets a small patch so it never sees an "effect is using this channel" flag, which is what normally makes it go silent. Sound RAM ranges, request queues and those flags come from the disassemblies. **SNES (SMW):** two SPC700 + DSP instances. The game talks to the sound chip through four ports, and SMW uses one port for music and the others for effects, so the music instance only gets music-port writes and the effects instance only gets effect-port writes. Where a game uses silence on purpose (SMB1's pause, SMB3's P-switch and star themes taking over the music), the music copy still follows those commands, so only *accidental* channel stealing goes away. Applies in Story, Remix and Freeplay. Classic stays original. |
@@ -278,6 +278,8 @@ Considered and left out: double/triple jumps (NSMB).
 ### 5.3 Remix Mode
 
 **✅ All four pillars are in:** crossover power-ups, missions and challenges, remixed levels, and character select (character select is part of Pillar A below).
+
+**No rewind or save states in Remix** (decision row 27): missions, medals, Boss Rush and Randomizer runs have to be played straight.
 
 **Pillar A — Crossover power-ups.** Give a player in any game any power-up from any game, implemented in the patch layer:
 
@@ -345,7 +347,11 @@ SMB1 only has four looks: overworld, underground, underwater and castle. You add
 - **Visual and music only.** Levels play exactly like the originals: no slippery snow or other Mario Maker gameplay effects, in Story or Remix.
 - **Used in Story Mode and Remix Mode.** Classic Mode stays 100% original.
 
-**Assets (in `assets/`):**
+**Not in the repo (decision row 28).** The repo is public, so this music and art are user-supplied, like the ROMs: the installer lists each theme track with a **Browse** button (M11), and the files can also be dropped into `assets/` by hand later. Without them everything still runs:
+- A themed level whose track is missing plays the game's own **1-1 overworld music** instead.
+- Without the tileset, levels keep their original look.
+
+**Assets (in `assets/`, user-supplied):**
 
 | Asset | File | Notes |
 |---|---|---|
@@ -625,7 +631,7 @@ Super Mario All-Stars/
 
 **Toolchain found on this machine:** git, CMake, Ninja, LLVM-MinGW clang/gcc, Node.js. **No Python and no MSVC.** Plan: C++20 with clang (LLVM-MinGW) plus SDL3, fetched by CMake. All tools in C++ so there are no extra runtimes. (Python would be nice for quick scripts. Optional.)
 
-**Sharing with a friend:** the release folder contains no ROM data. Your friend needs their own ROM files and BIOS dump, which the importer checks the same way.
+**Sharing with a friend:** the release folder contains no ROM data. Your friend needs their own ROM files and BIOS dump. The installer asks for each one in turn and checks it the same way (M11).
 
 ---
 
@@ -698,13 +704,14 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 
 ### M7b — Ability backports (§5.1b)
 - **SMB1 and the Lost Levels (built, SMB1 played through):** all six, in `host/classic/abilities.cpp`, with custom poses from `assets/backports/smb1/poses.png` and placeholders made from the ROM (`smbg-tool pose-sheet`). `docs/milestones/M7b.md`.
-- **SMB3 (built, World 1 partly played):** spin jump, wall jump, ground pound. Next: its midway flags (17 places proposed, waiting for approval).
+- **SMB3 (built, World 1 partly played):** spin jump, wall jump, ground pound. Midway flags at 17 places (approved; built, not played).
 - Spin jump, wall jump, ground pound, step-down damage, visible checkpoints and carrying shells, one game at a time (SMB1 → Lost Levels → SMB3 → SMW → SMB2), each with placeholder poses in `assets/backports/`.
 - SMB2 and SMB3 midway flags: proposed positions per level, approved by you before they are built.
 - 🛑 **Test:** each move in each game. Look for broken routes, softlocks and moves that feel wrong for that game's physics.
 
 ### M8 — Cutscene engine + Story Mode flow
 - ROM sprite/tile extractors, timeline engine, the main cutscenes C0–C5, game-to-game handoff (SMB1 → SMB2 → SMB3 → SMW), Story saves.
+- Rewind and save states are off in Story (and the bonus adventure): no hold-to-rewind, no quick save/load in its pause menu (decision row 27).
 - The Lost Levels bonus adventure (§5.1a): unlock after SMB1, its own save and level select, World 9 → A–D progression, and its cutscenes L0–L2.
 - SMB1 / Lost Levels world themes (§5.5): theme renderer, block-ID mapping for each theme, Ogg music player with loop points, the per-world theme table.
 - 🛑 **Test:** a full Story Mode run (debug "skip to end of game" shortcuts help). Feedback on cutscene staging.
@@ -715,6 +722,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 
 ### M10 — Remix Mode
 - Missions (first batch), Mirror Mode, Boss Rush, a first set of crossover power-ups (proposal: Cape, Super Leaf, Pluck, character select), Randomizer.
+- Rewind and save states are off in Remix (decision row 27).
 - Theme picker and Theme Randomizer for SMB1 / Lost Levels levels (§5.5).
 - Every crossover power-up ships with placeholder sheets in `assets/remix/`, plus the frame list for each.
 - 🛑 **Test:** Remix content. Pick which crossover power-ups to expand next. You get the list of placeholder sheets to replace with your art.
@@ -761,9 +769,27 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - 🛑 **Test:** play a bit of each game, then check that exactly the songs you heard are unlocked, and play a few.
 
 ### M11 — Polish & packaging
-- Museum, medals/coins, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static), installer optional.
+- Museum, medals/coins, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static).
+- **Installer that asks for the ROMs as it installs**, not after:
+  - One page per file, in a fixed order: Super Mario Bros., The Lost Levels (FDS disk, then the Disk System BIOS), Super Mario Bros. 2, Super Mario Bros. 3, Super Mario World, then the optional extras (Vault games, manuals).
+  - Each page says plainly which file it wants and checks it right away (SHA-1, same importer as the app). A wrong or bad file is explained on the spot, and the user can pick another before moving on.
+  - Required ROMs must pass before the install finishes; optional ones can be skipped.
+  - The checked files are copied into the install's `ROMs/` folder.
+  - The app can still add or replace ROMs after installing (Settings, and automatically if one goes missing or stops matching), with the same checks.
+- **Then a page for optional custom files** (decision row 28), saying plainly that custom audio tracks can be added for the custom level themes, and that they can be skipped:
+  - A list of every custom level theme track (Airship, Athletic/Sky, Desert, Forest, Snow, Bonus, Boss), each with a **Browse** button. Any can be left empty.
+  - On the same page, also optional: the theme tileset, the two extra sound effects (spin jump on an enemy, checkpoint flag) and the logo/splash fonts.
+  - Files picked are copied into `assets/` (tracks renamed to the names in §5.5). Levels whose track is missing play the default 1-1 music; a missing sound effect uses the game's own; missing fonts fall back to Press Start 2P.
+  - Settings has the same list later, to add or change them after installing.
 - Check that Classic lists only the emulated games: the RC entries and F9/F10 test keys are gone, and only reachable through the developer switch (§5.2).
 - 🛑 **Final test.**
+
+### ML — Linux build (low priority, after M11)
+- A native Linux build of the same release, made last, once everything else is done.
+- Build with CMake + clang on Linux (or a cross toolchain), SDL3 from the distro or bundled. Replace the Windows-only bits (paths, file dialogs, any Win32 calls, the GPU backend choice) with SDL or portable code.
+- Ship it as a tarball, or as an AppImage so it runs on most distros without installing anything. With no installer, the same ROM pages (one file at a time, in order) run once before the menu.
+- **Checks:** the full test suite passes on Linux, and the recorded movie runs match Windows frame for frame.
+- 🛑 **Test:** play each game a bit on a Linux machine (or Steam Deck), with a controller.
 
 ---
 
@@ -813,3 +839,5 @@ All original questions are answered. New questions get added here as milestones 
 | 24 | Ability backports | Series-staple 2D abilities and rules (spin jump, wall jump, ground pound, step-down damage, visible checkpoints incl. new midway flags in SMB2/SMB3, carrying shells in SMB1/Lost Levels; no double/triple jumps) are added to the older games in **Story and Freeplay**; no power-ups (those are Remix). Per-game list in §5.1b, milestone M7b |
 | 25 | Recompiled ("RC") entries in Classic Mode | Temporary test entries. Removed from Classic once Story (M8) and Freeplay (M9) run the recompiled games; Classic is emulation only (§4.3). A developer switch keeps them for testing (§5.2) |
 | 26 | Slowdown (lag frames) | **No slowdown by default in Story, Freeplay and Remix**: the CPU gets extra time per frame so crowded screens no longer drop to half speed. Picture and sound keep their speed. A settings switch brings the original slowdown back. Classic is unchanged. Built in M6 (§5.1) |
+| 27 | Rewind and save states per mode | **Not in Story Mode (including the Lost Levels bonus adventure) or Remix Mode.** Story is kept by its own saves; Remix's missions and medals must be played straight. They stay in Classic, Freeplay and the Vault. Run-ahead keeps using save states internally. Rewind as built in M6 stays for now on the RC entries; it's switched off for Story in M8 and for Remix in M10 |
+| 28 | Public repo: third-party files | The repo is public, so nothing of anyone else's is committed: no ROMs, manuals or ROM-made art, and none of the world-theme music and tiles (Super Mario Maker 2), the two extra sound effects, or the Super Mario 256 / Pretendo fonts (removed from the whole history). The user supplies them: the installer asks for the theme tracks one by one with a Browse button, all optional. Without them: themed levels play the 1-1 music, levels keep their look, sounds fall back to the game's own, and titles use Press Start 2P (§5.5, M11) |

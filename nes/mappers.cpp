@@ -29,6 +29,10 @@ public:
           chr_rom_(o.chr_ram_ ? std::make_shared<std::vector<uint8_t>>(*o.chr_rom_) : o.chr_rom_), chr_ram_(o.chr_ram_),
           prg_ram_(o.prg_ram_) {}
     CartBase& operator=(const CartBase&) = delete;
+    const uint8_t* chr_rom(size_t* size) const override {
+        *size = chr_ram_ ? 0 : chr_rom_->size();
+        return chr_ram_ ? nullptr : chr_rom_->data();
+    }
     size_t state_bytes() const override { return sizeof(*this) + prg_ram_.size() + (chr_ram_ ? chr_rom_->size() : 0); }
     uint8_t* work_ram() override { return prg_ram_.data(); }
     size_t work_ram_size() const override { return prg_ram_.size(); }

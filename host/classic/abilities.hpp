@@ -29,6 +29,8 @@ constexpr int kAbilityShift = 9;
 uint8_t nes_abilities(GameId game);
 // This frame's controller bits for a recompiled game: hooks it as needed.
 void nes_set_ability_input(GameId game, nes::Nes& nes, uint16_t buttons);
+// A checkpoint flag (app/flag_art.hpp) among a frame's extra sprites: its left edge on the screen, the ground's line.
+void add_flag(nes::FrameCapture& c, int x, int ground, int design, int frame);
 // After a frame: the extra sprites to draw (checkpoint flags).
 void nes_ability_fill(GameId game, nes::Nes& nes, nes::FrameCapture& c);
 

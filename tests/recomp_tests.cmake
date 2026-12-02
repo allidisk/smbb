@@ -191,6 +191,10 @@ add_test(NAME wide_smb1_warp_zone_ground COMMAND smbg-tool wide-12 --ground WORK
 set_tests_properties(wide_smb1_warp_zone wide_smb1_warp_zone_ground PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 # Mario's fireballs burst at the original edges (their range) instead of disappearing.
 add_test(NAME wide_smb1_fireballs COMMAND smbg-tool wide-fire WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME moves_smb3_checkpoints COMMAND smbg-tool checkpoints3 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(moves_smb3_checkpoints PROPERTIES LABELS moves SKIP_RETURN_CODE 77)
+add_test(NAME wide_smb3_far COMMAND smbg-tool wide-far3 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(wide_smb3_far PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 add_test(NAME wide_smb3_effects COMMAND smbg-tool wide-effects3 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(wide_smb3_effects PROPERTIES LABELS widescreen SKIP_RETURN_CODE 77)
 add_test(NAME wide_smb3_sweep COMMAND smbg-tool wide-survey --world 1 --sweep --frames 1400 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

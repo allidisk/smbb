@@ -85,7 +85,7 @@ std::vector<uint32_t> wide_picture(const smbg::nes::FrameCapture& c, int ext, bo
                     smbg::nes::bg_pixel(c, y, s.x + on, s.y, &p, &pl);
                 } else if ((ly >> 3) < smbg::nes::WideBg::kRows) {
                     const size_t at = size_t(k * smbg::nes::WideBg::kRows + (ly >> 3));
-                    const auto& chr = c.chr[std::min<size_t>(L.chr, c.chr.size() - 1)];
+                    const auto& chr = c.chr[std::min<size_t>(c.bg.chr >= 0 ? size_t(c.bg.chr) : L.chr, c.chr.size() - 1)];
                     const int a = ((L.ctrl & 0x10) ? 0x1000 : 0) + c.bg.tile[at] * 16 + (ly & 7);
                     p = uint8_t(((chr[size_t(a)] >> (7 - (lx & 7))) & 1) | (((chr[size_t(a + 8)] >> (7 - (lx & 7))) & 1) << 1));
                     pl = c.bg.pal[at];
@@ -151,6 +151,8 @@ bool was_there(const smbg::nes::FrameCapture& cap, const smbg::nes::FrameCapture
 }
 
 }  // namespace
+
+bool write_wide_png(const std::string& p, const smbg::nes::FrameCapture& c) { return write_rgba_png(p, wide_picture(c, 71, true), 398, 224); }
 
 // smbg-tool wide-shot <nes game> --movie m --at F[,F...] --png prefix [--ext N] [--no-patch] [--every N]
 //     Plays a recording on the recompiled game with the widescreen patches and saves wide
@@ -876,6 +878,211 @@ int cmd_wide_firew(int argc, char** argv) {
     std::printf("wide-firew%s: Koopa at screen x %d; %d fireballs, farthest at screen x %d; %s (sprite %02X state %02X after %d frames)\n", patch ? "" : " (no patches)", at,
                 thrown, reached, hit < 0 ? "never changed" : "changed", hit_id, hit_state, hit);
     return thrown > 0 && hit_id == 0x21 ? 0 : 1;  // (a fireball makes it a coin)
+}
+
+// smbg-tool wide-far3
+//     SMB3, in 1-1: things a whole screen apart look the same in the game's 8 bits. A cannonball
+//     there doesn't hurt Mario (one beside him does), and a platform past the edge is whole while
+//     an enemy stands where its far end would be in 8 bits.
+int cmd_wide_far3(int, char**) {
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMB3, fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-far3", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_frame_capture(&cap);
+    core->set_widescreen(true);
+    core->power();
+    size_t size = 0;
+    uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+    auto& nes = *core->nes_machine();
+    auto wr = [&](int a, int v) { nes.mapper()->cpu_write(uint16_t(a), uint8_t(v)); };
+    auto run = [&](uint16_t b) {
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+    };
+    for (int f = 0; f < 900; ++f) run(f > 60 && f % 60 < 4 && f < 500 ? 0x08 : 0);
+    ram[0x75] = 0x20, ram[0x77] = 0, ram[0x79] = 0x40;  // 1-1's space
+    run(0);
+    for (int f = 0; f < 4; ++f) run(0x01);
+    for (int f = 0; f < 420; ++f) ram[0x0552] = 0x20, run(0);
+    if (ram[0x070A] == 0) {
+        std::printf("wide-far3: not in a level\n");
+        return 1;
+    }
+    auto entered = core->snapshot();  // (Mario's at the left: a screen away is in view)
+    for (int f = 0; f < 150; ++f) ram[0x0552] = 0x20, run(0x80);  // (so there's a screen to the left)
+    for (int f = 0; f < 60; ++f) ram[0x0552] = 0x20, run(0);
+    auto start = core->snapshot();
+    int failed = 0;
+    auto check = [&](const char* what, bool ok, const std::string& how) {
+        std::printf("  %-60s %s\n", what, ok ? "ok" : ("FAILED " + how).c_str());
+        failed += !ok;
+    };
+    auto clear = [&]() {
+        for (int i = 0; i < 8; ++i) ram[0x0661 + i] = 0, wr(0x7FC6 + i, 0);
+    };
+    for (int far = 0; far < 2; ++far) {
+        core->restore(*entered);
+        clear();
+        ram[0x0552] = 0, ram[0xED] = 1, ram[0x0578] = 0;
+        bool hurt = false;
+        for (int f = 0; f < 12; ++f) {
+            const int at = ram[0x75] * 256 + ram[0x90] + (far ? 256 : 0), y = int8_t(ram[0x87]) * 256 + ram[0xA2] + 12;
+            auto& s = nes.ppu().wide_scratch;
+            wr(0x7FC6 + 3, 0x0B), ram[0x05C9 + 3] = uint8_t(at), ram[0x05BF + 3] = uint8_t(y), wr(0x7FD5 + 3, y >> 8), ram[0x06C7 + 3] = 0;
+            s.proj_id[3] = 0x0B, s.proj_x[3] = int16_t(at);
+            run(0);
+            hurt |= ram[0xED] == 0 || ram[0xF1] || ram[0x057A] || ram[0x0552] > 0x20;
+        }
+        check(far ? "a cannonball a screen away doesn't hurt" : "a cannonball beside him does", hurt != (far == 1), "");
+    }
+    {
+        core->restore(*start);
+        clear();
+        int whole = 0, seen = 0;
+        for (int f = 0; f < 40; ++f) {
+            const int scroll = ram[0x12] * 256 + ram[0xFD], top = int8_t(ram[0x0542]) * 256 + ram[0x0543];
+            auto object = [&](int slot, uint8_t id, int x, int y) {
+                if (f == 0) ram[0x0661 + slot] = 2, ram[0x0671 + slot] = id, ram[0xBE + slot] = ram[0xD0 + slot] = 0, ram[0x0651 + slot] = 0;
+                ram[0x76 + slot] = uint8_t(x >> 8), ram[0x91 + slot] = uint8_t(x), ram[0x88 + slot] = uint8_t(y >> 8), ram[0xA3 + slot] = uint8_t(y);
+            };
+            ram[0x0552] = 0x20;
+            object(2, 0x36, scroll + 262, top + 60);       // a platform (48 px wide), just past the edge
+            object(1, 0x72, scroll + 262 + 36 - 256, top + 60);  // a Goomba, where its end is in 8 bits
+            run(0);
+            if (f < 4) continue;
+            bool any = false;
+            for (int q = 0; q < 64; ++q) any |= std::abs(cap.sprite_y(q, true) - 60) < 6 && cap.sprite_x(q, true) >= 262 + 36 && cap.sprite_x(q, true) <= 262 + 44;
+            ++seen, whole += any;
+        }
+        check("a platform past the edge is whole", whole == seen, std::to_string(whole) + " of " + std::to_string(seen) + " frames");
+    }
+    return failed ? 1 : 0;
+}
+
+// smbg-tool wide-log3 --movie m [--from F] [--to F] [--png prefix --at F,F-F/step] [--verbose] [--ram file]
+//     SMB3: plays a recording as it was played and lists when Mario is hurt (with what's near), the
+//     projectiles in view that aren't drawn, and objects' sprites that stand far from every object.
+int cmd_wide_log3(int argc, char** argv) {
+    std::string movie_path, prefix;
+    size_t from = 0, to = size_t(-1);
+    bool verbose = false;
+    std::string ram_path;  // the 2 KB of RAM after each frame, one after the other
+    std::vector<std::array<int, 3>> at;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool next = i + 1 < argc;
+        if (a == "--movie" && next) movie_path = argv[++i];
+        else if (a == "--png" && next) prefix = argv[++i];
+        else if (a == "--from" && next) from = size_t(std::atoi(argv[++i]));
+        else if (a == "--to" && next) to = size_t(std::atoi(argv[++i]));
+        else if (a == "--verbose") verbose = true;
+        else if (a == "--ram" && next) ram_path = argv[++i];
+        else if (a == "--at" && next) {
+            std::string s = argv[++i];
+            for (size_t p = 0; p < s.size();) {
+                const size_t q = s.find(',', p);
+                int lo = 0, hi = 0, step = 1;
+                const int n = std::sscanf(s.substr(p, q - p).c_str(), "%d-%d/%d", &lo, &hi, &step);
+                at.push_back({lo, n > 1 ? hi : lo, std::max(1, step)});
+                p = q == std::string::npos ? s.size() : q + 1;
+            }
+        }
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    smbg::Movie mv;
+    if (!mv.load(movie_path, &err)) return 2;
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMB3, fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-log3", true, &err);
+    if (!core) return 77;
+    smbg::nes::FrameCapture cap;
+    core->set_widescreen(true);
+    core->power();
+    size_t size = 0;
+    const uint8_t* ram = core->system_ram(&size);
+    auto& nes = *core->nes_machine();
+    auto rd = [&](int a) { return nes.mapper()->cpu_read(uint16_t(a), 0); };
+    int hurt_was = 0, dying_was = 0, suit_was = 0, hurts = 0, undrawn = 0, strays = 0, proj_frames = 0;
+    std::map<std::string, int> kinds;
+    FILE* ram_out = ram_path.empty() ? nullptr : std::fopen(ram_path.c_str(), "wb");
+    std::array<int, 8> missing{}, id_was{}, x_was{};
+    int fired = 0;
+    for (size_t f = 0; f < mv.frames.size() && f <= to; ++f) {
+        if (f == from) core->set_frame_capture(&cap);
+        const uint8_t fl = mv.frames[f].flags;
+        if (fl & smbg::MovieFrame::kReset) core->reset();
+        if (fl & smbg::MovieFrame::kSettings) {
+            if (core->infinite_lives() != ((fl & smbg::MovieFrame::kInfiniteLives) != 0)) core->set_infinite_lives(fl & smbg::MovieFrame::kInfiniteLives);
+            if (core->no_slowdown() != ((fl & smbg::MovieFrame::kNoSlowdown) != 0)) core->set_no_slowdown(fl & smbg::MovieFrame::kNoSlowdown);
+            core->set_narrow_view(fl & smbg::MovieFrame::kNarrowView);
+        }
+        core->set_buttons(mv.frames[f].buttons);
+        core->run_frame();
+        core->audio().clear();
+        if (f < from) continue;
+        if (ram_out) std::fwrite(ram, 1, 0x800, ram_out);
+        for (const auto& r : at)
+            if (int(f) >= r[0] && int(f) <= r[1] && (int(f) - r[0]) % r[2] == 0) write_rgba_png(prefix + "_" + std::to_string(f) + ".png", wide_picture(cap, 71, true), 398, 224);
+        if (ram[0x070A] == 0) continue;
+        const int scroll = ram[0x12] * 256 + ram[0xFD], top = int8_t(ram[0x0542]) * 256 + ram[0x0543];
+        const int mx = ram[0x75] * 256 + ram[0x90], my = int8_t(ram[0x87]) * 256 + ram[0xA2];
+        const auto& s = nes.ppu().wide_scratch;
+        auto list = [&]() {
+            std::string t;
+            char b[128];
+            for (int o = 0; o < 8; ++o)
+                if (ram[0x0661 + o]) {
+                    std::snprintf(b, sizeof b, "  obj%d id %02X st %d at %+d,%+d timer %02X vis %02X", o, ram[0x0671 + o], ram[0x0661 + o], int16_t(ram[0x76 + o] * 256 + ram[0x91 + o] - mx), int16_t(ram[0x88 + o] * 256 + ram[0xA3 + o] - my), ram[0x0518 + o], ram[0x0651 + o]);
+                    t += b;
+                }
+            for (int p = 0; p < 8; ++p)
+                if (rd(0x7FC6 + p)) {
+                    std::snprintf(b, sizeof b, "  proj%d id %02X at %+d (8 bits %+d),%+d", p, rd(0x7FC6 + p), s.proj_x[size_t(p)] - mx, int8_t(uint8_t(ram[0x05C9 + p] - ram[0x90])), int(int16_t(rd(0x7FD5 + p) * 256 + ram[0x05BF + p] - my)));
+                    t += b;
+                }
+            return t;
+        };
+        const int hurt = ram[0x0552], dying = ram[0xF1];
+        if ((hurt > hurt_was + 8 && hurt_was == 0) || ram[0xED] < suit_was || (dying && !dying_was)) {
+            ++hurts;
+            std::printf("f%zu %s world %d tileset %d scroll %d mario %d,%d suit %d:%s\n", f, dying ? "DIES" : "HURT", ram[0x0727] + 1, ram[0x070A], scroll, mx - scroll, my - top, ram[0xED], list().c_str());
+        }
+        hurt_was = hurt, dying_was = dying, suit_was = ram[0xED];
+        if (verbose) std::printf("f%zu scroll %d mario %d,%d cam %02X tileset %d chr %02X %02X %02X %02X %02X %02X:%s\n", f, scroll, mx - scroll, my - top, ram[0x05FC], ram[0x070A], ram[0x071B], ram[0x071C], ram[0x071D], ram[0x071E], ram[0x071F], ram[0x0720], list().c_str());
+        const int left = cap.bg.valid ? cap.bg.view_left(71) : scroll - 71;
+        for (int p = 0; p < 8; ++p) {
+            const int id = rd(0x7FC6 + p), x = s.proj_x[size_t(p)], y = int16_t(rd(0x7FD5 + p) * 256 + ram[0x05BF + p]) - top;
+            if (!id || x < left + 4 || x > left + 398 - 20 || y < 8 || y > 170) {
+                missing[size_t(p)] = 0;
+                id_was[size_t(p)] = id, x_was[size_t(p)] = x;
+                continue;
+            }
+            ++proj_frames;
+            if (id == 0x0B && (id_was[size_t(p)] != 0x0B || std::abs(x - x_was[size_t(p)]) > 12)) {  // just fired: from where?
+                int best = 9999;
+                for (int k = 0; k < 8; ++k)
+                    if (rd(0x7A15 + k)) best = std::min(best, std::abs(rd(0x7A2D + k) * 256 + rd(0x7A35 + k) - x));
+                ++fired;
+                if (best > 40) ++strays, std::printf("f%zu proj%d starts %d px from any cannon, screen x %d y %d (was %d)\n", f, p, best, x - scroll, y, x_was[size_t(p)] - scroll);
+            }
+            id_was[size_t(p)] = id, x_was[size_t(p)] = x;
+            bool any = false;
+            for (int q = 0; q < 64; ++q) any |= cap.sprite_y(q, true) < 200 && std::abs(cap.sprite_x(q, true) - (x - scroll) - 4) < 20 && std::abs(cap.sprite_y(q, true) - y - 4) < 28;
+            missing[size_t(p)] = any ? 0 : missing[size_t(p)] + 1;
+            if (!any) {
+                ++undrawn;
+                ++kinds["id " + std::to_string(id) + (x - scroll < 0 || x - scroll > 248 ? " outside" : " inside")];
+                if (missing[size_t(p)] == 4) std::printf("f%zu proj%d id %02X undrawn for 4 frames, screen x %d y %d (8 bits %d)\n", f, p, id, x - scroll, y, uint8_t(ram[0x05C9 + p] - ram[0xFD]));
+            }
+        }
+    }
+    for (const auto& [k, n] : kinds) std::printf("undrawn: %s: %d frames\n", k.c_str(), n);
+    if (ram_out) std::fclose(ram_out);
+    std::printf("wide-log3: %d cannonballs fired in view, %d away from every cannon\n", fired, strays);
+    std::printf("wide-log3: hurt %d times; %d of %d projectile frames undrawn\n", hurts, undrawn, proj_frames);
+    return 0;
 }
 
 // smbg-tool wide-survey [--world W] [--frames N] [--png prefix] [--no-patch]

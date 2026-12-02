@@ -418,6 +418,22 @@ int cmd_moves(int argc, char** argv) {
         for (int f = 0; f < 300; ++f) run(0);
     };
     const int page = lost ? 6 : 5;
+    {  // starting there he can't be hurt for a while; at the level's own start he can
+        int most[2] = {}, flashing[2] = {};
+        for (int at = 0; at < 2; ++at) {
+            core->restore(*start);
+            mask = 0x3F;
+            ram[0x0750] = lost ? 0x20 : 0x25;
+            ram[0x0774] = 1, ram[0x0772] = 0, ram[0x0722] = 0, ram[0x073C] = 0, ram[0x075B] = uint8_t(at ? page - 1 : 0);
+            for (int f = 0; f < 600; ++f) {
+                run(0);
+                if (ram[0x0E] == 8 && ram[0x079E]) ++flashing[at];
+                if (ram[0x0E] == 8 && ram[0x079E] > most[at]) most[at] = ram[0x079E];
+            }
+        }
+        check("starting at the checkpoint: can't be hurt for a while, then can", most[0] == 0 && most[1] == 8 && flashing[1] > 140 && flashing[1] < 190 && ram[0x079E] == 0,
+              num("start", most[0]) + num("checkpoint", most[1]) + num("frames", flashing[1]));
+    }
     at_page(uint8_t(page - 1));
     ram[0x075B] = 0;
     bool unlit = false, lit = false, sound = false;
@@ -437,6 +453,156 @@ int cmd_moves(int argc, char** argv) {
     check("checkpoint flag: shown, and lights up when passed", unlit && lit, num("unlit", unlit) + num("lit", lit) + num("screen", ram[0x071A]));
 
     std::printf("moves %s: %s\n", game.c_str(), failed ? (std::to_string(failed) + " FAILED").c_str() : "all ok");
+    return failed ? 1 : 0;
+}
+
+bool write_wide_png(const std::string& p, const smbg::nes::FrameCapture& c);
+
+// smbg-tool checkpoints3 [--png prefix] [--only N]
+//     SMB3's midway flags: enters each one's level from the map, touches the flag, dies, and enters
+//     again: does he start there, standing, with the right part of the level shown? And in 2-1:
+//     cleared, the checkpoint is gone.
+int cmd_checkpoints3(int argc, char** argv) {
+    std::string prefix;
+    int only = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (std::string(argv[i]) == "--png" && i + 1 < argc) prefix = argv[++i];
+        else if (std::string(argv[i]) == "--only" && i + 1 < argc) only = std::atoi(argv[++i]);
+    }
+    struct Level {
+        const char* name;
+        int world, sx, gx, gy, col, row;
+        bool other;  // in another area than the level's first (or there's no straight way there, in 8-2): only coming back is tested
+    };
+    static constexpr Level levels[] = {
+        {"2-1", 2, 0, 4, 6, 108, 26, false}, {"world 2 fortress", 2, 0, 8, 6, 82, 11, false}, {"quicksand", 2, 1, 0, 4, 100, 26, false}, {"pyramid", 2, 1, 4, 8, 4, 25, true},
+        {"3-4", 3, 0, 12, 4, 93, 25, false}, {"4-3", 4, 1, 8, 4, 90, 21, true}, {"4-6", 4, 0, 12, 4, 100, 26, false}, {"4-6, through its doors", 4, 0, 12, 4, 100, 26, true},
+        {"5-2", 5, 0, 4, 2, 145, 21, false}, {"6-4", 6, 1, 0, 8, 91, 24, false}, {"6-6", 6, 1, 4, 6, 151, 12, true}, {"6-8", 6, 1, 12, 6, 79, 25, false},
+        {"6-10", 6, 2, 4, 8, 67, 26, false}, {"world 6 last fortress", 6, 2, 2, 6, 79, 25, false}, {"7-8", 7, 1, 10, 5, 99, 26, false}, {"8-1", 8, 2, 4, 7, 98, 26, false},
+        {"8-2", 8, 2, 2, 9, 103, 25, true}, {"Bowser's castle", 8, 3, 12, 7, 70, 25, false}};
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    int failed = 0, number = 0;
+    for (const Level& l : levels) {
+        ++number;
+        if (only && number != only) continue;
+        auto core = smbg::make_classic_core(roms, smbg::GameId::SMB3, fs::temp_directory_path() / "SuperMarioBeginnings" / "checkpoints3", true, &err);
+        if (!core) return 77;
+        smbg::nes::FrameCapture cap;
+        core->set_frame_capture(&cap);
+        core->set_widescreen(true);
+        core->power();
+        size_t size = 0;
+        uint8_t* ram = const_cast<uint8_t*>(core->system_ram(&size));
+        auto& st = core->nes_machine()->ppu().ability;
+        auto run = [&](uint16_t b) {
+            core->set_buttons(uint16_t(b | 0x7F << smbg::kAbilityShift));
+            core->run_frame();
+            core->audio().clear();
+        };
+        auto px = [&]() { return ram[0x75] * 256 + ram[0x90]; };
+        auto py = [&]() { return int8_t(ram[0x87]) * 256 + ram[0xA2]; };
+        for (int f = 0; f < 900; ++f) run(f > 60 && f % 60 < 4 && f < 500 ? 0x08 : 0), ram[0x0727] = uint8_t(l.world - 1);
+        auto map = core->snapshot();
+        int flash = 0;  // how long he couldn't be hurt, at most
+        auto enter = [&]() {
+            ram[0x75] = uint8_t(l.gy * 16), ram[0x77] = uint8_t(l.sx), ram[0x79] = uint8_t(l.gx * 16);
+            run(0);
+            for (int f = 0; f < 4; ++f) run(0x01);
+            for (int f = 0; f < 220 && ram[0x070A] == 0; ++f) run(0);
+            flash = 0;
+            for (int f = 0; f < 200; ++f) {
+                run(0);
+                flash = std::max(flash, int(ram[0x0552]));
+                ram[0x0552] = std::max<uint8_t>(ram[0x0552], 0x20);
+            }
+            return ram[0x070A] != 0;
+        };
+        auto shot = [&](const char* what) {
+            if (!prefix.empty()) write_wide_png(prefix + std::to_string(number) + what + ".png", cap);
+        };
+        std::string bad;
+        auto need = [&](bool ok, const std::string& what) {
+            if (!ok) bad += (bad.empty() ? "" : "; ") + what;
+        };
+        need(enter(), "level not entered");
+        need(flash <= 0x20, "can't be hurt at the level's start");
+        need(st.reached[0] == 0, "reached at once");
+        if (!l.other) {
+            const int x = l.col * 16 - 60, y = l.row * 16 - 60;  // beside it, then onto it
+            auto put = [&](int at) { ram[0x75] = uint8_t(at >> 8), ram[0x90] = uint8_t(at), ram[0x87] = uint8_t(y >> 8), ram[0xA2] = uint8_t(y), ram[0xCF] = 0, ram[0xD8] = 1, ram[0x0552] = 0x20; };
+            bool unlit = false, lit = false;
+            // (The camera follows at its own speed.)
+            for (int f = 0; f < 500; ++f) put(std::min(x, 40 + f * 6)), run(0x80);
+            for (int f = 0; f < 3; ++f) put(x), run(0), unlit |= cap.extra_count >= 15 && cap.extra[0].flag && cap.extra[0].dim;
+            for (int f = 0; f < 30; ++f) put(l.col * 16), run(0), lit |= cap.extra_count >= 15 && cap.extra[0].flag && !cap.extra[0].dim;
+            shot("_touched");
+            const int on = l.row * 16 - ram[0x0542] * 256 - ram[0x0543];  // (some are above what the camera shows yet)
+            if (on > 0 && on < 200) need(unlit, "flag not shown before"), need(lit, "flag not up after");
+            need(st.reached[0] == number, "not reached (" + std::to_string(st.reached[0]) + ", at " + std::to_string(px()) + "," + std::to_string(py()) + ")");
+        }
+        st.reached[0] = uint8_t(number);
+        const int lives = ram[0x0736];
+        ram[0x0552] = 0;
+        for (int f = 0; f < 900 && ram[0x070A]; ++f) {  // out of time
+            ram[0x05EE] = ram[0x05EF] = ram[0x05F0] = 0;
+            run(0);
+        }
+        need(ram[0x070A] == 0, "didn't die");
+        for (int f = 0; f < 300; ++f) run(0);
+        need(ram[0x0736] == lives - 1, "lives " + std::to_string(lives) + " -> " + std::to_string(ram[0x0736]));
+        need(st.reached[0] == number, "forgotten");
+        const auto kept = st.reached;  // (he goes back to the map's start: from where he was, for the test)
+        core->restore(*map);
+        st.reached = kept;
+        need(enter(), "not entered again");
+        need(flash >= 160, "can be hurt at the checkpoint (" + std::to_string(flash) + ")");
+        const int x0 = px(), y0 = py();
+        need(std::abs(x0 - l.col * 16) <= 4, "starts at x " + std::to_string(x0)), need(std::abs(y0 - (l.row * 16 - 32)) <= 2, "at y " + std::to_string(y0) + " not " + std::to_string(l.row * 16 - 32));
+        need(ram[0xD8] == 0, "in the air"), need(cap.bg.valid || l.col < 10, "picture not wide");
+        need(cap.extra_count >= 15 && !cap.extra[0].dim, "flag not up");
+        const int scroll = ram[0x12] * 256 + ram[0xFD];
+        need(std::abs(scroll - std::max(0, l.col * 16 - 128)) < 24, "scroll " + std::to_string(scroll));
+        shot("_start");
+        if (bad.empty() && (number == 4 || number == 6 || number == 11)) {  // out through the pipe at the end
+            const int pipe_x = number == 4 ? 125 * 16 + 8 : number == 6 ? 173 * 16 + 8 : 189 * 16 + 8, pipe_y = (number == 4 ? 13 : number == 6 ? 17 : 6) * 16;
+            const uint16_t was = st.layout;
+            int f = 0;
+            for (; f < 900 && px() < pipe_x - 4 && st.layout == was; ++f) {  // (the camera follows)
+                const int at = std::min(px() + 4, pipe_x);
+                ram[0x75] = uint8_t(at >> 8), ram[0x90] = uint8_t(at), ram[0x87] = uint8_t((pipe_y + 2) >> 8), ram[0xA2] = uint8_t(pipe_y + 2), ram[0xCF] = 0, ram[0xD8] = 1, ram[0x0552] = 0x20;
+                run(0x80);
+            }
+            for (f = 0; f < 600 && st.layout == was && ram[0x070A]; ++f) {
+                if (!ram[0x0571]) ram[0x75] = uint8_t(pipe_x >> 8), ram[0x90] = uint8_t(pipe_x);
+                ram[0x0552] = 0x20;
+                run(uint16_t(0x10 | (f % 40 < 25 ? 0x01 : 0)));
+            }
+            for (f = 0; f < 200; ++f) ram[0x0552] = 0x20, run(0);
+            need(st.layout != was && ram[0x070A], "the pipe out");
+            need(ram[0xF1] == 0 && py() < 0x1B0 && px() > 16, "out of the pipe at " + std::to_string(px()) + "," + std::to_string(py()));
+            char t[64];
+            std::snprintf(t, sizeof t, "  (out to %04X at %d,%d)", st.layout, px(), py());
+            std::puts(t);
+            shot("_out");
+        }
+        std::printf("checkpoints3: %2d %-24s %s\n", number, l.name, bad.empty() ? "ok" : ("FAILED: " + bad).c_str());
+        std::fflush(stdout);
+        if (number == 1 && bad.empty()) {  // to the goal
+            const int goal = 182 * 16;
+            for (int f = 0; f < 600 && px() < goal; ++f) {
+                const int at = std::min(px() + 4, goal);
+                ram[0x75] = uint8_t(at >> 8), ram[0x90] = uint8_t(at), ram[0x87] = 1, ram[0xA2] = 0x30, ram[0xCF] = 0, ram[0xD8] = 1, ram[0x0552] = 0x20;
+                run(0x80);
+            }
+            for (int f = 0; f < 1500 && ram[0x070A]; ++f) ram[0x0552] = 0x20, run(f % 60 < 20 ? 0x81 : 0x80);
+            for (int f = 0; f < 200; ++f) run(0);
+            const bool ok = ram[0x070A] == 0 && st.reached[0] == 0;
+            std::printf("checkpoints3: cleared, it's gone: %s (map %d, reached %d)\n", ok ? "ok" : "FAILED", ram[0x070A] == 0, st.reached[0]);
+            failed += !ok;
+        }
+        failed += !bad.empty();
+    }
     return failed ? 1 : 0;
 }
 

@@ -80,6 +80,9 @@ int cmd_wide_firew(int argc, char** argv);
 int cmd_wide_fire(int argc, char** argv);
 int cmd_wide_fire3(int argc, char** argv);
 int cmd_wide_effects3(int argc, char** argv);
+int cmd_checkpoints3(int argc, char** argv);
+int cmd_wide_log3(int argc, char** argv);
+int cmd_wide_far3(int argc, char** argv);
 #include "classic/snes_sound_split.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
@@ -3029,6 +3032,9 @@ int main(int argc, char** argv) {
     if (cmd == "verify-smw") return cmd_verify_smw(argc, argv);
     if (cmd == "nt-scan") return cmd_nt_scan(argc, argv);
     if (cmd == "wide-fire3") return cmd_wide_fire3(argc, argv);
+    if (cmd == "wide-far3") return cmd_wide_far3(argc, argv);
+    if (cmd == "wide-log3") return cmd_wide_log3(argc, argv);
+    if (cmd == "checkpoints3") return cmd_checkpoints3(argc, argv);
     if (cmd == "wide-effects3") return cmd_wide_effects3(argc, argv);
     if (cmd == "wide-firew") return cmd_wide_firew(argc, argv);
     if (cmd == "wide-fire") return cmd_wide_fire(argc, argv);

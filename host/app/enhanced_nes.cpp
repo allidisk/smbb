@@ -62,10 +62,53 @@ EnhancedNesView::~EnhancedNesView() {
 }
 
 void EnhancedNesView::push(const nes::FrameCapture& c) {
+    const bool iris = options.iris && c.iris.phase == 1;
+    if (iris && have_ > 0 && cur_.iris.phase == 0) frozen_ = cur_, frozen_ok_ = true;
     prev_ = std::move(cur_);
-    cur_ = c;
+    if (iris && frozen_ok_) cur_ = frozen_, cur_.iris = c.iris;
+    else cur_ = c;
     have_ = std::min(have_ + 1, 2);
     if (have_ >= 2) nes::pair_sprites(prev_, cur_, pair_, options.wide > 0);
+}
+
+// Over the finished picture (window pixels): black outside a circle.
+void EnhancedNesView::draw_iris(SDL_Renderer* r, const SDL_FRect& out, double alpha, double shift, int ext, int crop_y, int crop_h) {
+    const auto& I = cur_.iris;
+    if (!options.iris || I.phase == 0) return;
+    const bool same = have_ >= 2 && prev_.iris.phase == I.phase;
+    const double from = same ? prev_.iris.t : I.phase == 1 ? 0.0 : 1.0;
+    const double t = I.phase == 2 ? 1.0 : from + (I.t - from) * alpha;
+    SDL_Rect whole{int(std::floor(out.x)), int(std::floor(out.y)), int(std::ceil(out.x + out.w)) - int(std::floor(out.x)), int(std::ceil(out.y + out.h)) - int(std::floor(out.y))};
+    SDL_SetRenderClipRect(r, &whole);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    const double s = out.h / crop_h;
+    const double cx = out.x + (I.x + ext - shift) * s, cy = out.y + (I.y - crop_y) * s;
+    // To the farthest corner, and a little more; it slows down as it closes on him, and starts slowly as it opens.
+    const double far_x = std::max(cx - out.x, out.x + out.w - cx), far_y = std::max(cy - out.y, out.y + out.h - cy);
+    const double full = std::hypot(far_x, far_y) + 4;
+    const double k = 1.0 - t, radius = t >= 1.0 ? 0.0 : full * k * k * (1.0 + 0.35 * t);
+    if (radius < 0.75) {
+        SDL_RenderFillRect(r, &out);
+    } else if (radius < full) {
+        // Two rings: a soft edge of about a pixel and a half, then black far past the corners.
+        constexpr int kN = 180;
+        std::vector<SDL_Vertex> v;
+        std::vector<int> idx;
+        const double rings[3] = {radius - 0.75, radius + 0.75, full * 2.5};
+        for (int i = 0; i <= kN; ++i) {
+            const double a = i * 2 * 3.14159265358979 / kN, c = std::cos(a), sn = std::sin(a);
+            for (int q = 0; q < 3; ++q)
+                v.push_back(SDL_Vertex{{float(cx + c * rings[q]), float(cy + sn * rings[q])}, {0, 0, 0, q ? 1.0f : 0.0f}, {0, 0}});
+            if (i == kN) break;
+            for (int q = 0; q < 2; ++q) {
+                const int a0 = i * 3 + q, b0 = a0 + 3;
+                idx.insert(idx.end(), {a0, a0 + 1, b0, b0, a0 + 1, b0 + 1});
+            }
+        }
+        SDL_RenderGeometry(r, nullptr, v.data(), int(v.size()), idx.data(), int(idx.size()));
+    }
+    SDL_SetRenderClipRect(r, nullptr);
 }
 
 SDL_Texture* EnhancedNesView::make_texture(int w, int h) {
@@ -177,7 +220,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
             const int scroll = nes::line_scroll(C, line).x;
             const int lx0 = C.bg.level_x + wrap(int(std::floor(pos[line].x)) - scroll, 512) - ext;
             const int ly = ((((py >> 8) & 1) * 240 + (py & 255)) % 480 + 480) % 480, r8 = ly >> 3;
-            const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
+            const auto& chr = C.chr[std::min<size_t>(C.bg.chr >= 0 ? size_t(C.bg.chr) : cl.chr, C.chr.size() - 1)];
             const int base = (cl.ctrl & 0x10) ? 0x1000 : 0;
             int cur = INT32_MIN;
             for (int x = 0; x < row_w; ++x) {
@@ -227,6 +270,10 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                     const int col = (scroll >> 3) + (side ? 31 - t : t);
                     uint8_t tpix[8], tp = 0;
                     bool empty = true;
+                    if (C.bg.mirror_on) {
+                        if (t >= 32 || !(C.bg.mirror[size_t(side)][size_t(std::min(ly >> 3, 53))] >> t & 1)) continue;
+                        empty = false;
+                    }
                     for (int k = 0; k < 8 && empty; ++k) {
                         nes::bg_tile_row(C, line, col, (py & ~7) | k, tpix, &tp);
                         empty = std::all_of(tpix, tpix + 8, [](uint8_t p) { return p == 0; });
@@ -393,7 +440,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         const auto& e = C.extra[size_t(k)];
         if (e.y < 0 || e.y > 231 || e.x <= -8 - ext - 16 || e.x >= 256 + ext + 16) continue;
         double bx = e.x, by = e.y;
-        if (blend && k < P.extra_count && P.extra[size_t(k)].tile == e.tile && !P.extra[size_t(k)].cloud == !e.cloud && std::abs(P.extra[size_t(k)].x - e.x) <= 16) {
+        if (blend && k < P.extra_count && (P.extra[size_t(k)].tile == e.tile || e.flag) && P.extra[size_t(k)].flag == e.flag && !P.extra[size_t(k)].cloud == !e.cloud && std::abs(P.extra[size_t(k)].x - e.x) <= 16) {
             bx = P.extra[size_t(k)].x + (bx - P.extra[size_t(k)].x) * alpha;
             by = P.extra[size_t(k)].y + (by - P.extra[size_t(k)].y) * alpha;
         }
@@ -401,7 +448,11 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
             for (int px = 0; px < 8; ++px)
                 if (const uint32_t v = options.poses->cloud((e.cloud - 1) >> 2, ((e.cloud - 1) & 1) * 8 + px, (((e.cloud - 1) >> 1) & 1) * 8 + rr))
                     sp_px_[size_t(((64 + k) * kCellH + 1 + rr) * kCellW + 1 + px)] = v;
-        for (int rr = 0; !e.cloud && rr < 8; ++rr) {
+        for (int rr = 0; e.flag && options.poses && rr < 8; ++rr)
+            for (int px = 0; px < 8; ++px)
+                if (const uint32_t v = options.poses->flags().at(e.palette, e.tile, ((e.flag - 1) % 3) * 8 + px, ((e.flag - 1) / 3) * 8 + rr))
+                    sp_px_[size_t(((64 + k) * kCellH + 1 + rr) * kCellW + 1 + px)] = v;
+        for (int rr = 0; !e.cloud && !e.flag && rr < 8; ++rr) {
             const auto& cl = C.lines[size_t(std::min(239, e.y + rr))];
             const auto& chr = C.chr[std::min<size_t>(cl.chr, C.chr.size() - 1)];
             const int addr = (((cl.ctrl & (e.bg ? 0x10 : 0x08)) ? 0x1000 : 0) | (e.tile << 4)) + rr;
@@ -581,6 +632,9 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         // The few lines where the game switches to its status bar are half playfield: black.
         int y1 = y0;
         while (level && y1 < 240 && y1 < y0 + 6 && pos[y1].raw) ++y1;
+        if (C.bg.mirror_on && C.bg.rows_end > 0)  // (a room's: its last one isn't always the first)
+            for (int y = y0; y < 240 && y < y0 + 6; ++y)
+                if (pos[y].raw) y1 = y + 1;
         const SDL_FRect split{0, float(y0 * kScale), float(W * kScale), float((y1 - y0) * kScale)};
         if (y1 > y0) SDL_RenderFillRect(r, &split);
     }
@@ -627,10 +681,12 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         fill_.blurred(r, scene_, mid, out);
         SDL_SetRenderClipRect(r, nullptr);
         SDL_RenderTexture(r, scene_, &mid, &at);
+        draw_iris(r, out, alpha, shift, ext, crop_y, crop_h);
         return;
     }
     const SDL_FRect src{0, float(crop_y * kScale), float(W * kScale), float(crop_h * kScale)};
     SDL_RenderTexture(r, scene_, &src, &out);
+    draw_iris(r, out, alpha, shift, ext, crop_y, crop_h);
 }
 
 }  // namespace smbg

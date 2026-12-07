@@ -1070,14 +1070,15 @@ constexpr SettingRow kSettingRows[] = {
     {"NO SLOWDOWN", &Settings::no_slowdown, "Crowded screens keep full speed instead of slowing down."},
     {"INFINITE LIVES", &Settings::infinite_lives, "No game overs. 1-Ups become coins and the like."},
     {"SPIN JUMP", &Settings::spin_jump,
-     "C or L, or the right face button: a jump that bounces off spiky enemies and breaks bricks below when big. SMB1, Lost Levels and SMB3 so far."},
-    {"WALL JUMP", &Settings::wall_jump, "Hold toward a wall while falling to slide down it, and jump off. SMB1, Lost Levels and SMB3 so far."},
-    {"GROUND POUND", &Settings::ground_pound, "Down in the air. Breaks bricks below when big. SMB1, Lost Levels and SMB3 so far."},
-    {"STEP-DOWN DAMAGE", &Settings::step_down, "A hit with the fire flower leaves you big. SMB1 and Lost Levels so far."},
+     "C or L, or the right face button: a jump that bounces off spiky enemies and breaks bricks below when big. SMB1, Lost Levels and SMB3 so far (SMW has its own)."},
+    {"WALL JUMP", &Settings::wall_jump, "Hold toward a wall while falling to slide down it, and jump off. SMB1, Lost Levels, SMB3 and SMW so far."},
+    {"GROUND POUND", &Settings::ground_pound, "Down in the air. Breaks bricks below when big, and hits blocks. SMB1, Lost Levels, SMB3 and SMW (on Yoshi too) so far."},
+    {"STEP-DOWN DAMAGE", &Settings::step_down, "A hit with the fire flower (or SMW's cape) leaves you big. SMB1, Lost Levels and SMW so far."},
     {"CHECKPOINT FLAGS", &Settings::checkpoints,
      "A flag shows each level's checkpoint (drawn with Smooth Picture on). SMB3 gets new ones in its longer levels. SMB1, Lost Levels and SMB3 so far."},
     {"CARRY SHELLS", &Settings::carry_shells, "Hold Run to pick up a still shell, let go to kick it. SMB1 and Lost Levels so far."},
     {"HIGH BOUNCE", &Settings::high_bounce, "Hold jump as you land on an enemy to bounce as high as a jump. SMB1 (and spin jumps in the Lost Levels) so far."},
+    {"FLUTTER JUMP", &Settings::flutter, "On Yoshi, keep holding jump as you start to fall: he kicks his legs, sinks a moment, then lifts a little higher. Once a jump. SMW."},
 };
 constexpr int kSettingCount = int(std::size(kSettingRows)), kSettingRowsShown = 7;
 }  // namespace

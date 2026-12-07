@@ -83,6 +83,12 @@ int cmd_wide_effects3(int argc, char** argv);
 int cmd_checkpoints3(int argc, char** argv);
 int cmd_wide_log3(int argc, char** argv);
 int cmd_wide_far3(int argc, char** argv);
+int cmd_moves_smw(int argc, char** argv);
+int cmd_smb2_dump(int argc, char** argv);
+int cmd_smb2_jumps(int argc, char** argv);
+int cmd_smw_wide_diff(int argc, char** argv);
+int cmd_smw_yoshi_message(int argc, char** argv);
+int cmd_smw_trace(int argc, char** argv);
 #include "classic/snes_sound_split.hpp"
 #include "runtime/nes/runner.hpp"
 #include "classic/nes_carts.hpp"
@@ -934,6 +940,13 @@ int cmd_rewind_test(int argc, char** argv) {
         return h;
     };
 
+    // --moves: the ability backports on, and their buttons pressed now and then (the NES games:
+    // bits 9-14 and the spin button; SMW: bits 12-14, Down in the air for the pound).
+    auto move_bits = [&](int f) -> uint16_t {
+        if (!moves) return 0;
+        if (id == smbg::GameId::SMW) return uint16_t(core->ability_bits(0x8E) | (f % 90 > 80 ? 0x20 : 0));
+        return uint16_t(0x3F << 9 | (f % 70 < 24 ? 0x100 : 0) | (f % 90 > 80 ? 0x20 : 0));
+    };
     smbg::Rewinder rw;
     rw.configure(every, size_t(4) << 30);  // no limit here: measuring
     std::vector<uint64_t> hashes;
@@ -947,7 +960,7 @@ int cmd_rewind_test(int argc, char** argv) {
             return 1;
         }
         snap_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        core->set_buttons(uint16_t(input(f) | (moves ? 0x3F << 9 | (f % 70 < 24 ? 0x100 : 0) | (f % 90 > 80 ? 0x20 : 0) : 0)));
+        core->set_buttons(uint16_t(input(f) | move_bits(f)));
         core->run_frame();
         hashes.push_back(frame_hash());
         ++f;
@@ -971,7 +984,7 @@ int cmd_rewind_test(int argc, char** argv) {
     }
     std::printf("  stepped back to frame %zu, %.3f ms a step\n", at, back_ms / double(steps));
     for (f = int(at); f < 1800; ++f) {
-        core->set_buttons(uint16_t(input(f) | (moves ? 0x3F << 9 | (f % 70 < 24 ? 0x100 : 0) | (f % 90 > 80 ? 0x20 : 0) : 0)));
+        core->set_buttons(uint16_t(input(f) | move_bits(f)));
         core->run_frame();
         if (frame_hash() != hashes[size_t(f)]) {
             std::printf("rewind-test %s: MISMATCH at frame %d after rewinding to %zu\n", game.c_str(), f, at);
@@ -3041,6 +3054,12 @@ int main(int argc, char** argv) {
     if (cmd == "wide-survey") return cmd_wide_survey(argc, argv);
     if (cmd == "wide-survey2") return cmd_wide_survey2(argc, argv);
     if (cmd == "wide-start") return cmd_wide_start(argc, argv);
+    if (cmd == "smb2-dump") return cmd_smb2_dump(argc, argv);
+    if (cmd == "smb2-jumps") return cmd_smb2_jumps(argc, argv);
+    if (cmd == "smw-wide-diff") return cmd_smw_wide_diff(argc, argv);
+    if (cmd == "smw-yoshi-message") return cmd_smw_yoshi_message(argc, argv);
+    if (cmd == "smw-trace") return cmd_smw_trace(argc, argv);
+    if (cmd == "moves-smw") return cmd_moves_smw(argc, argv);
     if (cmd == "moves3") return cmd_moves3(argc, argv);
     if (cmd == "wide-play") return cmd_wide_play(argc, argv);
     if (cmd == "wide-surveyj" || cmd == "wide-survey1") return cmd_wide_surveyj(argc, argv);

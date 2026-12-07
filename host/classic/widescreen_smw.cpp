@@ -195,7 +195,8 @@ void smw_wide_fill(snes::FrameCapture& c) {
     const auto& b1 = L.bg[0];
     if (c.vram.size() < 0x8000) return;
     // Framed screens: the title and file select; the overworld (and fading in or out of it).
-    if (w[0x0100] >= 0x07 && w[0x0100] <= 0x0A) v.sides = 3;
+    // (From "Nintendo presents" on: their edges are black, or the title's frame.)
+    if (w[0x0100] <= 0x0A) v.sides = 3;
     if (w[0x0100] >= 0x0C && w[0x0100] <= 0x0F) v.sides = 4;
     if (w[0x0100] < 0x10 || w[0x0100] > 0x14) return;
     // Boss rooms (mode 7 in the middle): the ceiling, bridge and lava go on by themselves.
@@ -235,7 +236,13 @@ void smw_wide_fill(snes::FrameCapture& c) {
         if (at >= 0x3800) return false;
         const int num = (w[0xC800 + at] | w[0x1C800 + at] << 8) & 0x3FFF;
         if (num >= 0x200) return false;
-        const uint32_t def = 0x0D0000u | uint32_t(w16(0x0FBE + num * 2));
+        uint32_t def = 0x0D0000u | uint32_t(w16(0x0FBE + num * 2));
+        // Pipes ($133-$13A) are coloured by screen: as it draws each column, the game points
+        // them at one of four sets (MAP16AppTable $058776, by the column's screen; CODE_05877E).
+        if (num >= 0x133 && num <= 0x13A) {
+            const uint32_t set = 0x058776u + uint32_t((col >> 3) & 6);
+            def = 0x0D0000u | uint32_t((rt816::peek(set) | rt816::peek(set + 1) << 8) + (num - 0x133) * 8);
+        }
         const uint32_t q = uint32_t((tx & 1) * 4 + (ty & 1) * 2);
         *word = rt816::peek(def + q) | rt816::peek(def + q + 1) << 8;
         return true;
@@ -292,6 +299,31 @@ void smw_wide_fill(snes::FrameCapture& c) {
     v.walls = w[0x143E] != 0 && w[0x1411] == 0;  // the camera scrolls by itself, not with Mario
     v.valid = true;
     v.pillars = false;
+}
+
+// SMW's spotlight (SpotlightSize $1433, a circle's radius; the game draws it with window 1, a
+// line at a time): closing on Mario at the goal (from $F0, 4 px a frame, centred as CODE_00CA6D
+// does) and opening on the title (GM06, to 4 * 59). The keyhole's shape stays the game's own.
+void smw_iris_fill(snes::FrameCapture& c) {
+    c.iris = {};
+    const uint8_t* w = rt816::wram();
+    const int mode = w[0x0100], size = w[0x1433];
+    if (mode == 0x14 && w[0x1434] == 0 && w[0x41] == 0x33 && (size || w[0x1493])) {
+        c.iris.phase = size ? 1 : 2;
+        c.iris.t = 1.0f - float(size) / 240.0f;
+        c.iris.x = int16_t(uint8_t(w[0x7E] + 8));
+        c.iris.y = int16_t(uint8_t(w[0x80] + (w[0x19] ? 0x10 : 0x18)));
+    } else if (mode == 0x06 || (mode == 0x05 && w[0x41] == 0x33)) {
+        // (Mode 5 fades the title in with the window shut, size 0: the iris is closed too.)
+        c.iris.phase = 3;
+        c.iris.t = 1.0f - float(size) / 236.0f;
+        c.iris.x = 128, c.iris.y = 112;
+    } else {
+        return;
+    }
+    if (c.iris.t < 0) c.iris.t = 0;
+    // The game's window covers the whole screen instead (nothing masked).
+    for (auto& L : c.lines) L.w1_left = 0, L.w1_right = 255;
 }
 
 }  // namespace smbg

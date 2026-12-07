@@ -26,6 +26,26 @@ No moves in water or on vines. Turning the spin jump on makes East the spin butt
 - Not built: midway flags (their places need approval).
 - **Checks:** `smbg-tool moves3` (a floor of its own in 1-1), and a rewind test with the moves in use. Not looked at: each level's routes, slopes, conveyor belts, note and ice blocks, moving platforms, bosses, the airships.
 
+## Super Mario World (built, not played)
+`host/classic/abilities_smw.cpp`. SMW already has the spin jump, midway gates and shell carrying, so it gets four: wall jump, ground pound, step-down damage and Yoshi's flutter jump. They work on the RC entry of SMW, and can be turned off in SETTINGS like the others.
+- **Wall jump:** in the air and falling, hold toward a wall: a slow slide (Mario uses his skid frame, a hand on the wall). B jumps off it, A spin-jumps off it. Both use SMW's own jump (height, sound), then send him away from the wall, holding that direction for 12 frames. The screen's edges don't count as walls.
+- **Ground pound:** Down in the air (with the cape's swish). He hangs for about a quarter of a second, then drops fast, sitting as he does sliding down a slope, and lands with a thud (the sound of Yoshi's ground stomp). The drop counts as a spin jump to the game, so big Mario breaks turn blocks below and goes on, and enemies landed on are spun away (as a spin jump would). Up cancels it.
+- **Step-down damage:** a hit as fire or cape Mario leaves him big (the power-down sound, then flashing) instead of small. Hit while soaring with the cape, it's SMW's own (he's knocked out of the flight).
+- **Flutter jump (Yoshi):** keep holding jump (B or A) as Yoshi starts to fall (held through the jump, that's at its top) and he flutters, as in the later games: a slow sink (a pixel a frame, 12 frames), then a lift (16 frames) to about a tile above where it started; then the game's gravity again, from the top. Under half a second in all. Once a jump; letting go ends it. His legs kick (his walking frames, two game frames each) and a soft flap plays every 6 frames (the game's swimming sound). Not with a winged Yoshi (he flies). `smbg-tool smw-trace --yoshi --drive --moves` shows it on a real Yoshi.
+- **On Yoshi:** the ground pound too (a drop and a thud; he keeps sitting on Yoshi, and it isn't a spin, which would be a jump off him).
+- **Blocks:** pounding onto a ? block, a note block, a switch and the like hits it as from below (what's in it comes out on top; the block bounces up).
+- None of them in water, on vines or nets, while carrying something, or while flying with the cape; the wall jump not on Yoshi.
+- **Not built:** the reserve item doesn't drop when step-down saves the power-up (in SMW a hit drops it).
+- **Checks:** `smbg-tool moves-smw` (Yoshi's Island 2, from a recording: walls and blocks written into the level, an enemy, Mario's power-up; each move with the ability on and off), and a rewind test with the moves in use. Not looked at: each level's routes, slopes, moving platforms, ghost houses, castles and bosses; the poses are the game's own frames, not checked on every power-up.
+
+## Super Mario Bros. 2 (not built: level survey done, rules decided)
+Every area was mapped (`smbg-tool smb2-dump`) and each character's jumps measured (`smbg-tool smb2-jumps`), then checked for what the moves could reach or skip.
+- **Wall jump (decided):** no wall jumps off the side walls of vertical areas. Most climbs (1-3, 3-3, 4-3, 5-3, 7-2) have unbroken side walls the whole way up; jumping up them would skip the climb (4-3's tower: about 21 jumps down to 1). Walls inside an area still work. Elsewhere the only real skip is 5-1's waterfall (pillar to pillar instead of riding the logs); climbing over the screen's top past tall walls (Birdo rooms, level ends) reaches nothing new.
+- **Ground pound (decided):** digs through sand (2-1, 2-2, 2-3, 6-1, 6-3). Doesn't break bombable walls (bombs are still needed, as in Mouser's rooms).
+- **Spin jump (decided):** kills what it lands on, except enemies you must ride to get on (spun on, they're stood on as usual). Candidates to confirm level by level when it's built: Trouter (waterfalls), Ostro, Albatoss, Autobomb.
+- **Bosses (decided):** the pound and the spin don't hurt them.
+- No step-down (SMB2 has a health meter). Deaths already restart at the start of the area, so midway flags are only for long single areas.
+
 ## Lag
 Every instruction of a recompiled game was compared with each hook's address. It's one look-up now: the same 42,389-frame run takes 3.0 ms a frame instead of 3.7 (quiet machine).
 

@@ -120,8 +120,17 @@ struct WideView {
     int shift(int ext) const { return valid ? view_left(ext) - (level_x - ext) : 0; }
 };
 
+// A circle closing or opening on a point (SMW's spotlight, drawn smoothly over the whole
+// picture instead of the game's window; classic/widescreen_smw.cpp, smw_iris_fill).
+struct Iris {
+    uint8_t phase = 0;         // 0 none, 1 closing, 2 black, 3 opening
+    float t = 0;               // 0 (all of the picture) to 1 (none)
+    int16_t x = 128, y = 112;  // its centre, on the original screen
+};
+
 struct FrameCapture {
     WideView wide;
+    Iris iris;
     std::array<LineRegs, kLines> lines{};
     std::vector<uint16_t> vram;                     // 32K words
     std::vector<std::array<uint16_t, 256>> cgram;   // the palettes the frame used

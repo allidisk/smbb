@@ -52,6 +52,8 @@ public:
 private:
     struct Gpu;
     std::unique_ptr<Gpu> gpu_;
+    // Over the finished picture: black outside the spotlight's circle (snes::Iris), as SMB3's.
+    void draw_iris(SDL_Renderer* r, const SDL_FRect& out, double alpha, double shift, int ext, int crop_y, int crop_h);
     bool tried_ = false;
 
     snes::FrameCapture prev_, cur_;

@@ -18,9 +18,9 @@ struct Settings {
     bool infinite_lives = true;  // no game overs; 1-Ups become coins and the like
 
     // Ability backports (M7b; classic/abilities.hpp).
-    bool spin_jump = true, wall_jump = true, ground_pound = true, step_down = true, checkpoints = true, carry_shells = true, high_bounce = true;
+    bool spin_jump = true, wall_jump = true, ground_pound = true, step_down = true, checkpoints = true, carry_shells = true, high_bounce = true, flutter = true;
     uint8_t abilities() const {  // as bits of Ability
-        return uint8_t((spin_jump ? 1 : 0) | (wall_jump ? 2 : 0) | (ground_pound ? 4 : 0) | (step_down ? 8 : 0) | (checkpoints ? 16 : 0) | (carry_shells ? 32 : 0) | (high_bounce ? 64 : 0));
+        return uint8_t((spin_jump ? 1 : 0) | (wall_jump ? 2 : 0) | (ground_pound ? 4 : 0) | (step_down ? 8 : 0) | (checkpoints ? 16 : 0) | (carry_shells ? 32 : 0) | (high_bounce ? 64 : 0) | (flutter ? 128 : 0));
     }
 
     void load(const std::filesystem::path& file);

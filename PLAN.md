@@ -256,11 +256,12 @@ Moves and rules that came later and became **staples across several 2D Mario gam
 | Backport | Staple since | Added to | Notes |
 |---|---|---|---|
 | **Spin jump** | SMW (also NSMB Wii/U, Maker) | SMB1, Lost Levels, SMB2, SMB3 | A separate button. It bounces off spiky enemies and breaks blocks from above when big, as in SMW. |
-| **Wall jump** | NSMB DS (all NSMB, Maker 2, Wonder) | All five | A wall slide plus a jump off the wall. Each game's level edges and invisible walls need checking so it can't skip intended paths. |
+| **Wall jump** | NSMB DS (all NSMB, Maker 2, Wonder) | All five | A wall slide plus a jump off the wall. Each game's level edges and invisible walls need checking so it can't skip intended paths. SMB2: not off the side walls of vertical areas (they run the full height of most climbs). |
 | **Ground pound** | NSMB DS (all NSMB, Maker 2, Wonder) | All five | Down in the air. It breaks blocks and hits enemies below. |
 | **Step down one power-up when hit** | SMB3 (NSMB, Wonder) | SMB1, Lost Levels, SMW | Fire → Big → Small, instead of Fire → Small. SMB3 already does this; SMB2 uses a health meter, so it's left alone. |
 | **Visible checkpoints** | SMW midway gate (NSMB flags, Maker, Wonder) | SMB1, Lost Levels, SMB2, SMB3 | SMB1 and the Lost Levels already have invisible checkpoints: a flag is shown where they are and lights up when you pass. **SMB2 and SMB3 get new midway flags** in their longer levels: that is new level design, so the positions are proposed per level (with screenshots) for your approval before they go in. |
 | **Carrying shells** | SMB3 (SMW, NSMB, Maker, Wonder) | SMB1, Lost Levels | Hold B (run) when touching a still shell to pick it up, release to kick, as in SMB3. |
+| **Yoshi's flutter jump** | Yoshi's Island (NSMBU, Maker 2) | SMW | Hold jump as Yoshi starts to fall: a slow sink, then a lift a little above where it started, then normal gravity. Legs kicking, a soft flap sound. Once a jump. Added on request. |
 
 Considered and left out: double/triple jumps (NSMB).
 
@@ -627,7 +628,7 @@ Super Mario All-Stars/
 └── generated/                (gitignored) recompiler output, built from your ROM
 ```
 
-**Target: Windows only (decided).** We still use SDL3, so a port later wouldn't be a rewrite, but we don't test or build for other platforms.
+**Target: Windows first (decided).** We use SDL3, so a port isn't a rewrite. A Linux build comes at the very end (milestone ML); until then we don't test or build for other platforms.
 
 **Toolchain found on this machine:** git, CMake, Ninja, LLVM-MinGW clang/gcc, Node.js. **No Python and no MSVC.** Plan: C++20 with clang (LLVM-MinGW) plus SDL3, fetched by CMake. All tools in C++ so there are no extra runtimes. (Python would be nice for quick scripts. Optional.)
 
@@ -705,6 +706,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 ### M7b — Ability backports (§5.1b)
 - **SMB1 and the Lost Levels (built, SMB1 played through):** all six, in `host/classic/abilities.cpp`, with custom poses from `assets/backports/smb1/poses.png` and placeholders made from the ROM (`smbg-tool pose-sheet`). `docs/milestones/M7b.md`.
 - **SMB3 (built, World 1 partly played):** spin jump, wall jump, ground pound. Midway flags at 17 places (approved; built, not played).
+- **SMW (built, partly played):** wall jump, ground pound (on Yoshi too; hits blocks), step-down damage, Yoshi's flutter jump (`host/classic/abilities_smw.cpp`); its spin jump, midway gates and shell carrying are its own.
 - Spin jump, wall jump, ground pound, step-down damage, visible checkpoints and carrying shells, one game at a time (SMB1 → Lost Levels → SMB3 → SMW → SMB2), each with placeholder poses in `assets/backports/`.
 - SMB2 and SMB3 midway flags: proposed positions per level, approved by you before they are built.
 - 🛑 **Test:** each move in each game. Look for broken routes, softlocks and moves that feel wrong for that game's physics.

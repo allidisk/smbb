@@ -171,7 +171,7 @@ void ClassicSession::run_one_frame(uint16_t buttons) {
         buttons = m.buttons;
         narrow_ = (m.flags & MovieFrame::kNarrowView) != 0;
     } else {
-        buttons |= uint16_t(abilities_ << kAbilityShift);
+        buttons |= core_->ability_bits(abilities_);
         narrow_ = core_->widescreen() && !snes_enhanced_ && view_.options.wide > 0 && view_.options.wide < 71;
     }
     core_->set_narrow_view(narrow_);

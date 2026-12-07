@@ -7,6 +7,7 @@
 // bit 8 is the spin button and bits 9-15 are the abilities. The moves' own state is part of the
 // machine (nes::Ppu::AbilityState).
 #include <cstdint>
+#include <vector>
 
 #include "nes/nes.hpp"
 #include "rom/rom_db.hpp"
@@ -21,9 +22,22 @@ enum Ability : uint8_t {
     kCheckpoints = 0x10,  // a flag shows the level's checkpoint
     kCarryShells = 0x20,  // hold Run to carry a still shell
     kHighBounce = 0x40,   // holding jump (or spin) as an enemy is stomped bounces as high as a jump
+    kFlutter = 0x80,      // Yoshi's flutter jump: hold jump while falling (SMW)
 };
 constexpr uint16_t kSpinButton = 0x0100;
 constexpr int kAbilityShift = 9;
+
+// Super Mario World (abilities_smw.cpp): its controller bits are libretro's (0-11), so the
+// abilities on are bits 12-15: wall jump, ground pound, step-down, Yoshi's flutter.
+constexpr uint16_t smw_ability_bits(uint8_t a) {
+    return uint16_t(((a & kWallJump) ? 0x1000 : 0) | ((a & kGroundPound) ? 0x2000 : 0) | ((a & kStepDown) ? 0x4000 : 0) | ((a & kFlutter) ? 0x8000 : 0));
+}
+constexpr uint8_t smw_abilities_from_bits(uint16_t b) {
+    return uint8_t(((b & 0x1000) ? kWallJump : 0) | ((b & 0x2000) ? kGroundPound : 0) | ((b & 0x4000) ? kStepDown : 0) | ((b & 0x8000) ? kFlutter : 0));
+}
+// Its instruction hooks (runtime/snes/runner.hpp), and the hook: true if `pc` was one of them.
+std::vector<uint32_t> smw_ability_pcs();
+bool smw_ability_hook(uint32_t pc, uint8_t on);
 
 // The abilities a game has (bits of Ability); 0: none (yet).
 uint8_t nes_abilities(GameId game);

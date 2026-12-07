@@ -11,6 +11,7 @@
 #include <process.h>  // _getpid
 #include <string>
 
+#include "classic/abilities.hpp"
 #include "classic/core.hpp"
 #include "classic/lives.hpp"
 #include "classic/widescreen.hpp"
@@ -215,9 +216,12 @@ public:
         port_log_.clear();
         if (++frames_ % 60 == 0) flush_save();
         hide_castle_intro_line();
+        remember_yoshi_message();
         if (capture_) {
             if (wide_) smw_wide_fill(*capture_);
             else capture_->wide = {};
+            if (recompiled_) smw_iris_fill(*capture_);
+            else capture_->iris = {};
         }
     }
     // Widescreen (classic/widescreen.hpp): recompiled only.
@@ -250,7 +254,36 @@ public:
             last.m7vofs = int16_t(last.m7vofs - 1);
         }
     }
-    void set_buttons(uint16_t b) override { buttons_ = b; }
+    // Yoshi's "thank you" message shows the first time he hatches on the main map, then
+    // $0EF8 is set; that flag isn't saved, so in the original it came back every time the game
+    // was turned on. Here it's kept per file, in save RAM the game doesn't use ($700000 +
+    // kYoshiSeen + file). A file with no exits yet ($1F2E = 0: a new one) forgets it.
+    // Recompiled only, like the other enhancements.
+    static constexpr size_t kYoshiSeen = 0x7F0;
+    static constexpr uint8_t kSeen = 0x5A;
+    void remember_yoshi_message() {
+        if (!recompiled_ || vault_ || music_) return;
+        const size_t n = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM), sn = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        auto* ram = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
+        auto* sram = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+        if (!ram || n < 0x2000 || !sram || sn < kYoshiSeen + 3) return;
+        // On the map or in a level (by then the file is in $1EA2-$1F2E; it's copied there while
+        // the map loads, $00A195).
+        if ((ram[0x0100] != 0x0E && ram[0x0100] != 0x14) || ram[0x010A] > 2) return;
+        // (Unused save RAM is $FF, so only kSeen counts.)
+        uint8_t& seen = sram[kYoshiSeen + ram[0x010A]];
+        if (ram[0x0EF8]) seen = kSeen;
+        else if (!ram[0x1F2E]) { if (seen == kSeen) seen = 0; }
+        else if (seen == kSeen) ram[0x0EF8] = 1;
+    }
+    void set_buttons(uint16_t b) override {
+        buttons_ = uint16_t(b & 0x0FFF);
+        const uint8_t on = recompiled_ ? uint8_t(smw_abilities_from_bits(b) & abilities()) : 0;
+        if (on != abilities_on_) {
+            abilities_on_ = on;
+            update_hooks();
+        }
+    }
 
     Video video() override { return Video{frame_.data(), width_, height_, pitch_, PixelFormat::XRGB8888}; }
     Crop visible() const override { return Crop{0, 0, width_, height_}; }  // whole frame (bsnes already crops overscan)
@@ -303,14 +336,30 @@ public:
     // Infinite lives (classic/lives.hpp): recompiled only.
     bool set_infinite_lives(bool on) override {
         if (!recompiled_) return false;
-        std::vector<uint32_t> pcs;
-        rt816::PcHook fn = nullptr;
-        smw_lives_hooks(pcs, fn);
-        if (on) rt816::set_pc_hooks(std::move(pcs), fn, nullptr);
-        else rt816::set_pc_hooks({}, nullptr, nullptr);
         lives_ = on;
+        update_hooks();
         return true;
     }
+    // The instruction hooks: infinite lives' and the abilities' (only while some are on, so with
+    // none the game runs untouched).
+    void update_hooks() {
+        std::vector<uint32_t> pcs;
+        lives_fn_ = nullptr;
+        if (lives_) smw_lives_hooks(pcs, lives_fn_);
+        if (!lives_) pcs.clear();
+        if (abilities_on_)
+            for (uint32_t pc : smw_ability_pcs()) pcs.push_back(pc);
+        if (pcs.empty()) rt816::set_pc_hooks({}, nullptr, nullptr);
+        else rt816::set_pc_hooks(std::move(pcs), &SnesCore::hook, this);
+    }
+    static void hook(void* ctx, uint32_t pc) {
+        auto* self = static_cast<SnesCore*>(ctx);
+        if (self->abilities_on_ && smw_ability_hook(pc, self->abilities_on_)) return;
+        if (self->lives_fn_) self->lives_fn_(nullptr, pc);
+    }
+    // Ability backports (classic/abilities.hpp; abilities_smw.cpp): recompiled only.
+    uint8_t abilities() const override { return recompiled_ && !vault_ && !music_ ? uint8_t(kWallJump | kGroundPound | kStepDown | kFlutter) : 0; }
+    uint16_t ability_bits(uint8_t a) const override { return smw_ability_bits(a); }
     bool infinite_lives() const override { return lives_; }
     std::vector<uint8_t> save_ram() override {
         const size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
@@ -567,6 +616,8 @@ private:
     std::vector<float> split_audio_;
     std::vector<uint8_t> spc_image_;
     bool split_on_ = false, ahead_ = false, lives_ = false;
+    uint8_t abilities_on_ = 0;
+    void (*lives_fn_)(void*, uint32_t) = nullptr;
     uint64_t frames_ = 0;
 };
 

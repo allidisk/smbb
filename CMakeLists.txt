@@ -172,6 +172,7 @@ add_library(smbg_classic STATIC
   host/classic/lives.cpp
   host/classic/abilities.cpp
   host/classic/abilities_smb3.cpp
+  host/classic/abilities_smw.cpp
   host/classic/widescreen.cpp
   host/classic/widescreen_smw.cpp
   host/classic/nes_core.cpp
@@ -293,7 +294,7 @@ target_include_directories(smbg-gputest PRIVATE host)
 target_link_libraries(smbg-gputest PRIVATE smbg_classic SDL3::SDL3-static)
 smbg_target_defaults(smbg-gputest)
 
-add_executable(smbg-tool tools/smbg-tool/main.cpp tools/smbg-tool/memory.cpp tools/smbg-tool/widescreen.cpp tools/smbg-tool/moves.cpp)
+add_executable(smbg-tool tools/smbg-tool/main.cpp tools/smbg-tool/memory.cpp tools/smbg-tool/widescreen.cpp tools/smbg-tool/moves.cpp tools/smbg-tool/moves_smw.cpp tools/smbg-tool/smb2_routes.cpp tools/smbg-tool/smw_wide_diff.cpp tools/smbg-tool/smw_yoshi_msg.cpp tools/smbg-tool/smw_trace.cpp)
 target_link_libraries(smbg-tool PRIVATE smbg_classic miniz)
 smbg_target_defaults(smbg-tool)
 

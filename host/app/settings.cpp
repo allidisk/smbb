@@ -26,6 +26,7 @@ constexpr Entry kEntries[] = {
     {"checkpoints", &Settings::checkpoints},
     {"carry_shells", &Settings::carry_shells},
     {"high_bounce", &Settings::high_bounce},
+    {"flutter", &Settings::flutter},
 };
 
 }  // namespace

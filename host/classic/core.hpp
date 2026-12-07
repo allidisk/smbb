@@ -78,6 +78,8 @@ public:
     // Ability backports (M7b; classic/abilities.hpp): the ones this game has (bits of Ability).
     // Which are on, and the spin button, come with the controller bits (set_buttons).
     virtual uint8_t abilities() const { return 0; }
+    // The controller bits that say which abilities are on (NES: bits 9-15; SNES: bits 12-14).
+    virtual uint16_t ability_bits(uint8_t a) const { return uint16_t(a << 9); }
     // (Tools) the NES inside, for the NES games.
     virtual nes::Nes* nes_machine() { return nullptr; }
     // Super NES frame capture (M6, the enhanced SMW renderer): every frame drawn is described

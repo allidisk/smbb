@@ -40,6 +40,7 @@ void nes_wide_fill(GameId game, nes::Nes& nes, nes::FrameCapture& c);
 void nes_iris_fill(GameId game, nes::Nes& nes, nes::FrameCapture& c);
 // The same for Super Mario World (the level's tiles around the screen go into the captured tilemap).
 void smw_wide_fill(snes::FrameCapture& c);
+void smw_iris_fill(snes::FrameCapture& c);  // the spotlight (with or without widescreen)
 void smw_set_widescreen(bool on);  // installs or removes its sprite patches
 
 }  // namespace smbg

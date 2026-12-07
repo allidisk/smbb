@@ -802,6 +802,7 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
         fill_.blurred(r, g.scene, mid, dst);
         SDL_SetRenderClipRect(r, nullptr);
         SDL_RenderTexture(r, g.scene, &mid, &at);
+        draw_iris(r, dst, alpha, 0, ext, crop_y, crop_h);
         return;
     }
     const SDL_FRect src{0, float(crop_y * kScale), float(W * kScale), float(crop_h * kScale)};
@@ -816,6 +817,46 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
         if (l > 0) SideFill::fade(r, dst.x, dst.x + l * scale, dst.y, bottom, 0.6f);
         if (rr < W) SideFill::fade(r, dst.x + dst.w, dst.x + rr * scale, dst.y, bottom, 0.6f);
     }
+    draw_iris(r, dst, alpha, wide ? shift : 0, ext, crop_y, crop_h);
+}
+
+void EnhancedSnesView::draw_iris(SDL_Renderer* r, const SDL_FRect& out, double alpha, double shift, int ext, int crop_y, int crop_h) {
+    const auto& I = cur_.iris;
+    if (I.phase == 0 || crop_h <= 0) return;
+    const bool same = have_ >= 2 && prev_.iris.phase == I.phase;
+    const double from = same ? prev_.iris.t : I.phase == 1 ? 0.0 : 1.0;
+    const double t = I.phase == 2 ? 1.0 : from + (I.t - from) * std::clamp(alpha, 0.0, 1.0);
+    SDL_Rect whole{int(std::floor(out.x)), int(std::floor(out.y)), int(std::ceil(out.x + out.w)) - int(std::floor(out.x)), int(std::ceil(out.y + out.h)) - int(std::floor(out.y))};
+    SDL_SetRenderClipRect(r, &whole);
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+    const double s = out.h / crop_h;
+    const double cx = out.x + (I.x + ext - shift) * s, cy = out.y + (I.y - crop_y) * s;
+    // To the farthest corner, and a little more; it slows down as it closes on him, and starts slowly as it opens.
+    const double far_x = std::max(cx - out.x, out.x + out.w - cx), far_y = std::max(cy - out.y, out.y + out.h - cy);
+    const double full = std::hypot(far_x, far_y) + 4;
+    const double k = 1.0 - t, radius = t >= 1.0 ? 0.0 : full * k * k * (1.0 + 0.35 * t);
+    if (radius < 0.75) {
+        SDL_RenderFillRect(r, &out);
+    } else if (radius < full) {
+        // Two rings: a soft edge of about a pixel and a half, then black far past the corners.
+        constexpr int kN = 180;
+        std::vector<SDL_Vertex> v;
+        std::vector<int> idx;
+        const double rings[3] = {radius - 0.75, radius + 0.75, full * 2.5};
+        for (int i = 0; i <= kN; ++i) {
+            const double a = i * 2 * 3.14159265358979 / kN, c = std::cos(a), sn = std::sin(a);
+            for (int q = 0; q < 3; ++q)
+                v.push_back(SDL_Vertex{{float(cx + c * rings[q]), float(cy + sn * rings[q])}, {0, 0, 0, q ? 1.0f : 0.0f}, {0, 0}});
+            if (i == kN) break;
+            for (int q = 0; q < 2; ++q) {
+                const int a0 = i * 3 + q, b0 = a0 + 3;
+                idx.insert(idx.end(), {a0, a0 + 1, b0, b0, a0 + 1, b0 + 1});
+            }
+        }
+        SDL_RenderGeometry(r, nullptr, v.data(), int(v.size()), idx.data(), int(idx.size()));
+    }
+    SDL_SetRenderClipRect(r, nullptr);
 }
 
 }  // namespace smbg

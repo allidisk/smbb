@@ -252,6 +252,12 @@ add_test(NAME moves_smb2j COMMAND smbg-tool moves smb2j --movie ${CMAKE_SOURCE_D
 add_test(NAME rewind_smb1_moves COMMAND smbg-tool rewind-test smb1 --recompiled --split --wide --moves)
 set_tests_properties(rewind_smb1_moves PROPERTIES LABELS "moves;savestate" SKIP_RETURN_CODE 77)
 set_tests_properties(moves_smb1 moves_smb3 rewind_smb3_moves moves_smb2j PROPERTIES LABELS moves SKIP_RETURN_CODE 77)
+add_test(NAME moves_smw COMMAND smbg-tool moves-smw WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME rewind_smw_moves COMMAND smbg-tool rewind-test smw --recompiled --split --wide --moves)
+set_tests_properties(moves_smw PROPERTIES LABELS moves SKIP_RETURN_CODE 77)
+set_tests_properties(rewind_smw_moves PROPERTIES LABELS "moves;savestate" SKIP_RETURN_CODE 77)
+add_test(NAME smw_yoshi_message COMMAND smbg-tool smw-yoshi-message WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(smw_yoshi_message PROPERTIES LABELS savestate SKIP_RETURN_CODE 77)
 # SMB1: its working state rewinds with the machine (rewind, quick saves, run-ahead).
 add_test(NAME rewind_smb1_wide COMMAND smbg-tool rewind-test smb1 --recompiled --split --wide)
 set_tests_properties(rewind_smb1_wide PROPERTIES LABELS "widescreen;savestate" SKIP_RETURN_CODE 77)

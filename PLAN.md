@@ -280,7 +280,7 @@ Considered and left out: double/triple jumps (NSMB).
 
 **✅ All four pillars are in:** crossover power-ups, missions and challenges, remixed levels, and character select (character select is part of Pillar A below).
 
-**No rewind or save states in Remix** (decision row 27): missions, medals, Boss Rush and Randomizer runs have to be played straight.
+**No rewind or save states in Remix** (decision row 27): missions, ranks, Boss Rush and Randomizer runs have to be played straight.
 
 **Pillar A — Crossover power-ups.** Give a player in any game any power-up from any game, implemented in the patch layer:
 
@@ -316,7 +316,7 @@ Each one needs a sprite set in each target game's art style. Some combinations, 
 - "Beat SMB2's Mouser using only Toad."
 - "Clear SMB3's World 1 airship with the P-Wing taken away."
 - "SMW: reach the goal in Donut Plains 1 riding the same Yoshi."
-Each one has a medal tier (bronze/silver/gold by time or score).
+Each one has a rank (bronze/silver/gold by time or score). Medals are a separate thing (§5.7).
 
 **Pillar C — Remixed levels:**
 - **Mirror Mode** (flip levels horizontally, mostly a rendering and level-data transform).
@@ -325,7 +325,7 @@ Each one has a medal tier (bronze/silver/gold by time or score).
 - **Boss Rush** across all five games.
 
 **Pillar D — Meta:**
-- **Coin/medal economy**: earn coins in all modes and spend them in a **Museum** (sound test fed from the ROMs' music engines, sprite viewer, level map viewer). Like Sonic Origins' Museum, but everything comes from the ROM. No outside art.
+- **Museum** (sound test fed from the ROMs' music engines, sprite viewer, level map viewer). Like Sonic Origins' Museum, but everything comes from the ROM. No outside art. Its pieces open with medals and progress; the separate coin economy is replaced by the tokens of §5.7, which buy mini-games.
 - Speedrun timer with splits, plus ghost racing in Freeplay.
 
 ### 5.4 Freeplay Mode
@@ -337,7 +337,7 @@ Each one has a medal tier (bronze/silver/gold by time or score).
   - Classic needs some way to tell which level you're on: the host reads each game's world/level RAM while the emulator runs.
   - SMW secret-exit levels unlock when you've found the route there.
   - A debug "unlock all" setting exists for development and testing.
-- Best times and medals per level.
+- Best times and ranks per level.
 
 ### 5.5 New world themes for SMB1 and The Lost Levels (Super Mario Maker 2 art and music)
 
@@ -506,6 +506,69 @@ Pick a game, and the Jukebox lists every song in it. **A song is locked until yo
 #### Files and git
 - **Not committed:** `ROMs/Bonus/` (already covered by the `ROMs/` rule) and `EXTRAS/` are user-supplied Nintendo material, so neither goes into the repo. `.gitignore` gets `/EXTRAS/`.
 - **Release folder:** the importer looks for `ROMs/Bonus/` and `EXTRAS/Manuals/` next to the exe as well as in the project root, so your friend can drop their own copies in.
+
+### 5.7 Medals, achievements and tokens (decided, decision rows 29–31)
+
+**The rule:** the main game unlocks through progress (Story, the Lost Levels adventure, Freeplay's levels, the Jukebox, §5.1–5.6). Medals unlock **extra content for after the game**: nothing anyone needs to finish it, but more to play for people who want it.
+
+There are two layers, and both pay **tokens**:
+- **Medals:** fewer, harder goals. Each one unlocks something (table below) and pays **3 tokens**.
+- **Achievements:** many easy, Steam-style goals. They unlock nothing directly and pay **1 token** each.
+- **Tokens** are kept forever and shared by every save file. They buy the **mini-games** (below). Nothing is ever lost or bought twice.
+
+(Remix's missions keep their bronze/silver/gold tiers, §5.3. Those are called *ranks* from now on, so "medal" means only the ones here.)
+
+#### Medals and what they unlock
+
+| Medal | Goal | Unlocks |
+|---|---|---|
+| Four Games, One Hero | Finish all four main games in Story | **Mirror Mode** in Freeplay and on finished Story saves (Remix already has it, §5.3) |
+| Straight Through | Beat SMB1 without warping | The **second quest** (harder enemies), picked from the SMB1 menu |
+| Every Hero | Beat SMB2 once with each of the four characters | **Character select in every game** (below) |
+| Move medals | Spin-jump 50 enemies; chain 5 wall jumps without landing; dig through sand with the pound; defeat an enemy while fluttering on Yoshi | **Challenge rooms** built around those moves (§5.1b), one room per medal |
+| Skill medals | Clear a world without losing a life (one per game); finish a game in Classic accurate mode ("Purist") | **Hard rules** for Freeplay: one-hit mode, half timer |
+| Secret medals | The minus world; every SMB3 white mushroom house; SMB1's hidden 1-Up blocks; every SMB3 warp whistle | **Palette swaps** for the characters and **alternate title screens** |
+| Jukebox Complete | Hear every song (§5.6) | A **sound-effect test** in the Jukebox |
+| Completionist | All 96 SMW exits | The bonus epilogue C5 and its Museum entry (already planned, §6.2) |
+| Superstar | Every other medal | A **bonus world** made of the hardest pieces of all five games. Biggest piece of work here, so it may come last |
+
+**Rules:**
+- Story and Remix have no rewind or save states anyway (row 27). In Freeplay and Classic, a skill medal doesn't count for a run where rewind or a save state was used; every other medal and achievement still does.
+- Medals and achievements count in every mode that runs the five main games, Classic included (the host reads each game's RAM, as Freeplay's unlocks do). Vault games may get their own later.
+- Movie playback in the verifier never touches the save.
+- A debug "unlock all" covers these too (§5.4).
+
+#### Character select in every game (the Every Hero reward)
+- Mario, Luigi, Toad and Peach become playable in SMB1, the Lost Levels, SMB3 and SMW, each with their SMB2 traits: Mario the all-rounder, Luigi the high jump, Toad the fastest, Peach the float.
+- Luigi in SMB1 uses the Lost Levels' own Luigi physics, which are already in that game's code.
+- Peach's float is a new ability, built like the §5.1b moves (hooks in the patch layer). How it mixes with flying power-ups (Raccoon, Cape) is decided when it's built.
+- This also feeds Remix's character select (§5.3): there it's open without the medal.
+- **The sprites are user-supplied, never in the repo or the release** (row 28):
+  - Luigi and Toad: Super Mario Maker 2's SMB1, SMB3 and SMW styles.
+  - Peach: your own art. It's published only on The Spriters' Resource (Customs), linked from your socials, not from the repo.
+  - The installer's optional custom-files page gets a "Characters" entry for them (M11).
+  - Gaps to check when the sprites are gathered: forms that Super Mario Maker 2 doesn't have (likely SMB3's Tanooki and Hammer suits). Those need custom sprites, or the character falls back to the closest form.
+  - Without the files, the unlock still shows, and the character menu says which files are missing.
+
+#### Achievements (examples; the full list is written when built)
+- First steps: finish 1-1 in each game; pull your first SMB2 vegetable; ride Yoshi for the first time.
+- Counting: 1,000 coins; 100 Goombas stomped; 50 shells kicked; 100 1-Ups.
+- Each game: beat each castle/boss for the first time; enter a pipe to a bonus area; fly over a level with the Raccoon tail; find a key exit in SMW.
+- Moves: the first spin jump, wall jump, ground pound and Yoshi flutter.
+- Odds and ends: play each Vault game once; read a manual; hear 10 Jukebox songs.
+
+#### Mini-games (bought with tokens)
+Our own designs, each running on one game's engine with custom level data we make (no ROM data in the repo):
+- **SMB1 endless runner:** shuffled pieces of level, run as far as you can. The cheapest to build, so it comes first.
+- **SMB2 vegetable toss:** score attack against waves of enemies.
+- **SMB3 flight rings:** keep the P-meter full and fly through rings against the clock.
+- **SMW berry rush:** a Yoshi berry-eating time attack.
+- Later, maybe: a 2-player versus mode.
+
+#### Notices, screens and files
+- A new medal or achievement shows a small toast in a corner, in Press Start 2P. It doesn't pause or interrupt play.
+- **Extras → Medals:** every medal and achievement, with progress counters, plus the token balance and the mini-game shop.
+- Stored in `saves/medals.cfg`: medals, achievements, counters, tokens and purchases, human-readable like `jukebox.cfg`.
 
 ---
 
@@ -706,6 +769,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 ### M7b — Ability backports (§5.1b)
 - **SMB1 and the Lost Levels (built, SMB1 played through):** all six, in `host/classic/abilities.cpp`, with custom poses from `assets/backports/smb1/poses.png` and placeholders made from the ROM (`smbg-tool pose-sheet`). `docs/milestones/M7b.md`.
 - **SMB3 (built, World 1 partly played):** spin jump, wall jump, ground pound. Midway flags at 17 places (approved; built, not played).
+- **SMB2 (built, not played):** spin jump (knocks away what it lands on, not what's ridden or bosses), wall jump (not off the side walls of vertical areas), ground pound (digs sand) (`host/classic/abilities_smb2.cpp`). Midway flags: places to propose.
 - **SMW (built, partly played):** wall jump, ground pound (on Yoshi too; hits blocks), step-down damage, Yoshi's flutter jump (`host/classic/abilities_smw.cpp`); its spin jump, midway gates and shell carrying are its own.
 - Spin jump, wall jump, ground pound, step-down damage, visible checkpoints and carrying shells, one game at a time (SMB1 → Lost Levels → SMB3 → SMW → SMB2), each with placeholder poses in `assets/backports/`.
 - SMB2 and SMB3 midway flags: proposed positions per level, approved by you before they are built.
@@ -728,6 +792,15 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - Theme picker and Theme Randomizer for SMB1 / Lost Levels levels (§5.5).
 - Every crossover power-up ships with placeholder sheets in `assets/remix/`, plus the frame list for each.
 - 🛑 **Test:** Remix content. Pick which crossover power-ups to expand next. You get the list of placeholder sheets to replace with your art.
+
+### MA — Medals, achievements, tokens and mini-games (§5.7)
+- **When:** after M10, since several rewards (Mirror Mode, character select) build on Remix and Freeplay pieces.
+- Medal and achievement tracking for the five main games in every mode, `saves/medals.cfg`, the corner toast, and the Extras → Medals screen with the token shop.
+- The rewards, one at a time: Mirror Mode outside Remix, the SMB1 second quest, hard rules, palette swaps and title screens, the sound-effect test, challenge rooms, character select in every game (with Peach's float).
+- Mini-games, starting with the SMB1 endless runner.
+- The Superstar bonus world last.
+- **Checks:** recorded movie runs earn exactly the medals and achievements they should; a run with rewind earns no skill medal; tokens add up and survive a restart.
+- 🛑 **Test:** earn a few of each, buy a mini-game, try character select with the sprites in place and without them.
 
 ### MX — Extras: Vault + Manuals (§5.6)
 - **When:** whenever you want it. It does not depend on M5–M10, and nothing later depends on it.
@@ -771,7 +844,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 - 🛑 **Test:** play a bit of each game, then check that exactly the songs you heard are unlocked, and play a few.
 
 ### M11 — Polish & packaging
-- Museum, medals/coins, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static).
+- Museum, final menu art (built from ROM tiles plus our own original UI art), controller glyphs, settings polish, one-folder release build (`.exe` + SDL3 DLL, or fully static).
 - **Installer that asks for the ROMs as it installs**, not after:
   - One page per file, in a fixed order: Super Mario Bros., The Lost Levels (FDS disk, then the Disk System BIOS), Super Mario Bros. 2, Super Mario Bros. 3, Super Mario World, then the optional extras (Vault games, manuals).
   - Each page says plainly which file it wants and checks it right away (SHA-1, same importer as the app). A wrong or bad file is explained on the spot, and the user can pick another before moving on.
@@ -780,7 +853,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
   - The app can still add or replace ROMs after installing (Settings, and automatically if one goes missing or stops matching), with the same checks.
 - **Then a page for optional custom files** (decision row 28), saying plainly that custom audio tracks can be added for the custom level themes, and that they can be skipped:
   - A list of every custom level theme track (Airship, Athletic/Sky, Desert, Forest, Snow, Bonus, Boss), each with a **Browse** button. Any can be left empty.
-  - On the same page, also optional: the theme tileset, the two extra sound effects (spin jump on an enemy, checkpoint flag) and the logo/splash fonts.
+  - On the same page, also optional: the character sprites for character select (§5.7: Luigi and Toad from Super Mario Maker 2, Peach from your own art), the theme tileset, the two extra sound effects (spin jump on an enemy, checkpoint flag) and the logo/splash fonts.
   - Files picked are copied into `assets/` (tracks renamed to the names in §5.5). Levels whose track is missing play the default 1-1 music; a missing sound effect uses the game's own; missing fonts fall back to Press Start 2P.
   - Settings has the same list later, to add or change them after installing.
 - Check that Classic lists only the emulated games: the RC entries and F9/F10 test keys are gone, and only reachable through the developer switch (§5.2).
@@ -841,5 +914,8 @@ All original questions are answered. New questions get added here as milestones 
 | 24 | Ability backports | Series-staple 2D abilities and rules (spin jump, wall jump, ground pound, step-down damage, visible checkpoints incl. new midway flags in SMB2/SMB3, carrying shells in SMB1/Lost Levels; no double/triple jumps) are added to the older games in **Story and Freeplay**; no power-ups (those are Remix). Per-game list in §5.1b, milestone M7b |
 | 25 | Recompiled ("RC") entries in Classic Mode | Temporary test entries. Removed from Classic once Story (M8) and Freeplay (M9) run the recompiled games; Classic is emulation only (§4.3). A developer switch keeps them for testing (§5.2) |
 | 26 | Slowdown (lag frames) | **No slowdown by default in Story, Freeplay and Remix**: the CPU gets extra time per frame so crowded screens no longer drop to half speed. Picture and sound keep their speed. A settings switch brings the original slowdown back. Classic is unchanged. Built in M6 (§5.1) |
-| 27 | Rewind and save states per mode | **Not in Story Mode (including the Lost Levels bonus adventure) or Remix Mode.** Story is kept by its own saves; Remix's missions and medals must be played straight. They stay in Classic, Freeplay and the Vault. Run-ahead keeps using save states internally. Rewind as built in M6 stays for now on the RC entries; it's switched off for Story in M8 and for Remix in M10 |
+| 27 | Rewind and save states per mode | **Not in Story Mode (including the Lost Levels bonus adventure) or Remix Mode.** Story is kept by its own saves; Remix's missions and ranks must be played straight. They stay in Classic, Freeplay and the Vault. Run-ahead keeps using save states internally. Rewind as built in M6 stays for now on the RC entries; it's switched off for Story in M8 and for Remix in M10 |
 | 28 | Public repo: third-party files | The repo is public, so nothing of anyone else's is committed: no ROMs, manuals or ROM-made art, and none of the world-theme music and tiles (Super Mario Maker 2), the two extra sound effects, or the Super Mario 256 / Pretendo fonts (removed from the whole history). The user supplies them: the installer asks for the theme tracks one by one with a Browse button, all optional. Without them: themed levels play the 1-1 music, levels keep their look, sounds fall back to the game's own, and titles use Press Start 2P (§5.5, M11) |
+| 29 | Medals | Medals unlock **extra content for after the game**, never anything needed to finish it; the main game unlocks through progress. Remix's mission tiers are called ranks so "medal" means one thing (§5.7, milestone MA) |
+| 30 | Achievements and tokens | Many easy Steam-style achievements that unlock nothing directly. Every achievement pays 1 token and every medal 3; tokens are kept forever, shared by all saves, and buy custom mini-games built on the games' engines. They replace Remix's Museum coins (§5.7) |
+| 31 | Character select in every game | The "Every Hero" medal (beat SMB2 with all four) unlocks Mario, Luigi, Toad and Peach in every game with their SMB2 traits. Sprites are user-supplied: Luigi and Toad from Super Mario Maker 2, Peach your own art, published on The Spriters' Resource (Customs) and linked from your socials, never in the repo; added on the installer's optional page (§5.7) |

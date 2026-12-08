@@ -1413,6 +1413,7 @@ int cmd_wide_survey2(int argc, char** argv) {
         &target);
     std::set<uint64_t> seen_areas;
     int areas = 0, horizontal = 0, not_wide = 0, flips_all = 0, popped_all = 0, gone_all = 0, outside_all = 0;
+    int at_view = 0, at_old = 0, faded = 0, at_old_by_slots[6] = {};  // level enemies appearing: at the view's edge, at the old 4:3 edge (by slots then in use)
     for (int level = first; level <= last; ++level)
         for (int area = 0; area < 10; ++area) {
             int pages = 0;
@@ -1458,6 +1459,20 @@ int cmd_wide_survey2(int argc, char** argv) {
                         const int rel = x - left, in = cap.bg.valid && left == was_left ? 1 : 1;
                         // In the extra space, well inside the view, on lines that show.
                         auto extra = [&](int wx) { return cap.bg.valid && in && (wx - left < -16 || wx - left > 264) && wx > vl + 8 && wx < vl + 382; };
+                        if (st && !was[i] && i < 5 && f > 2 && horiz && cap.bg.valid && id < 0x32) {
+                            int busy = 0;
+                            for (int j = 0; j < 5; ++j) busy += j != i && ram[0x51 + j];
+                            const bool old_edge = (rel >= 232 && rel < 300) || (rel > -60 && rel <= 8);
+                            const bool fading = core->nes_machine()->ppu().wide_scratch.fade_in[size_t(i)] != 0;
+                            if (old_edge) ++at_old, ++at_old_by_slots[busy], faded += fading;
+                            else if (rel >= 300 || rel < -60) ++at_view;
+                            if (old_edge && std::getenv("SMBG_EDGE")) {
+                                std::printf("    %d-%d area %d f %d: id %02X at the old edge, x %d%s (%d slots busy:", level / 3 + 1, level % 3 + 1, area, f, id, rel, fading ? ", fading in" : "", busy);
+                                for (int j = 0; j < 5; ++j)
+                                    if (j != i && ram[0x51 + j]) std::printf(" %02X state %d at %d", ram[0x90 + j], ram[0x51 + j], ram[0x15 + j] * 256 + ram[0x29 + j] - left);
+                                std::printf(")\n");
+                            }
+                        }
                         if (st && !was[i] && extra(x) && f > 2 && ram[0x1F + i] == 0 && ram[0x33 + i] < 0xE0 && id < 0x3A && id != 0x32) {
                             ++popped;
                             if (!quiet) std::printf("    f %d: id %02X appeared at screen x %d, y %d (view %d to %d)\n", f, id, rel, ram[0x33 + i], vl - left, vl + 398 - left);
@@ -1501,6 +1516,8 @@ int cmd_wide_survey2(int argc, char** argv) {
                 std::fflush(stdout);
             }
         }
+    std::printf("wide-survey2: level enemies came in %d times at the view's edge, %d at the old 4:3 edge, %d of them fading in (with 0-4 other slots busy: %d %d %d %d %d)\n", at_view, at_old,
+                faded, at_old_by_slots[0], at_old_by_slots[1], at_old_by_slots[2], at_old_by_slots[3], at_old_by_slots[4]);
     std::printf("wide-survey2: %d entries (%d horizontal, %d of them not wide), %d sprite-frames in the extra space, %d on the wrong side, %d appeared and %d vanished there\n", areas,
                 horizontal, not_wide, outside_all, flips_all, popped_all, gone_all);
     return flips_all || not_wide ? 1 : 0;

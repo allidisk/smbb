@@ -30,6 +30,12 @@ struct WideInfo {
     int16_t wall_right = kNone;  // the same on the right (SMB3's auto-scrollers)
     uint64_t hud = 0;  // a bit per sprite that is part of a status display: it stays put when the view shifts
     uint8_t hud_top = 0;  // lines from the top that are a status bar: their extensions are backdrop
+    std::array<uint8_t, 64> fade{};  // how see-through each sprite is (0: solid; 255: not there): something fading in
+    // A steady drawing order, for games that hand objects different sprites every frame (SMB2: so
+    // overlapping objects swap which is in front each frame). If ranked: lower ranks are in front,
+    // then lower sprite numbers.
+    bool ranked = false;
+    std::array<uint8_t, 64> rank{};
 };
 
 // Widescreen, for games that keep the whole level in memory (SMB3): the background around the
@@ -218,6 +224,11 @@ public:
         uint8_t vis_kept = 0, vis_slot = 0xFF;  // an object's SprHVis put aside while it decides to fire
         uint64_t hud = 0;                   // (SMB2) the life meter's sprites; the next x written is one (Lost Levels: is a leaf's)
         uint8_t hud_next = 0;
+        // (SMB2) fading in what the level brings in where it can be seen: each buffer sprite's
+        // object (0xFF: none), each object's frames of fade left, and frames since the area began.
+        std::array<uint8_t, 64> owner{};
+        std::array<uint8_t, 9> fade_in{};
+        uint8_t area_frames = 0;
         uint8_t spawn_moved = 0;            // (SMB1) how far the spawn test's edge is moved out right now
         // (SMB1) the simulation over the whole wide picture:
         uint8_t view_ext = 71;              // the picture's extension: how far past the original screen the player may go

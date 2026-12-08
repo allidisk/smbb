@@ -12,6 +12,10 @@ extern const std::vector<uint16_t> kPcs;
 void hook(void*, nes::Nes& n, uint16_t pc);
 void fill(nes::Nes& n, nes::FrameCapture& c);
 }  // namespace smb3_moves
+namespace smb2_moves {  // abilities_smb2.cpp
+extern const std::vector<uint16_t> kPcs;
+void hook(void*, nes::Nes& n, uint16_t pc);
+}  // namespace smb2_moves
 namespace {
 
 using nes::Nes;
@@ -597,6 +601,7 @@ void fill(Nes& n, nes::FrameCapture& c) {
 uint8_t nes_abilities(GameId game) {
     if (game == GameId::SMB1 || game == GameId::LostLevels) return kSpinJump | kWallJump | kGroundPound | kStepDown | kCheckpoints | kCarryShells | kHighBounce;
     if (game == GameId::SMB3) return kSpinJump | kWallJump | kGroundPound | kCheckpoints;
+    if (game == GameId::SMB2USA) return kSpinJump | kWallJump | kGroundPound;
     return 0;
 }
 
@@ -614,6 +619,7 @@ void nes_set_ability_input(GameId game, Nes& nes, uint16_t buttons) {
     const uint8_t mask = uint8_t(buttons >> kAbilityShift) & nes_abilities(game);
     if (mask != 0 && !nes.has_pc_hooks(Nes::kHookMoves)) {
         if (game == GameId::SMB3) nes.set_pc_hooks(Nes::kHookMoves, smb3_moves::kPcs, &smb3_moves::hook, nullptr);
+        else if (game == GameId::SMB2USA) nes.set_pc_hooks(Nes::kHookMoves, smb2_moves::kPcs, &smb2_moves::hook, nullptr);
         else if (game == GameId::SMB1) nes.set_pc_hooks(Nes::kHookMoves, smb::pcs(smb::kSmb1), &smb::hook<smb::kSmb1>, nullptr);
         else nes.set_pc_hooks(Nes::kHookMoves, smb::pcs(smb::kSmb2j), &smb::hook<smb::kSmb2j>, nullptr);
     } else if (mask == 0 && nes.has_pc_hooks(Nes::kHookMoves)) {

@@ -61,8 +61,9 @@ public:
     // `pcs` (CPU addresses; the hook checks the bank or the code bytes itself), and may change
     // registers and memory. Recompiled games only (their runtime reports each instruction).
     using PcHook = void (*)(void* ctx, Nes& nes, uint16_t pc);
-    // Separate sets, so features can hook at once: infinite lives, widescreen, ability backports.
-    enum HookSet { kHookLives = 0, kHookWide = 1, kHookMoves = 2, kHookSets = 3 };
+    // Separate sets, so features can hook at once: infinite lives, widescreen, ability backports,
+    // fixes to the games' own bugs (classic/fixes.hpp).
+    enum HookSet { kHookLives = 0, kHookWide = 1, kHookMoves = 2, kHookFixes = 3, kHookSets = 4 };
     bool has_pc_hooks(int set) const { return !hooks_[set].pcs.empty(); }
     void set_pc_hooks(std::vector<uint16_t> pcs, PcHook fn, void* ctx) { set_pc_hooks(kHookLives, std::move(pcs), fn, ctx); }
     void set_pc_hooks(int set, std::vector<uint16_t> pcs, PcHook fn, void* ctx);

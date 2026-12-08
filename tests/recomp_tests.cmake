@@ -252,6 +252,13 @@ add_test(NAME moves_smb2j COMMAND smbg-tool moves smb2j --movie ${CMAKE_SOURCE_D
 add_test(NAME rewind_smb1_moves COMMAND smbg-tool rewind-test smb1 --recompiled --split --wide --moves)
 set_tests_properties(rewind_smb1_moves PROPERTIES LABELS "moves;savestate" SKIP_RETURN_CODE 77)
 set_tests_properties(moves_smb1 moves_smb3 rewind_smb3_moves moves_smb2j PROPERTIES LABELS moves SKIP_RETURN_CODE 77)
+add_test(NAME moves_smb2u COMMAND smbg-tool moves-smb2 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME rewind_smb2u_moves COMMAND smbg-tool rewind-test smb2u --recompiled --split --wide --moves)
+set_tests_properties(moves_smb2u PROPERTIES LABELS moves SKIP_RETURN_CODE 77)
+set_tests_properties(rewind_smb2u_moves PROPERTIES LABELS "moves;savestate" SKIP_RETURN_CODE 77)
+# Fixes for the games' own bugs (classic/fixes.hpp): SMB2's coin from Subspace.
+add_test(NAME fixes_smb2u_subspace_coin COMMAND smbg-tool smb2-subspace-coin WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(fixes_smb2u_subspace_coin PROPERTIES LABELS fixes SKIP_RETURN_CODE 77)
 add_test(NAME moves_smw COMMAND smbg-tool moves-smw WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME rewind_smw_moves COMMAND smbg-tool rewind-test smw --recompiled --split --wide --moves)
 set_tests_properties(moves_smw PROPERTIES LABELS moves SKIP_RETURN_CODE 77)

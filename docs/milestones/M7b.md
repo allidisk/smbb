@@ -1,6 +1,6 @@
 # M7b: ability backports: test notes (in progress)
 
-One game at a time: **SMB1 and the Lost Levels are built** (one engine), then SMB3, SMW and SMB2. Like the other enhancements they apply to the **RC entries** in Classic Mode until Story Mode exists. Each can be turned off in **SETTINGS** (scroll down; all on by default).
+One game at a time: **SMB1 and the Lost Levels are built** (one engine), then SMB3, SMW and SMB2 (all built). Like the other enhancements they apply to the **RC entries** in Classic Mode until Story Mode exists. Each can be turned off in **SETTINGS** (scroll down; all on by default).
 
 ## The moves (SMB1 and the Lost Levels)
 | Move | How | What it does |
@@ -38,7 +38,17 @@ No moves in water or on vines. Turning the spin jump on makes East the spin butt
 - **Not built:** the reserve item doesn't drop when step-down saves the power-up (in SMW a hit drops it).
 - **Checks:** `smbg-tool moves-smw` (Yoshi's Island 2, from a recording: walls and blocks written into the level, an enemy, Mario's power-up; each move with the ability on and off), and a rewind test with the moves in use. Not looked at: each level's routes, slopes, moving platforms, ghost houses, castles and bosses; the poses are the game's own frames, not checked on every power-up.
 
-## Super Mario Bros. 2 (not built: level survey done, rules decided)
+## Super Mario Bros. 2 (built, not played)
+`host/classic/abilities_smb2.cpp`: spin jump, wall jump and ground pound, the same controls as SMB1 (the spin on C or L, or the right face button). Every character has them.
+- **Spin jump:** a jump as high as a plain one (from SMB2's own jump code: running and holding still count), with SMB3's tail swing sound; he turns round and round. Landing on an enemy knocks it away (as the star does) and he bounces; `spinjump_enemy.ogg` (`assets/sfx/smb2u/`, else `smb1/`) or the game's enemy-hit sound.
+- **Ground pound:** Down in the air: he crouches and hangs for a moment, then drops fast. Onto sand it digs (the game's own digging, the tile pulled up becomes a puff) and goes on down, a tile at a time. Landing on an enemy knocks it away, as the spin does. Up cancels it. No landing sound (SMB2 has no fitting one).
+- **Wall jump:** falling, hold toward a wall: a slow slide. A jumps off it (the character's own jump speed; Peach can float after it), away from the wall, holding that direction for 12 frames.
+- None of them while carrying something, in quicksand, on the carpet or in the rocket, climbing, or in a jar or door.
+- **What the spin and pound knock away:** shyguys, Tweeter, snifits, Bob-ombs, ninjis, beezos, Hoopstar, cobrats, Flurry. Not: what you ride (Ostro, Albatoss, Pidgit, Trouter, Autobomb, bullets, Birdo's eggs: they're stood on as ever), bosses (Birdo, Mouser, Tryclyde, Fryguy, Clawgrip, Wart, the Hawkmouth), and spiky ones (Porcupo, Pokey, Panser, sparks still hurt; no bounce off them yet).
+- **Not built:** midway flags (their places need approval), a pose of its own for the wall slide.
+- **Checks:** `smbg-tool moves-smb2` (a floor written into 1-1, and a spot cleared in a vertical area of 1-3: each move with the ability on and off, a shyguy and an Ostro landed on, sand dug, the side walls), and a rewind test with the moves in use. Not looked at: each level's routes.
+
+### The survey and the rules (decided before it was built)
 Every area was mapped (`smbg-tool smb2-dump`) and each character's jumps measured (`smbg-tool smb2-jumps`), then checked for what the moves could reach or skip.
 - **Wall jump (decided):** no wall jumps off the side walls of vertical areas. Most climbs (1-3, 3-3, 4-3, 5-3, 7-2) have unbroken side walls the whole way up; jumping up them would skip the climb (4-3's tower: about 21 jumps down to 1). Walls inside an area still work. Elsewhere the only real skip is 5-1's waterfall (pillar to pillar instead of riding the logs); climbing over the screen's top past tall walls (Birdo rooms, level ends) reaches nothing new.
 - **Ground pound (decided):** digs through sand (2-1, 2-2, 2-3, 6-1, 6-3). Doesn't break bombable walls (bombs are still needed, as in Mouser's rooms).

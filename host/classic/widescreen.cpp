@@ -1370,6 +1370,8 @@ constexpr uint16_t kFlyIn = 0x8B78;        // PRG002: STY $01, after a generator
 constexpr uint16_t kMeterX = 0xBE74;       // PRG003: STA SpriteDMAArea+3,Y, the life meter's x
 constexpr uint16_t kFlyStart = 0x923F;     // PRG002: RTS, after an Albatoss was moved to an edge
 constexpr uint16_t kDmas[] = {0xEB4C, 0xEB6E, 0xEBAB};
+constexpr uint16_t kSpawned = 0x83AC;      // PRG002: INC EnemyState,X, an object of the level's list made
+constexpr int kFade = 16;                  // frames a thing the level brings in where it's seen fades in
 // The game's behaviour must not depend on the window's shape: always the widest view.
 constexpr int kExt = 71, kView = 256 + 2 * kExt;
 
@@ -1410,18 +1412,31 @@ void spawn_column(Nes& n) {
     const int scroll = screen_left(ram), left = view_left(ram), level_w = (ram[0x053F] + 1) * 256;
     const int to_r = (left + kView + 16) & ~15, to_l = (left - 32) & ~15;
     if (!s.swept_valid || std::abs(to_r - s.swept_right) > 256 || std::abs(to_l - s.swept_left) > 256) {
-        s.swept_valid = 1;
-        s.swept_right = int16_t((scroll + 280) & ~15);
-        s.swept_left = int16_t((scroll - 32) & ~15);
+        s.swept_valid = 1;  // from the screen's own edges
+        s.swept_right = int16_t(((scroll + 256) & ~15) - 16);
+        s.swept_left = int16_t(scroll & ~15);
     }
-    int col;
-    if (s.swept_right < to_r) col = s.swept_right += 16;
-    else if (s.swept_left > to_l) col = s.swept_left -= 16;
-    else if (ram[0x10] & 1) return;  // (the frame counter) the game's own column
+    // The game's own column, when the sweep has already tested it, is for events only: anything
+    // else there was spawned already. (Spawned again, say after falling into a pit, it would come
+    // in at the old 4:3 edge, in plain view.) Columns the sweep had to pass over stay the game's.
+    const int own = (cpu.a << 8 | ram[0x05]) & ~15;
+    const auto game_column = [&] {
+        if (own >= s.swept_left && own <= s.swept_right) s.view_pass = 2;
+    };
+    int col, dir = 0;
+    if (s.swept_right < to_r) col = s.swept_right + 16, dir = 1;
+    else if (s.swept_left > to_l) col = s.swept_left - 16, dir = -1;
+    else if (ram[0x10] & 1) return game_column();  // (the frame counter)
     else col = ram[0x6E] == 2 ? to_l : to_r;
+    // A column of the sweep waits for a slot (the game's own column is tested meanwhile): passed
+    // over, what's in it would only come in at the game's own column, at the old 4:3 edge.
+    const bool in_level = col >= 0 && col < level_w;
+    if (in_level && free_slots(ram) < 2) return game_column();
+    if (dir > 0) s.swept_right = int16_t(col);
+    if (dir < 0) s.swept_left = int16_t(col);
     s.swept_right = std::min<int16_t>(s.swept_right, int16_t(to_r));
     s.swept_left = std::max<int16_t>(s.swept_left, int16_t(to_l));
-    if (col < 0 || col >= level_w || free_slots(ram) < 2) return;
+    if (!in_level) return;
     s.view_pass = 1;
     ram[0x05] = uint8_t(col);
     ram[0x06] = cpu.a = uint8_t(col >> 8);
@@ -1450,12 +1465,21 @@ void hook(void*, Nes& n, uint16_t pc) {
         s.hud_next = 1;
     } else if (pc == kAreaInit && code_is(n, pc, {0xEE, 0xAE, 0x04})) {
         s.swept_valid = s.view_pass = 0;
+        s.area_frames = 0;
+    } else if (pc == kSpawned && x < 9 && code_is(n, pc, {0xF6, 0x51})) {
+        // Made from the level's list in plain view (the game's own column, at the old 4:3 edge,
+        // when every slot was busy as the view's edge passed): it fades in instead of popping up.
+        // (Not as an area begins: that's the game's own first picture.)
+        const int at = object_x(ram, x), left = view_left(ram);
+        s.fade_in[size_t(x)] = wide_level(ram) && s.area_frames >= 8 && at > left - 12 && at < left + kView - 4 ? kFade : 0;
     } else if (pc == kSpawnCol && code_is(n, pc, {0xC9, 0x0A, 0xB0, 0x2E})) {
         spawn_column(n);
     } else if (pc == kSpawnId && code_is(n, pc, {0xC5, 0x05, 0xD0, 0xE7})) {
-        // Ids $47-$5B are events (generators and the like): the game's own time only.
+        // Ids $47-$5B are events (generators and the like): the game's own time only. A column
+        // the sweep has tested is the game's for events only.
         const uint8_t id = n.mapper()->cpu_read(uint16_t((ram[0xCC] | ram[0xCD] << 8) + cpu.y), 0);
-        if (s.view_pass && id >= 0x47 && id < 0x5C) cpu.a = uint8_t(~ram[0x05]);
+        const bool event = id >= 0x47 && id < 0x5C;
+        if (s.view_pass == 1 ? event : s.view_pass == 2 && !event) cpu.a = uint8_t(~ram[0x05]);
     } else if (pc == kRemove && x < 9 && code_is(n, pc, {0xB5, 0x29, 0xC5, 0x01})) {
         // Removal bounds (48 px past the screen; their high bytes are kept + 1) move out with the
         // view, while a slot is free.
@@ -1478,12 +1502,25 @@ void hook(void*, Nes& n, uint16_t pc) {
                 const auto rel_set = s.rel_set;
                 buffer_done(n, uint16_t(cpu.a << 8), nes::WideInfo::kNone, 0, nes::WideInfo::kNone, 0, false);
                 n.ppu().wide.hud = s.hud;
+                for (int i = 0; i < 9; ++i)
+                    if (!ram[0x51 + i]) s.fade_in[size_t(i)] = 0;
+                for (int i = 0; i < 64; ++i) {
+                    const uint8_t o = s.owner[size_t(i)];
+                    const int fade = o < 9 ? s.fade_in[o] : 0;
+                    n.ppu().wide.fade[size_t(i)] = uint8_t(fade * 255 / (kFade + 1));
+                    // The game rotates which sprites each object gets: a steady order instead (the
+                    // player and anything not an object's in front, then objects by slot).
+                    n.ppu().wide.rank[size_t(i)] = o < 9 ? uint8_t(1 + o) : 0;
+                }
+                n.ppu().wide.ranked = true;
+                for (auto& f : s.fade_in) f -= f > 0;
+                s.area_frames += s.area_frames < 255;
                 s.rel_set = ram[0xEB] ? rel_set : 0;
             }
     }
 }
 const std::vector<uint16_t> kPcs{kAreaInit, kRel, kObjectsDone, kPlayerX, kOffscreen, kSpawnCol, kSpawnId,
-                                 kRemove, kFlyIn, kFlyStart, kMeterX, 0xEB4C, 0xEB6E, 0xEBAB};
+                                 kRemove, kFlyIn, kFlyStart, kMeterX, kSpawned, 0xEB4C, 0xEB6E, 0xEBAB};
 
 void write(void*, Nes& n, uint16_t addr, uint8_t v) {
     auto& s = n.ppu().wide_scratch;
@@ -1493,6 +1530,7 @@ void write(void*, Nes& n, uint16_t addr, uint8_t v) {
     s.hud = (s.hud & ~(uint64_t(1) << i)) | uint64_t(s.hud_next) << i;
     s.hud_next = 0;
     s.x[size_t(i)] = s.rel_set ? int16_t(s.rel16[s.rel_last] + s8(v - s.rel8[s.rel_last])) : int16_t(v);
+    s.owner[size_t(i)] = s.rel_set ? s.rel_last : 0xFF;
 }
 
 void fill(Nes& n, nes::FrameCapture& c) {

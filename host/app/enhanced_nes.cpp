@@ -419,6 +419,14 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                     sp_px_[size_t((i * kCellH + 1 + rr0) * kCellW + 1 + px)] = rgba(cl, pal_entry(cl, 16 + (attr & 3) * 4 + col));
             }
         }
+        if (wide && C.wide.fade[size_t(i)]) {  // fading in: see-through (never fully, so it still counts as drawn)
+            const uint32_t a = uint32_t(std::max(1, 255 - C.wide.fade[size_t(i)])) << 24;
+            for (int rr0 = 0; rr0 < h; ++rr0)
+                for (int px = 0; px < 8; ++px) {
+                    uint32_t& v = sp_px_[size_t((i * kCellH + 1 + rr0) * kCellW + 1 + px)];
+                    if (v >> 24) v = (v & 0x00FFFFFFu) | a;
+                }
+        }
         spr.push_back(Spr{bx, by, i, (attr & 0x20) != 0});
     }
     if (!options.no_flicker) {
@@ -466,6 +474,14 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         }
         spr.push_back(Spr{bx + ext - shift, by, 64 + k, false});
     }
+    // Which sprite is in front: the lower sprite number, as the PPU has it, or (for a game that
+    // rotates its objects' sprites every frame) a steady order from the patch layer, so that
+    // overlapping objects don't swap places each frame. The patch layer's own sprites stay behind.
+    const auto key = [&](const Spr& o) {
+        if (o.idx >= 64) return 64 * 256 + o.idx;
+        return (wide && C.wide.ranked ? C.wide.rank[size_t(o.idx)] * 64 : 0) + o.idx;
+    };
+    std::stable_sort(spr.begin(), spr.end(), [&](const Spr& a, const Spr& b) { return key(a) < key(b); });
     SDL_UpdateTexture(back_, nullptr, back_px_.data(), 4);
     SDL_UpdateTexture(sprites_, nullptr, sp_px_.data(), kCellW * 4);
 
@@ -489,7 +505,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
         const int fx = cell_x(f), fy = cell_y(f);
         bool any = false;
         for (const Spr& b : spr) {
-            if (!b.behind || b.idx >= f.idx) continue;
+            if (!b.behind || key(b) >= key(f)) continue;
             const int bx = cell_x(b), by = cell_y(b);
             if (bx < fx + cw && fx < bx + cw && by < fy + ch && fy < by + ch) any = true;
         }
@@ -507,7 +523,7 @@ void EnhancedNesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha, 
                 if (!(px >> 24)) continue;
                 bool hidden = false;
                 for (const Spr& b : spr) {
-                    if (!b.behind || b.idx >= f.idx) continue;
+                    if (!b.behind || key(b) >= key(f)) continue;
                     const int ub = fx + u - cell_x(b), vb = fy + v - cell_y(b);
                     if (ub < 0 || vb < 0 || ub >= cw || vb >= ch) continue;
                     if (sp_px_[size_t((b.idx * kCellH + vb / kScale) * kCellW + ub / kScale)] >> 24) {

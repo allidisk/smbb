@@ -7,6 +7,7 @@
 //   smbg-tool smb2-jumps [--movie m]
 //       Each character's jumps on a flat floor written into 1-1: standing, running, and charged
 //       (ducking first); how high (px) and how far (px, until he's back down).
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -78,6 +79,7 @@ struct Smb2 {
 };
 
 }  // namespace
+
 
 int cmd_smb2_dump(int argc, char** argv) {
     std::string out, movie = "tests/movies/smb2u_crowds.smbgmov";
@@ -185,4 +187,303 @@ int cmd_smb2_jumps(int argc, char** argv) {
                         (y0 - top) / 16.0, g.px() - xs, landed);
         }
     return 0;
+}
+
+// (exploring) the objects alive in each area of the first levels.
+int cmd_smb2_objects(int argc, char** argv) {
+    std::string movie = "tests/movies/smb2u_crowds.smbgmov";
+    for (int i = 2; i < argc; ++i)
+        if (std::string(argv[i]) == "--movie" && i + 1 < argc) movie = argv[++i];
+    Smb2 g;
+    if (!g.open(movie)) return 77;
+    for (int level = 0; level < 6; ++level)
+        for (int area = 0; area < 5; ++area) {
+            if (!g.enter(level, area)) continue;
+            std::printf("level %d area %d %s:", level, area, g.ram[0xEC] ? "horizontal" : "vertical");
+            for (int i = 0; i < 9; ++i)
+                if (g.ram[0x51 + i]) std::printf(" [%d] type %02X state %d x %d y %d", i, g.ram[0x90 + i], g.ram[0x51 + i], g.ram[0x15 + i] * 256 + g.ram[0x29 + i], g.ram[0x1F + i] * 256 + g.ram[0x33 + i]);
+            std::printf("  player %d %d\n", g.px(), g.py());
+        }
+    return 0;
+}
+
+// A coin pulled from the grass in Subspace just as Subspace ends (classic/fixes.hpp): the game
+// carries a held object over into the area it goes back to, and a coin is held while it's being
+// pulled; one flying off is lost. In an area of 1-1 with grass written along the ground, a potion
+// is pulled and thrown and its door taken; in Subspace, Subspace is made to end at each frame of
+// a pull and the coin's flight.
+//
+//   smbg-tool smb2-subspace-coin [--movie m] [--no-fix]  (--no-fix: as the original game, classic/fixes.cpp off)
+int cmd_smb2_subspace_coin(int argc, char** argv) {
+    std::string movie = "tests/movies/smb2u_crowds.smbgmov";
+    bool fix = true;
+    for (int i = 2; i < argc; ++i)
+        if (std::string(argv[i]) == "--movie" && i + 1 < argc) movie = argv[++i];
+        else if (std::string(argv[i]) == "--no-fix") fix = false;
+    Smb2 g;
+    if (!g.open(movie)) return 77;
+    if (!fix) g.core->nes_machine()->set_pc_hooks(smbg::nes::Nes::kHookFixes, {}, nullptr, nullptr);
+    if (!g.enter(0, 2)) return 1;
+    const bool horiz = g.ram[0xEC] != 0;
+    auto set = [&](int col, int row, int t) {
+        g.wr(horiz ? 0x6000 + (col >> 4) * 0xF0 + row * 16 + (col & 15) : 0x6000 + (row / 15) * 0xF0 + (row % 15) * 16 + col, t);
+    };
+    // Standing still on the ground first, with grass all along the ground (Subspace is this
+    // screen, mirrored).
+    for (int f = 0; f < 60 && g.ram[0x99]; ++f) g.run(0);
+    for (int i = 0; i < 9; ++i) g.ram[0x51 + i] = 0;
+    const int row = (g.py() + 16) >> 4;
+    for (int c = 0; c < (g.ram[0x053F] + 1) * 16; ++c) set(c, row, 0x45);
+    // A potion pulled from the grass where the player stands, thrown, and in through its door.
+    set((g.px() + 8) >> 4, row, 0x49);
+    for (int f = 0; f < 60; ++f) g.run(f < 2 ? 0x02 : 0);
+    for (int f = 0; f < 90; ++f) g.run(f < 2 ? 0x02 : 0);
+    int door = -1;
+    for (int i = 0; i < 9; ++i)
+        if (g.ram[0x51 + i] == 1 && g.ram[0x90 + i] == 0x3C) door = i;
+    std::printf("  the door: slot %d\n", door);
+    if (door < 0) return 1;
+    const int door_x = g.ram[0x14 + door] * 256 + g.ram[0x28 + door];
+    for (int f = 0; f < 240 && std::abs(g.px() - door_x) > 3; ++f) g.run(g.px() < door_x ? 0x80 : 0x40);
+    for (int f = 0; f < 20; ++f) g.run(0);
+    for (int f = 0; f < 240 && g.ram[0x0628] != 2; ++f) g.run(f < 4 ? 0x10 : 0);  // (Up)
+    for (int f = 0; f < 120; ++f) g.run(0);
+    std::printf("  in Subspace %d, player %d %d, its timer %d\n", g.ram[0x0628], g.px(), g.py(), g.ram[0x04B7]);
+    if (g.ram[0x0628] != 2) return 1;
+    auto base = g.core->snapshot();
+    int carried = 0, lost = 0, left = 0, leads = 0;
+    for (int lead = 1; lead <= 48; ++lead) {
+        g.core->restore(*base);
+        g.ram[0x0621] = 0;  // (first visit: the coin counts)
+        const int coins = g.ram[0x062B];
+        int over = 0, coin_seen = 0;
+        for (int f = 0; f < 300; ++f) {
+            // Subspace ends `lead` frames after B is pressed (its timer counts down every 4th frame).
+            g.ram[0x04B7] = f < lead - 4 ? 20 : g.ram[0x04B7] > 1 && f == lead - 4 ? 1 : g.ram[0x04B7];
+            g.run(f < 4 ? 0x02 : 0);
+            if (g.ram[0x04AF]) over = g.ram[0x04AF];
+            // In the area afterwards: a coin about (frames).
+            for (int i = 0; i < 9; ++i)
+                if (!g.ram[0x0628] && g.ram[0x51 + i] == 1 && g.ram[0x90 + i] == 0x36) ++coin_seen;
+        }
+        ++leads;
+        const int got = g.ram[0x062B] - coins;
+        if (over == 0x36) ++carried;
+        if (got < 1) ++lost;
+        if (coin_seen) ++left;
+        std::printf("  Subspace ends %2d frames into the pull: %s, coin %s afterwards (%d frames), %d coin%s for the slot machine\n", lead,
+                    over == 0x36 ? "carried over" : "not carried over", coin_seen ? "in the area" : "not in the area", coin_seen, got, got == 1 ? "" : "s");
+    }
+    std::printf("smb2-subspace-coin%s: of %d, %d carried over, %d left a coin in the area, %d lost the coin\n", fix ? "" : " (no fix)", leads, carried, left, lost);
+    return fix && (carried || left || lost) ? 1 : 0;
+}
+
+// SMB2's moves (abilities_smb2.cpp): each set up on a floor written into an area of 1-1 (and the
+// vertical one for its side walls), played with the ability on and off.
+//
+//   smbg-tool moves-smb2 [--movie m] [--verbose]
+int cmd_moves_smb2(int argc, char** argv) {
+    std::string movie = "tests/movies/smb2u_crowds.smbgmov";
+    bool verbose = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie = argv[++i];
+        else if (a == "--verbose") verbose = true;
+    }
+    Smb2 g;
+    if (!g.open(movie)) return 77;
+    enum : uint16_t { A = 0x01, B = 0x02, Up = 0x10, Down = 0x20, Left = 0x40, Right = 0x80, Spin = 0x100 };
+    uint8_t mask = 0;
+    auto run = [&](uint16_t b) { g.run(uint16_t(b | (mask ? g.core->ability_bits(mask) : 0))); };
+    int failures = 0, checks = 0;
+    auto check = [&](const char* what, bool ok, const std::string& detail) {
+        ++checks;
+        if (!ok) ++failures;
+        std::printf("  %-52s %s %s\n", what, ok ? "ok" : "FAILED", ok && !verbose ? "" : detail.c_str());
+    };
+    auto num = [](const char* k, int v) { return std::string(k) + " " + std::to_string(v) + " "; };
+    auto yvel = [&]() { return int(int8_t(g.ram[0x46])); };
+    // An area with only a floor (rows 13-14 solid ground), and tiles written into it.
+    int pages = 0;
+    bool horiz = true;
+    auto set = [&](int col, int row, int t) {  // (level columns and rows)
+        const int a = horiz ? 0x6000 + (col >> 4) * 0xF0 + row * 16 + (col & 15) : 0x6000 + (row / 15) * 0xF0 + (row % 15) * 16 + col;
+        g.wr(a, t);
+    };
+    auto at = [&](int col, int row) {
+        const int a = horiz ? 0x6000 + (col >> 4) * 0xF0 + row * 16 + (col & 15) : 0x6000 + (row / 15) * 0xF0 + (row % 15) * 16 + col;
+        return int(g.rd(a));
+    };
+    auto area = [&](int level, int a) {
+        if (!g.enter(level, a)) return false;
+        horiz = g.ram[0xEC] != 0, pages = g.ram[0x053F] + 1;
+        const int rows = horiz ? 15 : pages * 15, cols = horiz ? pages * 16 : 16;
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c) set(c, r, r >= rows - 2 ? 0x19 : 0x40);
+        for (int i = 0; i < 9; ++i)
+            if (g.ram[0x90 + i] != 0x01) g.ram[0x51 + i] = 0;  // (only the shyguys stay)
+        return true;
+    };
+    auto place = [&](int x, int y) {
+        g.ram[0x14] = uint8_t(x >> 8), g.ram[0x28] = uint8_t(x);
+        g.ram[0x1E] = uint8_t(y >> 8), g.ram[0x32] = uint8_t(y);
+        g.ram[0x3C] = g.ram[0x46] = 0;
+    };
+    auto out = [&](const char* tag, int k) {
+        if (verbose) std::printf("    %s k%d x %d y %d yv %d air %d state %d\n", tag, k, g.px(), g.py(), yvel(), g.ram[0x99], g.ram[0x50]);
+    };
+    if (!area(0, 2)) return 1;
+    auto base = g.core->snapshot();
+    const int floor_y = 13 * 16;  // the floor's top
+    // The shyguy used below: parked far off.
+    int guy = -1;
+    for (int i = 0; i < 9; ++i)
+        if (g.ram[0x90 + i] == 0x01 && g.ram[0x51 + i] == 1) guy = i;
+    if (guy < 0) {
+        std::printf("moves-smb2: no shyguy in 1-1's area\n");
+        return 1;
+    }
+
+    // ---- Spin jump: the spin button jumps
+    for (int on = 1; on >= 0; --on) {
+        g.core->restore(*base);
+        mask = on ? 0x07 : 0;
+        place(40, floor_y - 32);
+        for (int k = 0; k < 20; ++k) run(0);
+        int air = 0;
+        for (int k = 0; k < 12; ++k) run(Spin), air |= g.ram[0x99], out("spin", k);
+        check(on ? "the spin button: a jump" : "(off) the spin button: nothing", on ? air : !air, num("air", air));
+    }
+    // ... onto a shyguy: knocked away, and he bounces; (a plain jump) stood on. Onto an Ostro: stood on.
+    for (int kind = 0; kind < 3; ++kind) {
+        g.core->restore(*base);
+        mask = kind == 1 ? 0 : 0x07;
+        place(40, floor_y - 32);
+        g.ram[0x90 + guy] = kind == 2 ? 0x08 : 0x01;
+        for (int k = 0; k < 20; ++k) run(0);
+        int stood = 0, bounced = 0, gone = 0, top = g.py();
+        for (int k = 0; k < 70; ++k) {
+            // The enemy waits off to the side, then is under him as he comes down.
+            const bool under = k > 8;
+            const int ex = under ? g.px() : g.px() + 64, ey = floor_y - 16;  // (off the screen it would be gone)
+            if (g.ram[0x51 + guy] == 1 && !(g.ram[0x5B + guy] & 0x10)) {
+                g.ram[0x15 + guy] = uint8_t(ex >> 8), g.ram[0x29 + guy] = uint8_t(ex);
+                g.ram[0x1F + guy] = uint8_t(ey >> 8), g.ram[0x33 + guy] = uint8_t(ey);
+                g.ram[0x3D + guy] = 0;
+            }
+            run(kind == 1 ? (k < 10 ? A : 0) : k < 10 ? Spin : 0);
+            top = std::min(top, g.py());
+            if (under && !g.ram[0x99] && g.py() + 28 <= ey + 2 && g.ram[0x51 + guy] == 1) stood = 1;  // (he stands 28 px above its top)
+            if (under && yvel() < -8 && g.py() > top + 8) bounced = 1;
+            gone |= g.ram[0x51 + guy] != 1 || (g.ram[0x5B + guy] & 0x10);
+            out(kind == 0 ? "kill" : kind == 1 ? "stand" : "ostro", k);
+        }
+        if (kind == 0) check("spin onto a shyguy: knocked away, a bounce", gone && bounced && !stood, num("gone", gone) + num("bounced", bounced) + num("stood", stood));
+        else if (kind == 1) check("(off) jumping onto a shyguy: stood on", stood && !gone, num("gone", gone) + num("stood", stood));
+        else check("spin onto an Ostro: stood on (it's ridden)", stood && !gone, num("gone", gone) + num("stood", stood));
+    }
+    // ---- The charged jump (Down held until he flashes, then A, Down still held, or let go
+    // first): as high with the moves on as off
+    int charged[2][2] = {};
+    for (int on = 1; on >= 0; --on)
+        for (int keep = 0; keep < 2; ++keep) {
+            g.core->restore(*base);
+            mask = on ? 0x07 : 0;
+            place(40, floor_y - 32);
+            for (int k = 0; k < 20; ++k) run(0);
+            for (int k = 0; k < 70; ++k) run(Down);
+            const int y0 = g.py();
+            int top = y0;
+            for (int k = 0; k < 60; ++k) {
+                run(uint16_t((k < 20 ? A : 0) | (keep ? Down : 0)));
+                top = std::min(top, g.py());
+                out(keep ? "charged-down" : "charged", k);
+            }
+            charged[on][keep] = y0 - top;
+        }
+    for (int keep = 0; keep < 2; ++keep)
+        check(keep ? "charged jump, Down still held: as high as without the moves" : "charged jump: as high as without the moves",
+              charged[1][keep] == charged[0][keep] && charged[0][keep] > 80, num("on", charged[1][keep]) + num("off", charged[0][keep]));
+
+    // ---- Ground pound: Down in the air hangs, then a fast fall
+    for (int on = 1; on >= 0; --on) {
+        g.core->restore(*base);
+        mask = on ? 0x07 : 0;
+        place(40, 40);
+        run(0);
+        const int y0 = g.py();
+        run(Down);
+        int hang = 0, fastest = 0, landed = -1;
+        for (int k = 0; k < 60; ++k) {
+            run(0);
+            if (k < 10) hang += std::abs(g.py() - y0) <= 2;
+            fastest = std::max(fastest, yvel());
+            if (landed < 0 && !g.ram[0x99]) landed = k;
+            out("pound", k);
+        }
+        check(on ? "Down in the air: it hangs, then falls fast" : "(off) Down in the air: a plain fall", on ? hang >= 9 && fastest >= 0x48 && landed > 0 : hang < 5 && fastest < 0x40,
+              num("hang", hang) + num("fastest", fastest) + num("landed", landed));
+    }
+    // ... onto sand: dug through to the floor
+    for (int on = 1; on >= 0; --on) {
+        g.core->restore(*base);
+        mask = on ? 0x07 : 0;
+        for (int r = 10; r <= 12; ++r) set(2, r, 0x93);
+        place(32, 40);
+        run(0);
+        run(Down);
+        for (int k = 0; k < 120; ++k) run(on ? 0 : Down), out("sand", k);
+        int left = 0;
+        for (int r = 10; r <= 12; ++r) left += at(2, r) == 0x93;
+        check(on ? "onto sand: dug through to the floor" : "(off) onto sand: lands on it", on ? left == 0 && g.py() == floor_y - 32 : left == 3 && g.py() == 10 * 16 - 32,
+              num("sand left", left) + num("y", g.py()));
+    }
+    // ---- Wall jump: falling, holding toward a wall: a slow slide; A: up and away
+    for (int on = 1; on >= 0; --on) {
+        g.core->restore(*base);
+        mask = on ? 0x07 : 0;
+        for (int r = 0; r <= 12; ++r) set(6, r, 0x18);
+        place(6 * 16 - 16, 40);
+        int slow = 0;
+        for (int k = 0; k < 30; ++k) {
+            run(Right);
+            if (k > 15) slow += yvel() <= 0x10;
+            out("wall", k);
+        }
+        const int x0 = g.px();
+        int up = 0;
+        for (int k = 0; k < 16; ++k) run(k < 2 ? A | Right : Right), up = std::min(up, yvel()), out("walljump", k);
+        const int away = x0 - g.px();
+        check(on ? "against a wall in the air: a slow slide" : "(off) against a wall: a plain fall", on ? slow >= 12 : slow < 4, num("slow frames", slow));
+        check(on ? "A against it: up and away from it" : "(off) A against it: nothing", on ? up < -0x20 && away > 16 : up == 0 && away <= 0, num("up", up) + num("away", away));
+    }
+    // ---- In a vertical area (its own layout; the spot around where he stands is cleared): its
+    // side walls don't count, a wall inside it does
+    if (g.enter(2, 1) && !g.ram[0xEC]) {
+        horiz = false;
+        for (int k = 0; k < 60; ++k) run(0);
+        const int ground = (g.py() + 32) >> 4;  // (the row he stands on)
+        auto vbase = g.core->snapshot();
+        mask = 0x07;
+        for (int side = 0; side < 2; ++side) {
+            g.core->restore(*vbase);
+            const int col = side ? 15 : 8;
+            for (int r = ground - 9; r < ground; ++r) {
+                for (int c = col - 2; c < col; ++c) set(c, r, 0x40);
+                set(col, r, 0x18);
+            }
+            for (int c = col - 2; c < col; ++c) set(c, ground, 0x19);
+            place(col * 16 - 16, (ground - 8) * 16);
+            int slow = 0, air = 0;
+            for (int k = 0; k < 30; ++k) {
+                run(Right);
+                if (k > 4) slow += g.ram[0x99] && yvel() <= 0x10, air += g.ram[0x99] != 0;
+                out(side ? "side" : "inner", k);
+            }
+            check(side ? "a vertical area's side wall: no slide" : "a wall inside a vertical area: a slide", side ? slow < 4 && air > 4 : slow >= 12,
+                  num("slow frames", slow) + num("in the air", air));
+        }
+    }
+    std::printf("moves-smb2: %s (%d checks)\n", failures ? "FAILED" : "all ok", checks);
+    return failures ? 1 : 0;
 }

@@ -6,6 +6,7 @@
 
 #include "classic/core.hpp"
 #include "classic/abilities.hpp"
+#include "classic/fixes.hpp"
 #include "classic/lives.hpp"
 #include "classic/music_player.hpp"
 #include "classic/widescreen.hpp"
@@ -56,7 +57,7 @@ public:
         if (!make_nes_cart(roms, game, cart, error)) return false;
         if (module && (nes_abilities(game) & kSpinJump)) {
             static const std::vector<float> spin = jukebox::smb3_sound(roms, 0x04F2, 0xB0);  // (worked out once: it takes a moment)
-            const std::vector<std::string> dirs = game == GameId::SMB3 ? std::vector<std::string>{"smb3", "smb1"} : game == GameId::LostLevels ? std::vector<std::string>{"smb2j", "smb1"} : std::vector<std::string>{"smb1"};
+            const std::vector<std::string> dirs = game == GameId::SMB3 ? std::vector<std::string>{"smb3", "smb1"} : game == GameId::LostLevels ? std::vector<std::string>{"smb2j", "smb1"} : game == GameId::SMB2USA ? std::vector<std::string>{"smb2u", "smb1"} : std::vector<std::string>{"smb1"};
             if (game != GameId::SMB3) sfx_[0].pcm = spin;  // (SMB3 plays it itself)
             sfx_[1].pcm = jukebox::sound_file(dirs, "spinjump_enemy");
             sfx_[2].pcm = jukebox::sound_file(dirs, "checkpointflag");
@@ -92,7 +93,7 @@ public:
 
     void power() override {
         nes_.power();
-        if (module_) runner_.attach(&nes_, *module_);
+        if (module_) runner_.attach(&nes_, *module_), nes_install_fixes(game_, nes_);
         hook_sound();
         if (split_) split_->resync();
     }

@@ -769,7 +769,7 @@ Rough sizes assume focused sessions. Recompiler and widescreen work are the risk
 ### M7b — Ability backports (§5.1b)
 - **SMB1 and the Lost Levels (built, SMB1 played through):** all six, in `host/classic/abilities.cpp`, with custom poses from `assets/backports/smb1/poses.png` and placeholders made from the ROM (`smbg-tool pose-sheet`). `docs/milestones/M7b.md`.
 - **SMB3 (built, World 1 partly played):** spin jump, wall jump, ground pound. Midway flags at 17 places (approved; built, not played).
-- **SMB2 (built, not played):** spin jump (knocks away what it lands on, not what's ridden or bosses), wall jump (not off the side walls of vertical areas), ground pound (digs sand) (`host/classic/abilities_smb2.cpp`). Midway flags: places to propose.
+- **SMB2 (built, not played):** spin jump (knocks away what it lands on, not what's ridden or bosses), wall jump (not off the side walls of vertical areas), ground pound (digs sand) (`host/classic/abilities_smb2.cpp`). Midway flags at 21 places (approved; built, not played).
 - **SMW (built, partly played):** wall jump, ground pound (on Yoshi too; hits blocks), step-down damage, Yoshi's flutter jump (`host/classic/abilities_smw.cpp`); its spin jump, midway gates and shell carrying are its own.
 - Spin jump, wall jump, ground pound, step-down damage, visible checkpoints and carrying shells, one game at a time (SMB1 → Lost Levels → SMB3 → SMW → SMB2), each with placeholder poses in `assets/backports/`.
 - SMB2 and SMB3 midway flags: proposed positions per level, approved by you before they are built.

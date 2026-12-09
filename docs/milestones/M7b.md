@@ -1,6 +1,6 @@
 # M7b: ability backports: test notes (in progress)
 
-One game at a time: **SMB1 and the Lost Levels are built** (one engine), then SMB3, SMW and SMB2 (all built). Like the other enhancements they apply to the **RC entries** in Classic Mode until Story Mode exists. Each can be turned off in **SETTINGS** (scroll down; all on by default).
+One game at a time: **SMB1 and the Lost Levels are built** (one engine), then SMB3, SMW and SMB2 (all built, midway flags included). Like the other enhancements they apply to the **RC entries** in Classic Mode until Story Mode exists. Each can be turned off in **SETTINGS** (scroll down; all on by default).
 
 ## The moves (SMB1 and the Lost Levels)
 | Move | How | What it does |
@@ -23,7 +23,6 @@ No moves in water or on vines. Turning the spin jump on makes East the spin butt
 - **Ground pound:** Down in the air. Goes through bricks when big. Blocks are hit as from below, and what's in them comes out downward (SMB3 does that by itself); held on a many-coin brick it gives coin after coin. Tanooki Mario: B during it turns into the statue.
 - None of them as a frog, in Kuribo's shoe, in water, on vines or as a statue.
 - **Poses** are the game's own frames, for every suit: coming out of a pipe and climbing for the spin, sitting for the pound. No custom art is needed.
-- Not built: midway flags (their places need approval).
 - **Checks:** `smbg-tool moves3` (a floor of its own in 1-1), and a rewind test with the moves in use. Not looked at: each level's routes, slopes, conveyor belts, note and ice blocks, moving platforms, bosses, the airships.
 
 ## Super Mario World (built, not played)
@@ -45,8 +44,9 @@ No moves in water or on vines. Turning the spin jump on makes East the spin butt
 - **Wall jump:** falling, hold toward a wall: a slow slide. A jumps off it (the character's own jump speed; Peach can float after it), away from the wall, holding that direction for 12 frames.
 - None of them while carrying something, in quicksand, on the carpet or in the rocket, climbing, or in a jar or door.
 - **What the spin and pound knock away:** shyguys, Tweeter, snifits, Bob-ombs, ninjis, beezos, Hoopstar, cobrats, Flurry. Not: what you ride (Ostro, Albatoss, Pidgit, Trouter, Autobomb, bullets, Birdo's eggs: they're stood on as ever), bosses (Birdo, Mouser, Tryclyde, Fryguy, Clawgrip, Wart, the Hawkmouth), and spiky ones (Porcupo, Pokey, Panser, sparks still hurt; no bounce off them yet).
-- **Not built:** midway flags (their places need approval), a pose of its own for the wall slide.
-- **Checks:** `smbg-tool moves-smb2` (a floor written into 1-1, and a spot cleared in a vertical area of 1-3: each move with the ability on and off, a shyguy and an Ostro landed on, sand dug, the side walls), and a rewind test with the moves in use. Not looked at: each level's routes.
+- **Midway flags** (`kSpots` in `abilities_smb2.cpp`; places approved from mock-ups, `smbg-tool smb2-area-shots` draws every long area): 2-1, 2-2, 2-3, 3-1, 3-2, 3-3's tower, 4-1 (both halves), 4-2 (the sky bridge and the whales), 4-3 (the ice hill and the tower), 5-1, 5-2, 5-3 (twice), 6-1, 6-2, 6-3 (the cave and the vine climb), 7-1. SMB2 starts a lost life again at the start of the area you're in, so they're only in its longest single areas from World 2 on, not in 7-2's door maze. The same star pennant as SMB3, about halfway along; touched, it goes up (with `checkpointflag.ogg`, else the coin sound). A life lost in that area afterwards starts beside it, on its screen, flashing as after a hit (the game's own two seconds). Forgotten in another level or on the last life. Some places moved a few tiles from the mock-ups, onto what the level really has there (the pictures were off by a little in some areas): 2-1 and 2-2's are off the quicksand.
+- **Not built:** a pose of its own for the wall slide.
+- **Checks:** `smbg-tool checkpoints-smb2` enters each flag's area, touches it, loses a life, and checks he starts beside it (standing, flashing, the flag drawn up in the right place), and once untouched (the area's start). `smbg-tool moves-smb2` (a floor written into 1-1, and a spot cleared in a vertical area of 1-3: each move with the ability on and off, a shyguy and an Ostro landed on, sand dug, the side walls), and a rewind test with the moves in use. Not looked at: each level's routes.
 
 ### The survey and the rules (decided before it was built)
 Every area was mapped (`smbg-tool smb2-dump`) and each character's jumps measured (`smbg-tool smb2-jumps`), then checked for what the moves could reach or skip.

@@ -15,6 +15,7 @@ void fill(nes::Nes& n, nes::FrameCapture& c);
 namespace smb2_moves {  // abilities_smb2.cpp
 extern const std::vector<uint16_t> kPcs;
 void hook(void*, nes::Nes& n, uint16_t pc);
+void fill(nes::Nes& n, nes::FrameCapture& c);
 }  // namespace smb2_moves
 namespace {
 
@@ -601,7 +602,7 @@ void fill(Nes& n, nes::FrameCapture& c) {
 uint8_t nes_abilities(GameId game) {
     if (game == GameId::SMB1 || game == GameId::LostLevels) return kSpinJump | kWallJump | kGroundPound | kStepDown | kCheckpoints | kCarryShells | kHighBounce;
     if (game == GameId::SMB3) return kSpinJump | kWallJump | kGroundPound | kCheckpoints;
-    if (game == GameId::SMB2USA) return kSpinJump | kWallJump | kGroundPound;
+    if (game == GameId::SMB2USA) return kSpinJump | kWallJump | kGroundPound | kCheckpoints;
     return 0;
 }
 
@@ -634,6 +635,7 @@ void nes_set_ability_input(GameId game, Nes& nes, uint16_t buttons) {
 void nes_ability_fill(GameId game, Nes& nes, nes::FrameCapture& c) {
     c.extra_count = 0;
     if (game == GameId::SMB3 && nes.ppu().ability.mask) smb3_moves::fill(nes, c);
+    if (game == GameId::SMB2USA && nes.ppu().ability.mask) smb2_moves::fill(nes, c);
     if (game != GameId::SMB1 && game != GameId::LostLevels) return;
     smb::fill_clouds(nes, c);
     if (!(nes.ppu().ability.mask & kCheckpoints)) return;

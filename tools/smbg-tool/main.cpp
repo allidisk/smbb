@@ -85,6 +85,8 @@ int cmd_wide_log3(int argc, char** argv);
 int cmd_wide_far3(int argc, char** argv);
 int cmd_moves_smw(int argc, char** argv);
 int cmd_smb2_dump(int argc, char** argv);
+int cmd_smb2_area_shots(int argc, char** argv);
+int cmd_checkpoints_smb2(int argc, char** argv);
 int cmd_smb2_jumps(int argc, char** argv);
 int cmd_smb2_objects(int argc, char** argv);
 int cmd_smb2_subspace_coin(int argc, char** argv);
@@ -3058,6 +3060,8 @@ int main(int argc, char** argv) {
     if (cmd == "wide-survey2") return cmd_wide_survey2(argc, argv);
     if (cmd == "wide-start") return cmd_wide_start(argc, argv);
     if (cmd == "smb2-dump") return cmd_smb2_dump(argc, argv);
+    if (cmd == "smb2-area-shots") return cmd_smb2_area_shots(argc, argv);
+    if (cmd == "checkpoints-smb2") return cmd_checkpoints_smb2(argc, argv);
     if (cmd == "smb2-jumps") return cmd_smb2_jumps(argc, argv);
     if (cmd == "smb2-objects") return cmd_smb2_objects(argc, argv);
     if (cmd == "smb2-subspace-coin") return cmd_smb2_subspace_coin(argc, argv);

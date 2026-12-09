@@ -1075,7 +1075,7 @@ constexpr SettingRow kSettingRows[] = {
     {"GROUND POUND", &Settings::ground_pound, "Down in the air. Breaks bricks below when big, and hits blocks; digs sand in SMB2. SMB1, Lost Levels, SMB2, SMB3 and SMW (on Yoshi too)."},
     {"STEP-DOWN DAMAGE", &Settings::step_down, "A hit with the fire flower (or SMW's cape) leaves you big. SMB1, Lost Levels and SMW so far."},
     {"CHECKPOINT FLAGS", &Settings::checkpoints,
-     "A flag shows each level's checkpoint (drawn with Smooth Picture on). SMB3 gets new ones in its longer levels. SMB1, Lost Levels and SMB3 so far."},
+     "A flag shows each level's checkpoint (drawn with Smooth Picture on). SMB2 and SMB3 get new ones in their longest stretches. SMB1, Lost Levels, SMB2 and SMB3."},
     {"CARRY SHELLS", &Settings::carry_shells, "Hold Run to pick up a still shell, let go to kick it. SMB1 and Lost Levels so far."},
     {"HIGH BOUNCE", &Settings::high_bounce, "Hold jump as you land on an enemy to bounce as high as a jump. SMB1 (and spin jumps in the Lost Levels) so far."},
     {"FLUTTER JUMP", &Settings::flutter, "On Yoshi, keep holding jump as you start to fall: he kicks his legs, sinks a moment, then lifts a little higher. Once a jump. SMW."},

@@ -4,6 +4,7 @@
 //       Enters every area of every level (as wide-survey2 does) and writes its decoded tiles
 //       (cartridge RAM $6000, 15 x 16 tiles a page) to dir/L<level>_A<area>.txt: a header line,
 //       then one line of two-digit hex tile numbers per row.
+//   smbg-tool smb2-area-shots --out dir, smbg-tool checkpoints-smb2: the midway flags (below).
 //   smbg-tool smb2-jumps [--movie m]
 //       Each character's jumps on a flat floor written into 1-1: standing, running, and charged
 //       (ducking first); how high (px) and how far (px, until he's back down).
@@ -17,6 +18,8 @@
 
 #include "classic/core.hpp"
 #include "classic/movie.hpp"
+#include "miniz.h"
+#include "nes/compositor.hpp"
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
 
@@ -123,6 +126,179 @@ int cmd_smb2_dump(int argc, char** argv) {
         }
     std::printf("smb2-dump: %d areas\n", written);
     return written ? 0 : 1;
+}
+
+// smbg-tool smb2-area-shots --out dir [--min-pages n] [--only L:A] [--movie m]
+//     Every area of at least n pages (default 7) as one picture: the game enters it at each page
+//     in turn (as a door would) and the screens are put side by side (or one under another in a
+//     vertical area). dir/L<level>_A<area>.png.
+int cmd_smb2_area_shots(int argc, char** argv) {
+    std::string out, movie = "tests/movies/smb2u_crowds.smbgmov";
+    int min_pages = 7, only_l = -1, only_a = -1;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--out" && i + 1 < argc) out = argv[++i];
+        else if (a == "--movie" && i + 1 < argc) movie = argv[++i];
+        else if (a == "--min-pages" && i + 1 < argc) min_pages = std::atoi(argv[++i]);
+        else if (a == "--only" && i + 1 < argc) std::sscanf(argv[++i], "%d:%d", &only_l, &only_a);
+    }
+    if (out.empty()) return 2;
+    Smb2 g;
+    if (!g.open(movie)) return 77;
+    std::error_code ec;
+    fs::create_directories(out, ec);
+    std::set<uint64_t> seen;
+    int written = 0;
+    for (int level = 0; level < 20; ++level)
+        for (int area = 0; area < 10; ++area) {
+            if (only_l >= 0 && (level != only_l || area != only_a)) continue;
+            if (!g.enter(level, area)) continue;
+            const bool horiz = g.ram[0xEC] != 0;
+            const int pages = g.ram[0x053F] + 1;
+            if (pages < min_pages || pages > 10) continue;
+            uint64_t hash = horiz;
+            for (int a = 0x6000; a < 0x6000 + pages * 0xF0; ++a) hash = hash * 1099511628211u + g.rd(a);
+            if (!seen.insert(hash).second) continue;
+            const int w = horiz ? pages * 256 : 256, h = horiz ? 240 : pages * 240;
+            std::vector<uint32_t> img(size_t(w) * h, 0xFF000000u);
+            std::vector<uint32_t> px(256 * 240);
+            for (int p = 0; p < pages; ++p) {
+                g.core->restore(*g.start);
+                g.target = {level, area, p};
+                g.run(0);
+                g.ram[0x0627] = 1;
+                for (int wait = 0; wait < 60 && g.ram[0x0627]; ++wait) g.run(0);
+                for (int f = 0; f < 90; ++f) g.run(0);
+                g.core->nes_machine()->frame_rgba(px.data());
+                const int ox = horiz ? p * 256 : 0, oy = horiz ? 0 : p * 240;
+                for (int y = 0; y < 240; ++y)
+                    for (int x = 0; x < 256; ++x) img[size_t(oy + y) * w + ox + x] = px[size_t(y) * 256 + x];
+            }
+            char name[64];
+            std::snprintf(name, sizeof name, "L%02d_A%d.png", level, area);
+            size_t len = 0;
+            void* png = tdefl_write_image_to_png_file_in_memory_ex(img.data(), w, h, 4, &len, 6, MZ_FALSE);
+            if (!png) return 1;
+            FILE* f = std::fopen((fs::path(out) / name).string().c_str(), "wb");
+            if (f) std::fwrite(png, 1, len, f), std::fclose(f);
+            mz_free(png);
+            ++written;
+            std::printf("%s: world %d-%d, %s, %d pages\n", name, level / 3 + 1, level % 3 + 1, horiz ? "horizontal" : "vertical", pages);
+        }
+    std::printf("smb2-area-shots: %d areas\n", written);
+    return written ? 0 : 1;
+}
+
+// smbg-tool checkpoints-smb2 [--movie m] [--verbose]
+//     Each midway flag (abilities_smb2.cpp): the area is entered at the flag's screen, the player
+//     put by the flag (it goes up), then a life is lost: he must start again beside it, standing,
+//     flashing, and still be fine two seconds later. Once without touching it: the area's start.
+int cmd_checkpoints_smb2(int argc, char** argv) {
+    std::string movie = "tests/movies/smb2u_crowds.smbgmov";
+    bool verbose = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie = argv[++i];
+        else if (a == "--verbose") verbose = true;
+    }
+    Smb2 g;
+    if (!g.open(movie)) return 77;
+    const uint16_t bits = g.core->ability_bits(0x7F);
+    auto run = [&](uint16_t b) { g.run(uint16_t(b | bits)); };
+    struct Spot { int level, area, x, ground; const char* name; };
+    // (as kSpots in abilities_smb2.cpp)
+    const Spot spots[] = {
+        {3, 0, 1124, 160, "2-1"}, {4, 1, 1608, 160, "2-2"}, {5, 1, 1184, 160, "2-3"}, {6, 5, 1320, 112, "3-1"},
+        {7, 1, 1440, 208, "3-2"}, {8, 3, 128, 1584, "3-3 tower"}, {9, 0, 1336, 112, "4-1"}, {9, 1, 1120, 176, "4-1 second"},
+        {10, 1, 1280, 144, "4-2 bridge"}, {10, 2, 1392, 144, "4-2 whales"}, {11, 1, 1400, 96, "4-3 hill"}, {11, 3, 96, 928, "4-3 tower"},
+        {12, 1, 1272, 96, "5-1"}, {13, 1, 1340, 176, "5-2"}, {14, 1, 1480, 208, "5-3"}, {14, 4, 1392, 144, "5-3 dark"},
+        {15, 0, 1296, 208, "6-1"}, {16, 1, 1288, 128, "6-2"}, {17, 2, 1200, 96, "6-3 cave"}, {17, 3, 40, 1424, "6-3 vines"},
+        {18, 1, 1144, 176, "7-1"},
+    };
+    auto& ability = g.core->nes_machine()->ppu().ability;
+    smbg::nes::FrameCapture cap;
+    g.core->set_frame_capture(&cap);
+    // Into the area at a page, as a door would.
+    auto enter = [&](int level, int area, int page) {
+        g.core->restore(*g.start);
+        g.core->set_frame_capture(&cap);
+        g.target = {level, area, page};
+        run(0);
+        g.ram[0x0627] = 1;
+        for (int wait = 0; wait < 60 && g.ram[0x0627]; ++wait) run(0);
+        for (int f = 0; f < 90; ++f) run(0);
+        return g.ram[0x0531] == level && g.ram[0x0532] == area;
+    };
+    // A life lost (PlayerState 7, dying); back when he can move again. False if it never came.
+    auto lose_life = [&](int& lives_before) {
+        g.ram[0x04ED] = 3;
+        lives_before = 3;
+        g.ram[0x50] = 7;
+        // (falls off the screen: a life is lost)
+        bool down = false;
+        uint8_t areas = 0;
+        for (int f = 0; f < 900; ++f) {
+            run(0);
+            if (!down && g.ram[0x04ED] < lives_before) down = true, areas = g.ram[0x04AE];
+            if (down && g.ram[0x04AE] != areas) {  // the area starts again (its objects): he moves soon
+                for (int k = 0; k < 200 && g.ram[0x85] == 0; ++k) run(0);  // (flashing: placed)
+                return true;
+            }
+        }
+        return false;
+    };
+    int failures = 0;
+    for (size_t i = 0; i < sizeof spots / sizeof spots[0]; ++i) {
+        const Spot& s = spots[i];
+        const bool horizontal_guess = s.ground < 240;
+        const int page = horizontal_guess ? s.x >> 8 : std::max(0, (s.ground - 32) / 240);
+        std::string why;
+        // Drawn (an extra of 15 parts), and whether it's up.
+        auto flag = [&]() { return cap.extra_count >= 15 && cap.extra[0].flag ? (cap.extra[0].dim ? 1 : 2) : 0; };
+        if (!enter(s.level, s.area, page)) why = "not entered";
+        else if (flag() == 0) why = "the flag isn't shown";  // (down; up if he landed on it)
+        if (why.empty()) {  // by the flag, dropped onto the ground
+            const int x = s.x - 8, y = s.ground - 48;
+            g.ram[0x14] = uint8_t(x >> 8), g.ram[0x28] = uint8_t(x), g.ram[0x1E] = uint8_t(y >> 8), g.ram[0x32] = uint8_t(y);
+            g.ram[0x3C] = g.ram[0x46] = 0, g.ram[0x99] = 1;
+            for (int f = 0; f < 40; ++f) run(0);
+            if (ability.reached[0] != i + 1) why = "the flag didn't go up (reached " + std::to_string(ability.reached[0]) + ", at " + std::to_string(g.px()) + "," + std::to_string(g.py()) + ")";
+        }
+        int lives = 0, flash = 0;
+        if (why.empty() && !lose_life(lives)) why = "no new life";
+        if (why.empty()) {
+            flash = g.ram[0x85];
+            const int dx = g.px() + 8 - s.x, feet = g.py() + 32;
+            if (g.ram[0x0531] != s.level || g.ram[0x0532] != s.area) why = "another area";
+            else if (std::abs(dx) > 40) why = "started " + std::to_string(dx) + " px from the flag";
+            else if (flash == 0) why = "not flashing";
+            else if (flag() != 2) why = "the flag isn't shown up (" + std::to_string(flag()) + ")";
+            else if (((cap.extra[0].x - (s.x - 4 - (horizontal_guess ? smbg::nes::line_scroll(cap, 100).x : 0))) & 255) != 0)  // (as the picture is scrolled)
+                why = "the flag is drawn at " + std::to_string(cap.extra[0].x);
+        }
+        if (why.empty()) {
+            for (int f = 0; f < 120; ++f) run(0);
+            const int feet = g.py() + 32;
+            if (g.ram[0x50] != 0 || g.ram[0x04ED] != lives - 1) why = "lost again";
+            else if (g.ram[0x99] || std::abs(feet - s.ground) > 2) why = "not standing on the ground (feet " + std::to_string(feet) + ")";
+            // (Not where he started, necessarily: 6-3's cloud has a shyguy that pushes him while he flashes.)
+        }
+        if (verbose || !why.empty())
+            std::printf("  %-12s %s  x %d y %d flash %d\n", s.name, why.empty() ? "ok" : ("FAILED: " + why).c_str(), g.px(), g.py(), flash);
+        failures += !why.empty();
+    }
+    // Not touched: the area's own start (2-1, entered at its start).
+    {
+        int lives = 0;
+        std::string why;
+        if (!enter(3, 0, 0)) why = "not entered";
+        else if (!lose_life(lives)) why = "no new life";
+        else if (g.px() > 200) why = "started at " + std::to_string(g.px());
+        if (verbose || !why.empty()) std::printf("  %-12s %s  x %d\n", "untouched", why.empty() ? "ok" : ("FAILED: " + why).c_str(), g.px());
+        failures += !why.empty();
+    }
+    std::printf("checkpoints-smb2: %d flags, %d failed\n", int(sizeof spots / sizeof spots[0]), failures);
+    return failures ? 1 : 0;
 }
 
 int cmd_smb2_jumps(int argc, char** argv) {

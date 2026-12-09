@@ -35,8 +35,9 @@ int tilemap_at(const snes::BgRegs& b, int tx, int ty) {
 // The game keeps 16-bit positions for nearly everything and OAM x has 9 bits, so things need
 // only be let through: what's drawn, and where sprites appear and go. Interactions keep
 // looking at the original screen (SpriteOffscreenX $15A0,X is left alone).
-// Nothing is remembered from one frame to the next, so save states, rewind and run-ahead
-// need nothing from here.
+// Nothing is remembered from one frame to the next outside the game's own RAM (smoke's screen,
+// below, is kept in RAM the game doesn't use), so save states, rewind and run-ahead need nothing
+// from here.
 constexpr int kExt = 71, kView = 256 + 2 * kExt;  // always the widest view, whatever the window
 // GetDrawInfo in banks 1, 2, 3 and one of bank 2's own: CMP #$0180 (A, 16 bits: x on screen + 64).
 constexpr uint32_t kDraw[] = {0x01A388, 0x02D39B, 0x03B783, 0x02FCA2};
@@ -98,7 +99,174 @@ bool in_view(int x, int before, int after) {
     return x > left - before && x < left + kView + after;
 }
 
+// ---- Small effects ----------------------------------------------------------------------------
+// Brick pieces, splashes, smoke, block coins, bouncing blocks, score numbers and some of the
+// extended sprites draw themselves by an x on screen in 8 bits: some delete themselves when
+// their screen isn't the camera's, some only test the 8 bits (so one out in the extra space was
+// drawn a screen off, on the original screen). Each is let through out to the view's edges,
+// with the 9th x bit set as its size is stored; one outside the view is hidden.
+enum class Fx : uint8_t {
+    Hi,     // before SBC camera-x-high (deletes unless 0): made to pass
+    Edge,   // before CMP #imm on the 8-bit x (hides past it): passes (in view) or fails (not)
+    Store,  // the STA of that 8-bit x: put back as it was
+    Size,   // STA OAMTileSize,Y: the 9th x bit
+    Score,  // score numbers' right-edge test (CODE_02AE6F): ADC #$00 after PLP, made to give 0
+    Smoke,  // the smoke loop (LDA $17C0,X): smoke keeps 8 bits of x; its screen goes in free RAM
+};
+struct FxSite {
+    uint32_t pc;
+    Fx kind;
+    uint16_t lo, hi;        // the effect's x tables (by X); hi 0: smoke's own, kSmokeHi
+    uint16_t cam_lo, cam_hi;  // where the routine's camera x is (layer 1's, or copies of it)
+    uint32_t then_store, then_size;  // (Hi, Edge) the Store and Size hooks of the same drawing; (Size) a second one
+    uint8_t width;          // 16: drawn as two columns 8 px apart (not when they'd straddle an edge)
+};
+constexpr uint16_t kSmokeHi = 0x0F5E;  // 4 bytes: smoke's screen + 1 (0: not known). Free RAM.
+constexpr uint16_t kNone = 0;
+constexpr FxSite kFx[] = {
+    // Minor extended sprites (x $1808/$18EA): podoboo trail, Boo stream, splashes, brick pieces.
+    {0x028C7C, Fx::Hi, 0x1808, 0x18EA, 0x1A, 0x1B, 0, 0x028CB4, 0},
+    {0x028D0D, Fx::Hi, 0x1808, 0x18EA, 0x1A, 0x1B, 0, 0x028D3E, 0},
+    {0x028D57, Fx::Hi, 0x1808, 0x18EA, 0x1A, 0x1B, 0, 0, 0},
+    {0x028D97, Fx::Edge, 0x1808, 0x18EA, 0x1A, 0x1B, 0x028D9B, 0x028DCC, 0},
+    {0x028D9B, Fx::Store, 0, 0, 0, 0, 0, 0, 0},
+    {0x028F37, Fx::Hi, 0x1808, 0x18EA, 0x1A, 0x1B, 0, 0x028F83, 0},
+    {0x028FEB, Fx::Hi, 0x1808, 0x18EA, 0x1A, 0x1B, 0, 0x029029, 0},
+    // Extended sprites with routines of their own (x $171F/$1733): volcano lotus fire, cloud
+    // coins and Wiggler's flower, lava splashes, bones and baseballs; the puff of smoke.
+    {0x029B5F, Fx::Hi, 0x171F, 0x1733, 0x1A, 0x1B, 0, 0x029BA2, 0},
+    {0x029D0C, Fx::Hi, 0x171F, 0x1733, 0x1A, 0x1B, 0, 0x029D41, 0},
+    {0x029EAB, Fx::Hi, 0x171F, 0x1733, 0x1A, 0x1B, 0, 0x029EDF, 0},
+    {0x02A27C, Fx::Hi, 0x171F, 0x1733, 0x1A, 0x1B, 0, 0x02A2BB, 0},
+    {0x02A372, Fx::Edge, 0x171F, 0x1733, 0x1A, 0x1B, 0x02A376, 0x02A3A7, 0},
+    {0x02A376, Fx::Store, 0, 0, 0, 0, 0, 0, 0},
+    // Bouncing blocks (x $16A5/$16AD; camera copies $03/$05).
+    {0x029229, Fx::Hi, 0x16A5, 0x16AD, 0x03, 0x05, 0, 0x02925E, 0},
+    // Coins out of blocks (x $17E0/$17EC; camera $03 and, for layer 1, $1B).
+    {0x029A2F, Fx::Edge, 0x17E0, 0x17EC, 0x03, 0x1B, 0x029A33, 0x029A60, 0},
+    {0x029A33, Fx::Store, 0, 0, 0, 0, 0, 0, 0},
+    // Score numbers (x $16ED/$16F3; camera copies $04/$05), two tiles side by side.
+    {0x02AE7F, Fx::Score, 0x16ED, 0x16F3, 0x04, 0x05, 0, 0, 16},
+    {0x02AE8B, Fx::Hi, 0x16ED, 0x16F3, 0x04, 0x05, 0, 0x02AEEE, 16},
+    // Smoke (x $17C8 and kSmokeHi): puffs and the contact star (two columns).
+    {0x0296C0, Fx::Smoke, 0, 0, 0, 0, 0, 0, 0},
+    {0x02970A, Fx::Edge, 0x17C8, kNone, 0x1A, 0x1B, 0x02970E, 0x029746, 0},
+    {0x02970E, Fx::Store, 0, 0, 0, 0, 0, 0, 0},
+    {0x029753, Fx::Edge, 0x17C8, kNone, 0x1A, 0x1B, 0x029757, 0x02978F, 0},
+    {0x029757, Fx::Store, 0, 0, 0, 0, 0, 0, 0},
+    {0x0297BA, Fx::Edge, 0x17C8, kNone, 0x1A, 0x1B, 0x0297BE, 0x02982B, 16},
+    {0x0297BE, Fx::Store, 0, 0, 0, 0, 0, 0, 0},
+    {0x029840, Fx::Edge, 0x17C8, kNone, 0x1A, 0x1B, 0x029844, 0x0298B1, 16},  // (boss rooms)
+    {0x029844, Fx::Store, 0, 0, 0, 0, 0, 0, 0},
+    // The size stores.
+    {0x028CB4, Fx::Size}, {0x028D3E, Fx::Size}, {0x028DCC, Fx::Size}, {0x028F83, Fx::Size}, {0x029029, Fx::Size},
+    {0x029BA2, Fx::Size}, {0x029D41, Fx::Size}, {0x029EDF, Fx::Size}, {0x02A2BB, Fx::Size}, {0x02A3A7, Fx::Size},
+    {0x02925E, Fx::Size}, {0x029A60, Fx::Size, 0, 0, 0, 0, 0, 0x029AA0}, {0x029AA0, Fx::Size}, {0x02AEEE, Fx::Size}, {0x029746, Fx::Size}, {0x02978F, Fx::Size},
+    {0x0298B1, Fx::Size}, {0x02982B, Fx::Size},
+};
+// The instruction each kind is hooked on, to check the code is the expected one.
+bool fx_code(const FxSite& s) {
+    const uint8_t op = rt816::peek(s.pc);
+    switch (s.kind) {
+        case Fx::Hi: return op == 0xE5 && rt816::peek(s.pc + 1) == s.cam_hi;    // SBC dp
+        case Fx::Edge: return op == 0xC9;                                       // CMP #imm
+        case Fx::Store: return op == 0x99 || op == 0x85;                        // STA a,Y / dp
+        case Fx::Size: return op == 0x99 && (rt816::peek(s.pc + 2) == 0x04);    // STA $04xx,Y
+        case Fx::Score: return op == 0x69 && rt816::peek(s.pc + 1) == 0x00;     // ADC #$00
+        case Fx::Smoke: return op == 0xBD && rt816::peek(s.pc + 1) == 0xC0 && rt816::peek(s.pc + 2) == 0x17;
+    }
+    return false;
+}
+uint32_t g_fx_store = 0, g_fx_size = 0;  // within one effect's drawing: hooks still to act
+uint8_t g_fx_a = 0;                       // the 8-bit x, while an edge test is made to pass
+// A smoke's screen, when it's first seen: of the places its 8 bits allow in or near the view,
+// the one nearest to something that makes smoke (Mario, a sprite, an extended sprite); a tie
+// goes to the original screen.
+int smoke_screen(int lo) {
+    const uint8_t* w = W();
+    const int left = view_left(), l1 = layer1_x();
+    std::vector<int> near{w[0x94] | w[0x95] << 8};
+    for (int i = 0; i < 12; ++i)
+        if (w[0x14C8 + i]) near.push_back(w[0xE4 + i] | w[0x14E0 + i] << 8);
+    for (int i = 0; i < 10; ++i)
+        if (w[0x170B + i]) near.push_back(w[0x171F + i] | w[0x1733 + i] << 8);
+    int best = (l1 + uint8_t(lo - w[0x1A])) >> 8, best_d = 1 << 30;
+    for (int k = 0; k < 0x20; ++k) {
+        const int p = k << 8 | lo;
+        if (p < left - 32 || p >= left + kView + 32) continue;
+        int d = 1 << 30;
+        for (int q : near) d = std::min(d, std::abs(q - p));
+        const bool own = p >= l1 && p < l1 + 256;
+        if (d < best_d || (d == best_d && own)) best = k, best_d = d;
+    }
+    return best;
+}
+// Returns true if pc is one of the effects' hooks.
+bool fx_hook(uint32_t pc) {
+    const FxSite* s = nullptr;
+    for (const FxSite& f : kFx)
+        if (f.pc == pc) s = &f;
+    if (!s) return false;
+    uint8_t* w = W();
+    const int x = rt816::cpu_x() & 0xFF;
+    if (!fx_code(*s) || !in_any_level()) {
+        g_fx_store = g_fx_size = 0;
+        return true;
+    }
+    switch (s->kind) {
+        case Fx::Store:
+            if (g_fx_store == pc) a8() = g_fx_a;
+            g_fx_store = 0;
+            return true;
+        case Fx::Size:
+            if (g_fx_size == pc) a8() |= 1, g_fx_size = s->then_size;  // (a coin is drawn twice)
+            else g_fx_size = 0;
+            return true;
+        case Fx::Smoke:
+            if (x < 4) {
+                if (!w[0x17C0 + x]) w[kSmokeHi + x] = 0;
+                else if (!w[kSmokeHi + x]) w[kSmokeHi + x] = uint8_t(smoke_screen(w[0x17C8 + x]) + 1);
+            }
+            return true;
+        default: break;
+    }
+    g_fx_store = g_fx_size = 0;
+    // Where it is, against the camera this code uses (only layer 1's is moved for the view).
+    const int cam = w[s->cam_lo] | w[s->cam_hi] << 8;
+    if (cam != (w[0x1A] | w[0x1B] << 8)) return true;
+    int hi;
+    if (s->hi != kNone) hi = w[s->hi + x];
+    else if (x < 4 && w[kSmokeHi + x]) hi = w[kSmokeHi + x] - 1;
+    else return true;  // (smoke not seen yet: the game's own way)
+    const int pos = w[s->lo + x] | hi << 8, rel = pos - cam;
+    if (rel >= 0 && rel < 256) return true;  // on the original screen: as it was
+    const int left = view_left();
+    const bool shown = pos > left - 16 && pos < left + kView && !(rel < 0 && rel > -s->width);
+    switch (s->kind) {
+        case Fx::Hi:
+            if (!shown) return true;  // (deleted, as before)
+            a8() = uint8_t(w[s->cam_hi] + (w[s->lo + x] >= w[s->cam_lo] ? 0 : 1));
+            g_fx_size = s->then_size;
+            return true;
+        case Fx::Edge:
+            if (!shown) {
+                a8() = 0xFF;  // hidden (it was drawn a screen off)
+                return true;
+            }
+            g_fx_a = a8();
+            a8() = 0;
+            g_fx_store = s->then_store, g_fx_size = s->then_size;
+            return true;
+        case Fx::Score:
+            // A = 0 - (carry of x + 12): the sum is 0, "on this screen".
+            if (shown) a8() = w[s->lo + x] + 12 > 255 ? 0xFF : 0;
+            return true;
+        default: return true;
+    }
+}
+
 void hook(void*, uint32_t pc) {
+    if (fx_hook(pc)) return;
     uint8_t* w = W();
     const int x = rt816::cpu_x() & 0xFF;
     for (uint32_t d : kDraw)
@@ -229,8 +397,10 @@ void smw_set_widescreen(bool on) {
     g_sweep = g_ext_out = g_launch_out = g_far = false;
     g_dir_was = -1;
     g_gone_hi = 0;
+    g_fx_store = g_fx_size = 0;
     std::vector<uint32_t> pcs{kSpawnDir, kSpawn, kSpawnCmp, kSweepOn, kSweepOff, kExtOff, kExtSize, kRingGone};
     for (uint32_t a : kDraw) pcs.push_back(a);
+    for (const FxSite& f : kFx) pcs.push_back(f.pc);
     for (int k = 0; k < 3; ++k) pcs.push_back(kGoneLo[k]), pcs.push_back(kGoneHi[k]);
     for (int k = 0; k < 2; ++k) pcs.push_back(kLaunchOff[k]), pcs.push_back(kLaunchEdge[k]);
     rt816::set_wide_hooks(on ? pcs : std::vector<uint32_t>{}, on ? &hook : nullptr);

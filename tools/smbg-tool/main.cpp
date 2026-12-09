@@ -78,6 +78,7 @@ int cmd_moves(int argc, char** argv);
 int cmd_pose_sheet(int argc, char** argv);
 int cmd_wide_firew(int argc, char** argv);
 int cmd_wide_clustersw(int argc, char** argv);
+int cmd_wide_effectsw(int argc, char** argv);
 int cmd_wide_fire(int argc, char** argv);
 int cmd_wide_fire3(int argc, char** argv);
 int cmd_wide_effects3(int argc, char** argv);
@@ -3064,6 +3065,7 @@ int main(int argc, char** argv) {
     if (cmd == "wide-effects3") return cmd_wide_effects3(argc, argv);
     if (cmd == "wide-firew") return cmd_wide_firew(argc, argv);
     if (cmd == "wide-clustersw") return cmd_wide_clustersw(argc, argv);
+    if (cmd == "wide-effectsw") return cmd_wide_effectsw(argc, argv);
     if (cmd == "wide-fire") return cmd_wide_fire(argc, argv);
     if (cmd == "wide-survey") return cmd_wide_survey(argc, argv);
     if (cmd == "wide-survey2") return cmd_wide_survey2(argc, argv);

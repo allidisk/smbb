@@ -6,6 +6,7 @@
 //       back old columns survive. --png-at saves frame F's whole nametable plane, with the
 //       visible 256 px outlined.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -996,6 +997,130 @@ int cmd_wide_clustersw(int argc, char** argv) {
     failed += !candles_ok;
     std::printf("wide-clustersw%s: level 01F, candles marked in %d of %d wide frames, flames drawn %d times: %s\n", patch ? "" : " (no patches)", marked, frames,
                 flames, candles_ok ? "ok" : "FAILED");
+    return failed ? 1 : 0;
+}
+
+// smbg-tool wide-effectsw --movie m [--no-patch]
+//     SMW's small effects in the wide view. In the recording's first level, each kind is started
+//     at screen x 300 (past the original screen), -40 (before it) and 100 (on it). Two frames
+//     on, the sprites it adds (against the same frames without it) must be near that place, by
+//     their 9-bit x, and none a screen off on the original screen.
+int cmd_wide_effectsw(int argc, char** argv) {
+    bool patch = true;
+    std::string movie_path;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--no-patch") patch = false;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    smbg::Movie mv;
+    if (!mv.load(movie_path, &err)) return 2;
+    const fs::path saves = fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-effectsw";
+    std::error_code ec;
+    fs::remove_all(saves, ec);
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, saves, true, &err);
+    if (!core) return 77;
+    if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);
+    if (patch) core->set_widescreen(true);
+    static smbg::snes::FrameCapture cap;
+    core->set_snes_capture(&cap);
+    core->power();
+    uint8_t* w = smbg::rt816::wram();
+    auto run = [&](uint16_t b) {
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+    };
+    size_t f = 0;
+    for (; f < mv.frames.size() && !(w[0x0100] == 0x14 && w[0x5E] > 4); ++f) run(mv.frames[f].buttons);
+    for (int k = 0; k < 30; ++k) run(1 << 7);
+    for (int k = 0; k < 150; ++k) {
+        w[0x1497] = 0x40;
+        run(uint16_t((1 << 7) | (1 << 1)));
+    }
+    for (int k = 0; k < 20; ++k) run(0);  // (standing)
+    const auto base = core->snapshot();
+    struct Kind {
+        const char* name;
+        void (*start)(uint8_t* w, int x, int y);
+        bool source = false;  // smoke: something there that makes it (its screen is told by what's near)
+    };
+    const Kind kinds[] = {
+        {"brick piece", [](uint8_t* w, int x, int y) {
+             w[0x17F0] = 1, w[0x1808] = uint8_t(x), w[0x18EA] = uint8_t(x >> 8), w[0x17FC] = uint8_t(y), w[0x1814] = uint8_t(y >> 8);
+             w[0x182C] = 0, w[0x1820] = 0xF8, w[0x1850] = 0;
+         }},
+        {"score (200)", [](uint8_t* w, int x, int y) {
+             w[0x16E1] = 2, w[0x16ED] = uint8_t(x), w[0x16F3] = uint8_t(x >> 8), w[0x16E7] = uint8_t(y), w[0x16F9] = uint8_t(y >> 8);
+             w[0x16FF] = 0x30, w[0x1705] = 0;
+         }},
+        {"smoke puff", [](uint8_t* w, int x, int y) {
+             w[0x17C0] = 1, w[0x17C8] = uint8_t(x), w[0x17C4] = uint8_t(y), w[0x17CC] = 0x1B;
+         }, true},
+        {"contact star", [](uint8_t* w, int x, int y) {
+             w[0x17C0] = 2, w[0x17C8] = uint8_t(x), w[0x17C4] = uint8_t(y), w[0x17CC] = 0x08;
+         }, true},
+        {"puff (extended)", [](uint8_t* w, int x, int y) {
+             w[0x170B] = 1, w[0x171F] = uint8_t(x), w[0x1733] = uint8_t(x >> 8), w[0x1715] = uint8_t(y), w[0x1729] = uint8_t(y >> 8);
+             w[0x176F] = 0x0F;
+         }},
+        {"bouncing block", [](uint8_t* w, int x, int y) {
+             w[0x1699] = 1, w[0x16A5] = uint8_t(x), w[0x16AD] = uint8_t(x >> 8), w[0x16A1] = uint8_t(y), w[0x16A9] = uint8_t(y >> 8);
+             w[0x16B1] = 0xC0, w[0x16B5] = 0, w[0x16C5] = 8, w[0x16C9] = 0, w[0x1901] = 0;
+         }},
+        {"block coin", [](uint8_t* w, int x, int y) {
+             w[0x17D0] = 1, w[0x17E0] = uint8_t(x), w[0x17EC] = uint8_t(x >> 8), w[0x17D4] = uint8_t(y), w[0x17E8] = uint8_t(y >> 8);
+             w[0x17D8] = 0xD0, w[0x17E4] = 0;
+         }},
+    };
+    // The sprites drawn after two frames: (9-bit x as signed, y, tile).
+    auto drawn = [&]() {
+        std::vector<std::array<int, 3>> v;
+        for (const auto& s : cap.oam) {
+            if (s.y >= 224 && s.y < 240) continue;
+            const int sx = s.x >= 512 - 160 ? int(s.x) - 512 : int(s.x);
+            v.push_back({sx, s.y, s.character});
+        }
+        return v;
+    };
+    int failed = 0;
+    for (const Kind& kd : kinds) {
+        for (int rel : {300, -40, 100}) {
+            core->restore(*base);
+            core->set_snes_capture(&cap);
+            const int l1 = w[0x1A] | w[0x1B] << 8, ly = w[0x1C] | w[0x1D] << 8;
+            const int y = (w[0x96] | w[0x97] << 8) - 40;
+            const int x = l1 + rel;
+            auto koopa = [&] {  // (a green Koopa, about to be set up, at the place)
+                w[0x9E + 5] = 4, w[0x14C8 + 5] = 1, w[0x161A + 5] = 0xFF;
+                w[0xE4 + 5] = uint8_t(x), w[0x14E0 + 5] = uint8_t(x >> 8), w[0xD8 + 5] = uint8_t(y + 16), w[0x14D4 + 5] = uint8_t((y + 16) >> 8);
+            };
+            if (kd.source) koopa();
+            kd.start(w, x, y);
+            for (int k = 0; k < 2; ++k) w[0x1497] = 0x40, run(0);
+            const auto with = drawn();
+            core->restore(*base);
+            core->set_snes_capture(&cap);
+            if (kd.source) koopa();
+            for (int k = 0; k < 2; ++k) w[0x1497] = 0x40, run(0);
+            const auto without = drawn();
+            int near = 0, wrong = 0;
+            std::string seen;
+            for (const auto& e : with) {
+                if (std::find(without.begin(), without.end(), e) != without.end()) continue;
+                seen += " " + std::to_string(e[0]);
+                if (std::abs(e[0] - rel) <= 24 && std::abs(e[1] - (y - ly)) <= 40) ++near;
+                else if (rel < 0 || rel >= 256 ? (e[0] >= 0 && e[0] < 256) : true) ++wrong;
+            }
+            // (Out in the extra space nothing must be on the original screen; on it, it must show.)
+            const bool ok = wrong == 0 && near > 0;
+            failed += !ok;
+            std::printf("wide-effectsw%s: %-16s at screen x %4d: %d near, %d elsewhere (x:%s): %s\n", patch ? "" : " (no patches)", kd.name, rel, near, wrong,
+                        seen.empty() ? " none" : seen.c_str(), ok ? "ok" : "FAILED");
+        }
+    }
     return failed ? 1 : 0;
 }
 

@@ -22,6 +22,7 @@
 #include "nes/nes.hpp"
 #include "rom/importer.hpp"
 #include "runtime/snes/runner.hpp"
+#include "snes/capture.hpp"
 
 namespace fs = std::filesystem;
 
@@ -878,6 +879,124 @@ int cmd_wide_firew(int argc, char** argv) {
     std::printf("wide-firew%s: Koopa at screen x %d; %d fireballs, farthest at screen x %d; %s (sprite %02X state %02X after %d frames)\n", patch ? "" : " (no patches)", at,
                 thrown, reached, hit < 0 ? "never changed" : "changed", hit_id, hit_state, hit);
     return thrown > 0 && hit_id == 0x21 ? 0 : 1;  // (a fireball makes it a coin)
+}
+
+// smbg-tool wide-clustersw --movie m [--no-patch]
+//     SMW's cluster sprites in the wide view. Level 013 (a Boo ring centred at x 416): walking in
+//     from the start, the ring is there whenever one of its Boos can be in view (the game removes
+//     it 128 px past the original screen, so it came late). Level 01F: the candle flames are
+//     marked to go on to the view's edges.
+namespace {
+int g_clusters_level = -1;
+}
+int cmd_wide_clustersw(int argc, char** argv) {
+    bool patch = true;
+    std::string movie_path;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--movie" && i + 1 < argc) movie_path = argv[++i];
+        else if (a == "--no-patch") patch = false;
+    }
+    const smbg::RomSet roms = smbg::import_roms(smbg::default_search_dirs(fs::current_path(), fs::current_path()));
+    std::string err;
+    smbg::Movie mv;
+    if (!mv.load(movie_path, &err)) return 2;
+    const fs::path saves = fs::temp_directory_path() / "SuperMarioBeginnings" / "wide-clustersw";
+    std::error_code ec;
+    fs::remove_all(saves, ec);
+    auto core = smbg::make_classic_core(roms, smbg::GameId::SMW, saves, true, &err);
+    if (!core) return 77;
+    if (!mv.save_ram.empty()) core->load_save_ram(mv.save_ram);
+    if (patch) core->set_widescreen(true);
+    static smbg::snes::FrameCapture cap;
+    core->set_snes_capture(&cap);
+    core->power();
+    uint8_t* w = smbg::rt816::wram();
+    auto run = [&](uint16_t b) {
+        core->set_buttons(b);
+        core->run_frame();
+        core->audio().clear();
+    };
+    // Up to the overworld, where the recording enters its first level.
+    size_t enter = 0;
+    auto start = core->snapshot();
+    for (size_t f = 0; f < mv.frames.size(); ++f) {
+        const int before = w[0x0100];
+        run(mv.frames[f].buttons);
+        if (before == 0x0E && w[0x0100] == 0x0F) {
+            enter = f;
+            break;
+        }
+    }
+    if (!enter) return 2;
+    // (The level number the game looks up, $05D8B9, is the one asked for.)
+    smbg::rt816::set_pc_hooks(
+        {0x05D8B9},
+        [](void*, uint32_t) {
+            if (g_clusters_level < 0) return;
+            smbg::rt816::wram()[0x0E] = uint8_t(g_clusters_level);
+            smbg::rt816::wram()[0x0F] = uint8_t(g_clusters_level >> 8);
+        },
+        nullptr);
+    auto into = [&](int level) {
+        core->restore(*start);
+        core->set_snes_capture(&cap);
+        g_clusters_level = level;
+        for (size_t f = 0; f <= enter; ++f) run(mv.frames[f].buttons);
+        // (Through a castle or ghost house entrance into the level itself.)
+        for (int k = 0, in = 0; k < 1500 && in < 30; ++k) {
+            run(0);
+            in = w[0x0100] == 0x14 ? in + 1 : 0;
+        }
+        g_clusters_level = -1;
+        return w[0x0100] == 0x14;
+    };
+    int failed = 0;
+    if (!into(0x013)) {
+        std::printf("wide-clustersw: level 013 didn't load\n");
+        return 1;
+    }
+    int in_view = 0, missing = 0, present = 0;
+    for (int k = 0; k < 400 && w[0x0100] == 0x14; ++k) {
+        w[0x1497] = 0x40;  // not hurt
+        run(uint16_t(1 << 7));  // walking right
+        smbg::snes::WideView v;
+        v.level_x = w[0x1A] | w[0x1B] << 8;
+        v.level_w = w[0x5E] * 256;
+        const int left = v.view_left(71), centre = 416;
+        bool ring = false;
+        for (int i = 0; i < 20; ++i) ring |= w[0x1892 + i] == 4;
+        present += ring;
+        if (std::getenv("SMBG_CLUSTERS_DEBUG") && k % 40 == 0)
+            std::printf("  frame %d: camera %d view %d mario %d screens %d dir %d slots used %d/%02X rings %d clusters %d ring %d\n", k, int(v.level_x), left, w[0x94] | w[0x95] << 8, w[0x5E],
+                        w[0x55], [&] { int n = 0; for (int i = 0; i < 12; ++i) n += w[0x14C8 + i] != 0; return n; }(), w[0x1692], w[0x18BA], [&] { int n = 0; for (int i = 0; i < 20; ++i) n += w[0x1892 + i] != 0; return n; }(), ring);
+        if (centre + 80 > left && centre - 80 < left + 398) {
+            ++in_view;
+            missing += !ring;
+        }
+    }
+    const bool ring_ok = in_view > 50 && missing == 0;
+    failed += !ring_ok;
+    std::printf("wide-clustersw%s: level 013, Boo ring: %d frames where it reaches the view, missing in %d (there in %d): %s\n", patch ? "" : " (no patches)",
+                in_view, missing, present, ring_ok ? "ok" : "FAILED");
+    if (!into(0x01F)) {
+        std::printf("wide-clustersw: level 01F didn't load\n");
+        return 1;
+    }
+    int frames = 0, marked = 0, flames = 0;
+    for (int k = 0; k < 200 && w[0x0100] == 0x14; ++k) {
+        w[0x1497] = 0x40;
+        run(0);
+        if (!cap.wide.valid) continue;
+        ++frames;
+        marked += cap.wide.l2_sprites_first == 124 && cap.wide.l2_sprites_last == 127;
+        for (int i = 124; i < 128; ++i) flames += cap.oam[size_t(i)].y < 224;
+    }
+    const bool candles_ok = frames > 100 && marked == frames && flames > 0;
+    failed += !candles_ok;
+    std::printf("wide-clustersw%s: level 01F, candles marked in %d of %d wide frames, flames drawn %d times: %s\n", patch ? "" : " (no patches)", marked, frames,
+                flames, candles_ok ? "ok" : "FAILED");
+    return failed ? 1 : 0;
 }
 
 // smbg-tool wide-far3

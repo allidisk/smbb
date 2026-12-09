@@ -715,6 +715,8 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
         }
         // (The item box's sprite is part of the status bar.)
         if (wide && !(s.x == 0x78 && s.y <= 0x10)) x -= shift;
+        const bool on_l2 = wide && i >= C.wide.l2_sprites_first && i <= C.wide.l2_sprites_last;
+        if (on_l2) x += shift - shift * C.wide.rate2;  // (they move with layer 2)
         sprites[i].x = float(x);
         sprites[i].y = float(y);
         sprites[i].attr = uint32_t(s.character) | uint32_t(s.nameselect) << 8 | uint32_t(s.vflip) << 9 | uint32_t(s.hflip) << 10 |
@@ -730,6 +732,16 @@ void EnhancedSnesView::draw(SDL_Renderer* r, const SDL_FRect& dst, double alpha,
                 if (extra >= kSprites || at + c.w <= -ext || at >= 256 + ext || (at > -16 && at < 256)) continue;
                 sprites[extra] = sprites[i];
                 sprites[extra].x = float(x + off);
+                spans[extra] = spans[i];
+                ++extra;
+            }
+        // Sprites placed by layer 2 a screen at a time: a screen further on, to the view's edges.
+        if (on_l2 && c.shown && c.x > -16 && c.x < 256)
+            for (int off : {-256, 256}) {
+                const double at = x + off;  // (in the picture, less ext)
+                if (extra >= kSprites || at + c.w <= -ext || at >= 256 + ext) continue;
+                sprites[extra] = sprites[i];
+                sprites[extra].x = float(at);
                 spans[extra] = spans[i];
                 ++extra;
             }

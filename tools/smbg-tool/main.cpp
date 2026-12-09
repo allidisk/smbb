@@ -77,6 +77,7 @@ int cmd_wide_start(int argc, char** argv);
 int cmd_moves(int argc, char** argv);
 int cmd_pose_sheet(int argc, char** argv);
 int cmd_wide_firew(int argc, char** argv);
+int cmd_wide_clustersw(int argc, char** argv);
 int cmd_wide_fire(int argc, char** argv);
 int cmd_wide_fire3(int argc, char** argv);
 int cmd_wide_effects3(int argc, char** argv);
@@ -2243,7 +2244,7 @@ int cmd_snes_compose_test(int argc, char** argv) {
     smbg::snes::libretro_palette(pal.data());
     std::vector<uint16_t> composed(256 * 224);
     std::vector<int> raw_hist(225);
-    int same = 0, bad = 0, first_bad = -1, worst = 0, compared = 0;
+    int same = 0, bad = 0, first_bad = -1, worst = 0, compared = 0, spotlight = 0;
     for (int f = 0; f < frames; ++f) {
         const auto& in = input[size_t(f)];
         if (in.flags & smbg::MovieFrame::kReset) core->reset();
@@ -2255,6 +2256,12 @@ int cmd_snes_compose_test(int argc, char** argv) {
         // bsnes writes every pixel twice across and every line twice down (512x448).
         const int sx = v.width / 256, sy = v.height / 224;
         if (sx < 1 || sy < 1) continue;
+        // (The spotlight, recompiled: the capture's window is opened on purpose, for the enhanced
+        // renderer's own circle, so the PPU's picture can't match. Those frames are left out.)
+        if (cap.iris.phase != 0) {
+            ++spotlight;
+            continue;
+        }
         ++compared;
         if (const char* e = std::getenv("SMBG_SNES_DUMP")) {  // "frame:line": that line's registers
             int df = -1, dl = -1;
@@ -2316,6 +2323,7 @@ int cmd_snes_compose_test(int argc, char** argv) {
         if (raw_hist[size_t(y)]) std::printf(" %d:%d", y, raw_hist[size_t(y)]);
     std::printf("\nsnes-compose-test: %d of %d frames identical to the PPU", same, compared);
     if (bad) std::printf(" (%d differ, worst %d pixels; first at frame %d)", bad, worst, first_bad);
+    if (spotlight) std::printf("; %d with the spotlight left out", spotlight);
     std::printf("\n");
     return bad ? 1 : 0;
 }
@@ -3055,6 +3063,7 @@ int main(int argc, char** argv) {
     if (cmd == "checkpoints3") return cmd_checkpoints3(argc, argv);
     if (cmd == "wide-effects3") return cmd_wide_effects3(argc, argv);
     if (cmd == "wide-firew") return cmd_wide_firew(argc, argv);
+    if (cmd == "wide-clustersw") return cmd_wide_clustersw(argc, argv);
     if (cmd == "wide-fire") return cmd_wide_fire(argc, argv);
     if (cmd == "wide-survey") return cmd_wide_survey(argc, argv);
     if (cmd == "wide-survey2") return cmd_wide_survey2(argc, argv);

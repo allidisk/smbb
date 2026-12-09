@@ -268,7 +268,7 @@ int cmd_checkpoints_smb2(int argc, char** argv) {
         if (why.empty() && !lose_life(lives)) why = "no new life";
         if (why.empty()) {
             flash = g.ram[0x85];
-            const int dx = g.px() + 8 - s.x, feet = g.py() + 32;
+            const int dx = g.px() + 8 - s.x;
             if (g.ram[0x0531] != s.level || g.ram[0x0532] != s.area) why = "another area";
             else if (std::abs(dx) > 40) why = "started " + std::to_string(dx) + " px from the flag";
             else if (flash == 0) why = "not flashing";

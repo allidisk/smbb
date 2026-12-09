@@ -241,8 +241,17 @@ int smw_survey(SDL_Renderer* r, smbg::EnhancedSnesView& view, smbg::ClassicCore&
         uint8_t was[12] = {};
         int was_x[12] = {};
         const bool vertical = w[0x5B] & 1, l2_level = (w[0x5B] & 0x80) != 0;
-        int scroll_cmd = 0;
-        for (int f = 0; f < 420 && w[0x0100] == 0x14; ++f) {
+        int scroll_cmd = 0, clusters = 0;  // (cluster sprite kinds seen, $1892: bit per kind)
+        int entered = 0;  // (a castle or ghost house entrance goes on into the level itself)
+        for (int f = 0; f < 420; ++f) {
+            if (w[0x0100] != 0x14) {
+                if (entered++ || !std::getenv("SMBG_SURVEY_ENTER")) break;
+                g_survey_level = level;
+                for (int k = 0; k < 600 && w[0x0100] != 0x14; ++k) run(0);
+                g_survey_level = -1;
+                if (w[0x0100] != 0x14) break;
+            }
+            for (int i = 0; i < 20; ++i) clusters |= w[0x1892 + i] < 16 ? 1 << w[0x1892 + i] : 0;
             w[0x1497] = 0x40;  // flashing: not hurt
             w[0x0DBE] = 5;
             const int l1 = w[0x1A] | w[0x1B] << 8;
@@ -278,21 +287,30 @@ int smw_survey(SDL_Renderer* r, smbg::EnhancedSnesView& view, smbg::ClassicCore&
                 for (int i = 0; i < 128; ++i)
                     std::printf("  sprite %d: x %d y %d tile %02X attr %02X, D9B %02X\n", i, w[0x200 + i * 4] | (w[0x420 + i] & 1) << 8, w[0x201 + i * 4],
                                 w[0x202 + i * 4], w[0x203 + i * 4], w[0x0D9B]);
-            if (f == 200 && !prefix.empty()) {
+            // (SMBG_SURVEY_EVERY=n: a picture every n frames, <prefix>_<level>_<frame>.png)
+            const char* every = std::getenv("SMBG_SURVEY_EVERY");
+            const int n_every = every ? std::atoi(every) : 0;
+            if ((n_every > 0 ? f % n_every == 0 : f == 200) && !prefix.empty()) {
                 SDL_SetRenderTarget(r, wt);
                 view.draw(r, all, 1.0, 0, 224);
                 if (SDL_Surface* s = SDL_RenderReadPixels(r, nullptr)) {
-                    char name[16];
-                    std::snprintf(name, sizeof name, "_%03X.png", level);
+                    char name[24];
+                    if (n_every > 0) std::snprintf(name, sizeof name, "_%03X_%03d.png", level, f);
+                    else std::snprintf(name, sizeof name, "_%03X.png", level);
                     SDL_SavePNG(s, (prefix + name).c_str());
                     SDL_DestroySurface(s);
                 }
                 SDL_SetRenderTarget(r, nullptr);
             }
         }
-        std::printf("level %03X:%s%s%s%s mode $%02X  frames %d wide %3d%% black sides %3d%%  sprites outside %d  appeared there %d  vanished there %d  10+ slots %d\n",
+        std::printf("level %03X:%s%s%s%s mode $%02X  frames %d wide %3d%% black sides %3d%%  sprites outside %d  appeared there %d  vanished there %d  10+ slots %d",
                     level, vertical ? " VERTICAL" : "", l2_level ? " LAYER2" : "", scroll_cmd ? " SCROLL" : "", w[0x0D9B] ? " BOSS" : "",
                     w[0x1925], seen, seen ? wide * 100 / seen : 0, seen ? pillar * 100 / seen : 0, out_sprites, pop_in, pop_out, full);
+        clusters &= ~1;
+        if (clusters) std::printf("  clusters");
+        for (int k = 1; k < 16; ++k)
+            if (clusters >> k & 1) std::printf(" %d", k);
+        std::printf("\n");
         std::fflush(stdout);
     }
     std::printf("survey: %d levels\n", levels);
@@ -787,7 +805,7 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> composed(256 * 224);
     SDL_Texture* target = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, 1024, 896);
     const SDL_FRect full{0, 0, 1024, 896};
-    int same = 0, limited = 0, bad = 0, first_bad = -1, worst = 0, compared = 0, m7_frames = 0, m7_saved = 0;
+    int same = 0, limited = 0, bad = 0, first_bad = -1, worst = 0, compared = 0, m7_frames = 0, m7_saved = 0, spotlight = 0;
     for (int f = 0; f < frames; ++f) {
         const auto& in = input[size_t(f)];
         if (in.flags & smbg::MovieFrame::kReset) core->reset();
@@ -861,6 +879,12 @@ int main(int argc, char** argv) {
         SDL_Surface* rgba = SDL_ConvertSurface(s, SDL_PIXELFORMAT_XRGB8888);
         SDL_DestroySurface(s);
         if (!rgba) continue;
+        // (The spotlight: the renderer draws its own circle, the reference doesn't. Left out.)
+        if (cap.iris.phase != 0) {
+            ++spotlight;
+            SDL_DestroySurface(rgba);
+            continue;
+        }
         smbg::snes::compose(cap, composed.data());
         ++compared;
         int diff = 0, fx = -1, fy = -1;
@@ -978,6 +1002,7 @@ int main(int argc, char** argv) {
     std::printf("smbg-gputest: %d of %d frames identical to the reference (%d with mode 7)", same, compared, m7_frames);
     if (limited) std::printf(", %d differ where the PPU's sprite limit dropped sprites", limited);
     if (bad) std::printf(", %d differ otherwise (worst %d pixels; first at frame %d)", bad, worst, first_bad);
+    if (spotlight) std::printf("; %d with the spotlight left out", spotlight);
     std::printf("\n");
     SDL_DestroyTexture(target);
     view.release_gpu();

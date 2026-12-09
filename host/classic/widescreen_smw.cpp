@@ -40,6 +40,7 @@ int tilemap_at(const snes::BgRegs& b, int tx, int ty) {
 constexpr int kExt = 71, kView = 256 + 2 * kExt;  // always the widest view, whatever the window
 // GetDrawInfo in banks 1, 2, 3 and one of bank 2's own: CMP #$0180 (A, 16 bits: x on screen + 64).
 constexpr uint32_t kDraw[] = {0x01A388, 0x02D39B, 0x03B783, 0x02FCA2};
+constexpr uint32_t kSpawnDir = 0x02A802;  // LoadSprFromLevel: LDY $55 (which edge: 0 left, else right)
 constexpr uint32_t kSpawn = 0x02A828;     // LoadSprFromLevel: STA $01 (the column to test is A:$00)
 constexpr uint32_t kSpawnCmp = 0x02A852;  // CMP $00 (A: a listed sprite's column; Y: its data)
 constexpr uint32_t kSweepOn = 0x02A757, kSweepOff = 0x02A75A;  // around the level-load pass
@@ -48,12 +49,17 @@ constexpr uint32_t kGoneLo[] = {0x01AC64, 0x02D05E, 0x03B890}, kGoneHi[] = {0x01
 // Extended sprites (fireballs, hammers, ...) share one drawing routine, which also deletes the
 // ones off screen: SBC Layer1XPos+1, STA OAMTileXPos,Y, STA OAMTileSize,Y (bit 0: x's 9th bit).
 constexpr uint32_t kExtOff = 0x02A1BC, kExtSize = 0x02A20A;
+// Boo rings (cluster sprites, CODE_02FA98): the ring goes when its centre is 128 px past the
+// screen: CMP #$0200 (A, 16 bits: centre x on screen + 128).
+constexpr uint32_t kRingGone = 0x02FAD9;
 // The two bullet launchers: SBC Layer1XPos+1 (off screen?), CMP (too near an edge?).
 constexpr uint32_t kLaunchOff[] = {0x02B3D4, 0x02B484}, kLaunchEdge[] = {0x02B3E1, 0x02B491};
 
 bool g_sweep = false;                             // the level-load pass is running
 int g_gone_hi = 0;                                // between a removal bound's low and high byte
 bool g_ext_out = false, g_launch_out = false;     // within one sprite's code
+bool g_far = false;                               // this frame's column is the rings' own
+int g_dir_was = -1;                               // $55 as it was, while the loader looks right instead
 
 uint8_t& a8() { return reinterpret_cast<uint8_t&>(rt816::cpu_a()); }
 uint8_t* W() { return rt816::wram(); }
@@ -78,6 +84,14 @@ bool code(uint32_t pc, std::initializer_list<uint8_t> bytes) {
     for (uint8_t b : bytes)
         if (rt816::peek(pc++) != b) return false;
     return true;
+}
+// Does the level's sprite list (a header byte, then 3 bytes each) hold a Boo ring?
+bool has_rings() {
+    const uint8_t* w = W();
+    const uint32_t ce = w[0xCE] | w[0xCF] << 8 | w[0xD0] << 16;
+    for (uint32_t a = ce + 1, n = 0; n < 128 && rt816::peek(a) != 0xFF; a += 3, ++n)
+        if (rt816::peek(a + 2) == 0xE2 || rt816::peek(a + 2) == 0xE3) return true;
+    return false;
 }
 bool in_view(int x, int before, int after) {
     const int left = view_left();
@@ -132,27 +146,55 @@ void hook(void*, uint32_t pc) {
     switch (pc) {
         case kSweepOn: g_sweep = true; break;
         case kSweepOff: g_sweep = false; break;
+        case kSpawnDir:
+            // Before the camera has moved at a level's start, the game looks left, outside the
+            // level, and skips the column: on the frames the view's edge is tested, it looks right.
+            g_dir_was = -1;
+            if (g_sweep || !code(pc, {0xA4, 0x55}) || !in_level() || w[0x55] != 0) break;
+            if ((w[0x13] >> 1) % 3 == 0 || free_slots() < 2 || view_left() - 48 >= 0) break;
+            g_dir_was = 0;
+            w[0x55] = 2;
+            break;
         case kSpawn: {
             // The game tests one column of the level's sprite list at a time, at the edge of the
             // screen the camera moves toward; most of the time the view's edge is tested instead,
             // while a slot stays spare. (The level-load pass already covers the widest view.)
+            if (g_dir_was >= 0) w[0x55] = uint8_t(g_dir_was);
+            g_dir_was = -1;
+            g_far = false;
             if (g_sweep || !code(pc, {0x85, 0x01, 0xA2, 0x00}) || !in_level()) break;
             if ((w[0x13] >> 1) % 3 == 0 || free_slots() < 2) break;
             const int left = view_left();
-            const int col = w[0x55] == 0 ? (left - 48) & ~15 : (left + kView + 32) & ~15;
-            if (col < 0) break;
+            // In levels with Boo rings, every third frame a column further out, for the rings
+            // only: their Boos go round 80 px from the centre.
+            g_far = (w[0x13] >> 1) % 3 == 2 && has_rings();
+            // (Before the camera has moved at a level's start, the left is outside the level.)
+            const bool to_left = w[0x55] == 0 && left - (g_far ? 112 : 48) >= 0;
+            const int col = g_far ? (to_left ? (left - 112) & ~15 : (left + kView + 112) & ~15)
+                                  : (to_left ? (left - 48) & ~15 : (left + kView + 32) & ~15);
+            if (col < 0) {
+                g_far = false;
+                break;
+            }
             w[0x00] = uint8_t(col);
             a8() = uint8_t(col >> 8);
             break;
         }
         case kSpawnCmp: {
-            // Ids from $C9 (launchers, generators, scroll commands) keep the game's own timing.
+            // Ids from $C9 (launchers, generators, scroll commands) keep the game's own timing,
+            // Boo rings ($E2, $E3) aside. The far column is for the rings alone.
             if (g_sweep || !code(pc, {0xC5, 0x00, 0xD0}) || !in_level()) break;
+            const uint32_t ce = w[0xCE] | w[0xCF] << 8 | w[0xD0] << 16;
+            const uint8_t id = rt816::peek(ce + (rt816::cpu_y() & 0xFF) + 1);
+            const bool ring = id == 0xE2 || id == 0xE3;
+            if (g_far) {
+                if (!ring) a8() = uint8_t(w[0x00] ^ 0x10);  // not here
+                break;
+            }
             const int dir = w[0x55] <= 2 ? w[0x55] : 2;
             const int own = (layer1_x() + int16_t(rt816::peek(0x02A7F6u + uint32_t(dir)) | rt816::peek(0x02A7F9u + uint32_t(dir)) << 8)) & ~15;
             if ((w[0x00] | w[0x01] << 8) == (own & 0xFFFF)) break;
-            const uint32_t ce = w[0xCE] | w[0xCF] << 8 | w[0xD0] << 16;
-            if (rt816::peek(ce + (rt816::cpu_y() & 0xFF) + 1) >= 0xC9) a8() = uint8_t(w[0x00] ^ 0x10);  // not here
+            if (id >= 0xC9 && !ring) a8() = uint8_t(w[0x00] ^ 0x10);  // not here
             break;
         }
         case kExtOff: {
@@ -163,6 +205,14 @@ void hook(void*, uint32_t pc) {
                 a8() = uint8_t(w[0x1B] + (w[0x171F + x] >= w[0x1A] ? 0 : 1));
                 g_ext_out = true;
             }
+            break;
+        }
+        case kRingGone: {
+            // 128 px past the view instead (its Boos are 80 px from the centre).
+            // (Also while the level fades in, when the level-load pass brings it.)
+            if (!code(pc, {0xC9, 0x00, 0x02}) || w[0x0100] < 0x11 || w[0x0100] > 0x14 || w[0x0D9B] || (w[0x5B] & 1)) break;
+            const int centre = int16_t(rt816::cpu_a()) - 128 + layer1_x(), left = view_left();
+            rt816::cpu_a() = centre >= left - 128 && centre < left + kView + 128 ? 0 : 0x200;
             break;
         }
         case kExtSize:
@@ -176,9 +226,10 @@ void hook(void*, uint32_t pc) {
 }  // namespace
 
 void smw_set_widescreen(bool on) {
-    g_sweep = g_ext_out = g_launch_out = false;
+    g_sweep = g_ext_out = g_launch_out = g_far = false;
+    g_dir_was = -1;
     g_gone_hi = 0;
-    std::vector<uint32_t> pcs{kSpawn, kSpawnCmp, kSweepOn, kSweepOff, kExtOff, kExtSize};
+    std::vector<uint32_t> pcs{kSpawnDir, kSpawn, kSpawnCmp, kSweepOn, kSweepOff, kExtOff, kExtSize, kRingGone};
     for (uint32_t a : kDraw) pcs.push_back(a);
     for (int k = 0; k < 3; ++k) pcs.push_back(kGoneLo[k]), pcs.push_back(kGoneHi[k]);
     for (int k = 0; k < 2; ++k) pcs.push_back(kLaunchOff[k]), pcs.push_back(kLaunchEdge[k]);
@@ -227,6 +278,9 @@ void smw_wide_fill(snes::FrameCapture& c) {
     v.level_x = ram_x + int16_t(uint16_t(b1.hofs) - uint16_t(ram_x));
     if (std::abs(v.level_x - ram_x) > 32 || v.level_x < 0) return;
     v.level_w = screens * 256;
+    // Castle candles (cluster sprites 0-3 of kind 5): their flames are in OAM 124-127, placed by
+    // layer 2 in 8 bits (CODE_02FA16), 64 px apart; they go on to the view's edges.
+    if (w[0x1892] == 5 && w[0x1893] == 5 && w[0x1894] == 5 && w[0x1895] == 5) v.l2_sprites_first = 124, v.l2_sprites_last = 127;
     const int top = b1.vofs;  // level y of the picture's first row (line 1 shows row vofs + 1)
 
     auto level_word = [&](int tx, int ty, int* word) {  // 8x8 tile coordinates in the level

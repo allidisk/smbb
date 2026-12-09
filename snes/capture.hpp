@@ -111,6 +111,9 @@ struct WideView {
     int level_w = 0;       // the level's width: the view stays inside it
     int hud_lines = 0;     // picture rows from the top with the status bar (layer 3 keeps its width there)
     float rate2 = 1;       // how far layer 2 scrolls per pixel of layer 1
+    // OAM sprites placed by layer 2 that go on every 256 px with it, out to the view's edges
+    // (SMW's castle candle flames, which the game keeps on its own screen): first to last.
+    int l2_sprites_first = 0, l2_sprites_last = -1;
     // Level x of the picture's left edge for `ext` more pixels on each side.
     int view_left(int ext) const {
         const int w = 256 + 2 * ext, left = level_x - ext;
